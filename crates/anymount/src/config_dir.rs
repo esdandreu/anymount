@@ -176,11 +176,45 @@ storage:
     #[traced_test]
     fn warns_config_errors() {
         let dir = TempDir::new().expect("create temp dir");
-        std::fs::write(dir.path().join("demo.toml"), r#"not toml"#)
-            .expect("write toml config");
+        let cases = [
+            ("demo.toml", "access_token = sentinel-secret"),
+            ("demo.json", "{\"access_token\":\"sentinel-secret\",\n ?}"),
+            ("demo.yaml", "access_token: sentinel-secret\ninvalid: [\n"),
+        ];
+        for (name, contents) in cases {
+            std::fs::write(dir.path().join(name), contents)
+                .expect("write invalid config");
+        }
         let config = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config.list().collect::<Vec<_>>();
-        assert!(mounts.is_empty());
-        assert!(logs_contain("failed to read config"));
+        assert!(config.list().collect::<Vec<_>>().is_empty());
+
+        for (name, _) in cases {
+            let path = dir.path().join(name);
+            let error = read_config(&path).err().expect("invalid config");
+            match error {
+                ReadConfigError::CannotDeserializeAtOffset { offset } => {
+                    assert!(offset > 0);
+                }
+                ReadConfigError::CannotDeserializeAtLine { line, column } => {
+                    assert!(line > 0);
+                    assert!(column > 0);
+                }
+                _ => panic!("missing diagnostic location: {error}"),
+            }
+            assert!(std::error::Error::source(&error).is_none());
+            assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
+            logs_assert(|lines| {
+                if lines.iter().any(|line| {
+                    line.contains("failed to read config")
+                        && line.contains(name)
+                        && line.contains(&error.to_string())
+                }) {
+                    Ok(())
+                } else {
+                    Err(format!("missing warning for {name}"))
+                }
+            });
+        }
+        assert!(!logs_contain("sentinel-secret"));
     }
 }
