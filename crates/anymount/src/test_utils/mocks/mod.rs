@@ -1,8 +1,10 @@
 mod bytes_writer;
 mod cannot_connect_storage_config;
+mod config_repository;
 mod counting_writer;
 mod empty_storage_config;
 mod fake_writer;
+mod gated_drop_storage;
 mod memory_write_storage;
 mod mock_storage;
 mod no_op_driver;
@@ -14,9 +16,11 @@ mod test_dir_entry;
 
 pub use bytes_writer::BytesWriter;
 pub use cannot_connect_storage_config::CannotConnectStorageConfig;
+pub use config_repository::TestConfigRepository;
 pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;
 pub use fake_writer::FakeWriter;
+pub use gated_drop_storage::GatedDropStorage;
 pub use memory_write_storage::{
     MemoryWriteStorage, TrailerWriteSession, WriteSessionState,
 };

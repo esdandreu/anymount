@@ -67,6 +67,10 @@ pub type DirStream =
 
 #[async_trait(?Send)]
 pub trait Storage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     async fn read_dir(
         &self,
         _path: StoragePath,
@@ -110,6 +114,10 @@ pub trait Storage {
 
 #[async_trait(?Send)]
 impl<T: Storage + ?Sized> Storage for Box<T> {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        (**self).as_any()
+    }
+
     async fn read_dir(
         &self,
         path: StoragePath,

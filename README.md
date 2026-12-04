@@ -112,8 +112,22 @@ external details around those layers.
 
 Storage implementations return directory entries through the domain `DirEntry`
 trait. Each storage implementation defines its own entry type.
-Storage configurations implement `Clone`; boxed configurations can be cloned
-when a driver needs to move one into an owned worker.
+Load a record once and reuse it to share its connector across mounts:
+
+```rust,no_run
+use anymount::{ConfigDir, ConfigRepository, mount};
+
+async fn open() -> Result<(), Box<dyn std::error::Error>> {
+    let repository = ConfigDir::default();
+    let record = repository.find("demo")?;
+    let handle = mount(&record).await?;
+    if !handle.is_connected() {
+        handle.connect().await?;
+    }
+    handle.disconnect().await?;
+    Ok(())
+}
+```
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at

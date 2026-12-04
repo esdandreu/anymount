@@ -1,11 +1,15 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use super::event::{AppEvent, Event, EventHandler};
 use super::mount_service::MountService;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
-    DefaultTerminal,
+    Terminal,
+    backend::Backend,
     buffer::Buffer,
     layout::Rect,
     widgets::{StatefulWidget, Widget},
@@ -35,6 +39,7 @@ pub struct App<S> {
     /// Stateful navigation for the mounts list.
     pub mounts_list: MountsListState,
     service: S,
+    last_refresh: Instant,
 }
 
 impl<S> App<S>
@@ -50,25 +55,41 @@ where
             mounts,
             mounts_list: MountsListState::default(),
             service,
+            last_refresh: Instant::now(),
         })
     }
 
     /// Run the application's main loop.
-    pub async fn run(
+    pub async fn run<B: Backend>(
         mut self,
-        mut terminal: DefaultTerminal,
-    ) -> color_eyre::Result<()> {
-        while self.running {
-            terminal
-                .draw(|frame| frame.render_widget(&mut self, frame.area()))?;
-            self.handle_events().await?;
+        mut terminal: Terminal<B>,
+    ) -> color_eyre::Result<()>
+    where
+        B::Error: Send + Sync + 'static,
+    {
+        let result = async {
+            while self.running {
+                terminal.draw(|frame| {
+                    frame.render_widget(&mut self, frame.area())
+                })?;
+                self.handle_events().await?;
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+        drop(self.events);
+        let cleanup = self.service.shutdown().await;
+        match (result, cleanup) {
+            (Ok(()), result) | (result, Ok(())) => result,
+            (Err(error), Err(cleanup)) => Err(color_eyre::eyre::eyre!(
+                "{error:#}; cleanup also failed: {cleanup:#}"
+            )),
+        }
     }
 
     async fn handle_events(&mut self) -> color_eyre::Result<()> {
         match self.events.next()? {
-            Event::Tick => self.tick(),
+            Event::Tick => self.tick().await?,
             Event::Crossterm(event) => match event {
                 crossterm::event::Event::Key(key_event)
                     if key_event.kind
@@ -117,17 +138,25 @@ where
         Ok(())
     }
 
-    /// Handles the tick event of the terminal.
-    ///
-    /// The tick event is where you can update the state of your application with any logic that
-    /// needs to be updated at a fixed frame rate. E.g. polling a server, updating an animation.
-    fn tick(&self) {}
+    async fn tick(&mut self) -> color_eyre::Result<()> {
+        if self.last_refresh.elapsed() >= Duration::from_secs(1) {
+            self.refresh().await?;
+        }
+        Ok(())
+    }
 
     async fn connect_selected(&mut self) -> color_eyre::Result<()> {
-        let Some(name) = self.selected_mount_name() else {
+        let Some(mount) = self
+            .mounts_list
+            .selected()
+            .and_then(|index| self.mounts.get(index))
+        else {
             return Ok(());
         };
-        self.service.connect(&name).await?;
+        if mount.is_connected {
+            return Ok(());
+        }
+        self.service.connect(&mount.name).await?;
         self.refresh().await
     }
 
@@ -147,7 +176,21 @@ where
     }
 
     async fn refresh(&mut self) -> color_eyre::Result<()> {
-        self.mounts = self.service.list().await?;
+        let selection = self.mounts_list.selected();
+        let selected_name = selection
+            .and_then(|index| self.mounts.get(index))
+            .map(|mount| mount.name.as_str());
+        let mounts = self.service.list().await?;
+        let selection = match selection {
+            Some(index) if index == self.mounts.len() => Some(mounts.len()),
+            Some(_) => selected_name.and_then(|name| {
+                mounts.iter().position(|mount| mount.name == name)
+            }),
+            None => None,
+        };
+        self.mounts = mounts;
+        self.mounts_list.select(selection);
+        self.last_refresh = Instant::now();
         Ok(())
     }
 
@@ -218,6 +261,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tick_refreshes_catalog_and_preserves_selection_by_name() {
+        let mut app =
+            App::new(MockMountService::new([mount("First"), mount("Second")]))
+                .await
+                .expect("application should be created");
+        app.select_next();
+        app.select_next();
+        app.service.mounts =
+            vec![mount("Second"), mount("First"), mount("Third")];
+        app.last_refresh =
+            std::time::Instant::now() - std::time::Duration::from_secs(2);
+
+        app.tick().await.expect("refresh");
+
+        assert_eq!(app.mounts.len(), 3);
+        assert_eq!(app.selected_mount_name().as_deref(), Some("Second"));
+        assert_eq!(app.mounts_list.selected(), Some(0));
+
+        app.service.mounts = vec![mount("First")];
+        app.last_refresh =
+            std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.tick().await.expect("refresh after removal");
+        assert_eq!(app.mounts_list.selected(), None);
+    }
+
+    #[tokio::test]
+    async fn refresh_preserves_add_row_selection() {
+        let mut app = App::new(MockMountService::new([mount("First")]))
+            .await
+            .expect("application should be created");
+        app.select_next();
+        app.select_next();
+        app.service.mounts.push(mount("Second"));
+
+        app.refresh().await.expect("refresh");
+
+        assert_eq!(app.mounts_list.selected(), Some(2));
+    }
+
+    #[tokio::test]
     async fn connects_selected_mount() {
         let mut app =
             App::new(MockMountService::new([mount("First"), mount("Second")]))
@@ -228,6 +311,22 @@ mod tests {
         app.connect_selected()
             .await
             .expect("connect should succeed");
+
+        assert_eq!(app.service.connected, ["First"]);
+        assert!(app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn regression_repeated_connect_on_connected_mount_is_a_no_op() {
+        let mut app = App::new(MockMountService::new([mount("First")]))
+            .await
+            .expect("application should be created");
+        app.select_next();
+        app.events.send(crate::event::AppEvent::Connect);
+        app.events.send(crate::event::AppEvent::Connect);
+
+        app.handle_events().await.expect("first connect");
+        app.handle_events().await.expect("duplicate connect");
 
         assert_eq!(app.service.connected, ["First"]);
         assert!(app.mounts[0].is_connected);

@@ -5,7 +5,7 @@ mod started_authorization;
 mod storage;
 
 pub use config::{
-    Config, ConfigNotFound, ConfigRepository, LoadedConfig, MountConfig,
+    Config, ConfigLookupError, ConfigRepository, LoadedConfig, MountConfig,
 };
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{

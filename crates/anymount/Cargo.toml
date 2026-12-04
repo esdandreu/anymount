@@ -62,8 +62,10 @@ opentelemetry-semantic-conventions = "0.31.0"
 
 # Unix-specific dependencies (requires FUSE installed)
 [target.'cfg(unix)'.dependencies]
-fuser = { version = "0.17", optional = true }
-libc = { version = "0.2", optional = true }
+fuser = { version = "0.19", optional = true }
+
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+libc = "0.2"
 
 # Windows-specific dependencies
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -97,7 +99,7 @@ wasm-bindgen-test = "0.3.72"
 [features]
 default = []
 windows = []
-fuse = ["dep:fuser", "dep:libc"]
+fuse = ["dep:fuser"]
 
 [lints.clippy]
 unwrap_used = "deny"

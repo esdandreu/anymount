@@ -11,9 +11,9 @@ use crate::drivers::{NoDefaultDriver, init_driver};
 pub async fn mount(
     record: &LoadedConfig,
 ) -> Result<Box<dyn Mount>, MountError> {
-    let driver = init_driver(record.config.driver.as_deref())?;
+    let driver = init_driver(record.config().driver.as_deref())?;
     driver
-        .mount(&record.config.mount, Arc::clone(&record.connector))
+        .mount(&record.config().mount, Arc::clone(record.connector()))
         .await
         .map_err(MountError::from)
 }
@@ -45,7 +45,7 @@ mod tests {
             },
         };
 
-        let record = LoadedConfig::new(config, "workspace".to_owned());
+        let record = LoadedConfig::new(config);
         let mount = super::mount(&record).await.expect("mount should succeed");
 
         assert_eq!(mount.name(), "no-op");

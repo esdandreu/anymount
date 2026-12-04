@@ -87,6 +87,11 @@ impl EventHandler {
         // reference to it
         let _ = self.sender.send(Event::App(app_event));
     }
+
+    #[cfg(test)]
+    pub fn sender(&self) -> mpsc::Sender<Event> {
+        self.sender.clone()
+    }
 }
 
 /// A thread that handles reading crossterm events and emitting tick events on a regular schedule.
@@ -111,22 +116,15 @@ impl EventThread {
             let timeout = tick_interval.saturating_sub(last_tick.elapsed());
             if timeout == Duration::ZERO {
                 last_tick = Instant::now();
-                self.send(Event::Tick);
+                self.sender.send(Event::Tick)?;
             }
             if event::poll(timeout)
                 .wrap_err("failed to poll for crossterm events")?
             {
                 let event =
                     event::read().wrap_err("failed to read crossterm event")?;
-                self.send(Event::Crossterm(event));
+                self.sender.send(Event::Crossterm(event))?;
             }
         }
-    }
-
-    /// Sends an event to the receiver.
-    fn send(&self, event: Event) {
-        // Ignores the result because shutting down the app drops the receiver, which causes the send
-        // operation to fail. This is expected behavior and should not panic.
-        let _ = self.sender.send(event);
     }
 }
