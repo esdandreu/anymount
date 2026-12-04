@@ -328,13 +328,48 @@ impl NativeStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::{MockStorage, TestDirEntry};
+    use crate::test_utils::mocks::{
+        GatedDropStorage, MockStorage, TestDirEntry,
+    };
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
     use std::time::SystemTime;
+
+    #[test]
+    fn drop_waits_for_worker_storage_destructor() {
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let worker_dropped = dropped.clone();
+        let storage = NativeStorage::from_factory(move || GatedDropStorage {
+            entered,
+            release: release_rx,
+            dropped: worker_dropped,
+        })
+        .expect("create worker");
+
+        let (finished, finished_rx) = mpsc::channel();
+        let drop_thread = std::thread::spawn(move || {
+            drop(storage);
+            let _ = finished.send(dropped.load(Ordering::SeqCst));
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker enters storage destructor");
+        let early = finished_rx.recv_timeout(Duration::from_millis(100));
+        release.send(()).expect("release storage destructor");
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(
+            finished_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("native storage drop finishes after worker cleanup")
+        );
+        drop_thread.join().expect("join drop thread");
+    }
 
     #[test]
     fn preserves_disconnected_errors() {
