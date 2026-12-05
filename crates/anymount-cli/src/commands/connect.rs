@@ -1,8 +1,8 @@
 use anymount::connected_mount::{ConnectedMount, disconnect_all};
-use anymount::{ConfigDir, ConfigRepository, LoadedConfig};
+use anymount::{ConfigDir, ConfigRepository};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::eyre;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 /// Connects configured mounts until the user presses Ctrl-C.
 #[derive(Args, Debug, Clone)]
@@ -35,39 +35,78 @@ impl ConnectCommand {
             return Err(eyre!("no configured mounts"));
         }
         let mut mounts = Vec::with_capacity(configurations.len());
-        let result = async {
-            for record in &configurations {
-                mounts.push(
-                    ConnectedMount::connect(record, Arc::clone(&repository))
-                        .await?,
-                );
-                eprintln!(
-                    "Connected '{}'. Press Ctrl-C to disconnect.",
-                    record.config.mount.name
-                );
+        let interrupt = tokio::signal::ctrl_c();
+        tokio::pin!(interrupt);
+        let result: color_eyre::Result<()> = async {
+            for name in &configurations {
+                let record = repository.find(name)?;
+                let (mount, signal) = start_or_interrupt(
+                    ConnectedMount::connect(&record, Arc::clone(&repository)),
+                    &mut interrupt,
+                )
+                .await?;
+                if let Some(mount) = mount {
+                    mounts.push(mount);
+                }
+                if let Some(signal) = signal {
+                    signal?;
+                    return Ok(());
+                }
+                eprintln!("Connected '{}'. Press Ctrl-C to disconnect.", name);
             }
-            tokio::signal::ctrl_c().await?;
+            interrupt.await?;
             Ok(())
         }
         .await;
-        result.and(disconnect_all(mounts).await.map_err(Into::into))
+        let cleanup = disconnect_all(&mut mounts).await;
+        match (result, cleanup) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) => Err(error),
+            (Ok(()), Err(error)) => Err(error.into()),
+            (Err(error), Err(cleanup)) => {
+                Err(eyre!("{error:#}; cleanup also failed: {cleanup}"))
+            }
+        }
     }
 
     fn configurations(
         &self,
         repository: &dyn ConfigRepository,
-    ) -> color_eyre::Result<Vec<LoadedConfig>> {
+    ) -> color_eyre::Result<Vec<String>> {
         match (self.all, &self.action) {
-            (true, None) => Ok(repository.list().collect()),
+            (true, None) => {
+                Ok(repository.list().map(|record| record.name).collect())
+            }
             (true, Some(_)) => {
                 Err(eyre!("--all cannot be combined with a subcommand"))
             }
             (false, None) => Err(eyre!("missing connect target")),
             (false, Some(ConnectSubcommand::Named(tokens))) => {
                 let name = single_external_subcommand_name(tokens)?;
-                Ok(vec![repository.find(name)?])
+                Ok(vec![name.to_owned()])
             }
         }
+    }
+}
+
+async fn start_or_interrupt<T, E>(
+    start: impl Future<Output = Result<T, E>>,
+    mut interrupt: impl Future<Output = std::io::Result<()>> + Unpin,
+) -> Result<(Option<T>, Option<std::io::Result<()>>), E> {
+    let started = std::cell::Cell::new(false);
+    tokio::pin!(start);
+    let tracked = std::future::poll_fn(|context| {
+        started.set(true);
+        start.as_mut().poll(context)
+    });
+    tokio::pin!(tracked);
+    tokio::select! {
+        biased;
+        signal = &mut interrupt => {
+            let mount = if started.get() { Some(tracked.await?) } else { None };
+            Ok((mount, Some(signal)))
+        }
+        result = &mut tracked => Ok((Some(result?), None)),
     }
 }
 
@@ -84,6 +123,65 @@ fn single_external_subcommand_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupt_during_startup_waits_for_the_owner() {
+        use std::{
+            cell::Cell,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let ready = Cell::new(false);
+        let signalled = Cell::new(false);
+        let startup = std::future::poll_fn(|_| {
+            if ready.get() {
+                Poll::Ready(Ok::<_, std::io::Error>("owner"))
+            } else {
+                Poll::Pending
+            }
+        });
+        let interrupt = std::future::poll_fn(|_| {
+            if signalled.get() {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
+        });
+        let mut interrupt = pin!(interrupt);
+        let mut operation = pin!(start_or_interrupt(startup, &mut interrupt));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            operation.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
+        signalled.set(true);
+        assert!(matches!(
+            operation.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
+        ready.set(true);
+        assert!(matches!(
+            operation.as_mut().poll(&mut context),
+            Poll::Ready(Ok((Some("owner"), Some(Ok(())))))
+        ));
+    }
+
+    #[tokio::test]
+    async fn interrupt_before_startup_skips_the_connection() {
+        let started = std::cell::Cell::new(false);
+        let result = start_or_interrupt(
+            std::future::poll_fn(|_| {
+                started.set(true);
+                std::task::Poll::Ready(Ok::<_, std::io::Error>(()))
+            }),
+            std::future::ready(Ok(())),
+        )
+        .await
+        .expect("interrupted");
+        assert!(matches!(result, (None, Some(Ok(())))));
+        assert!(!started.get());
+    }
 
     #[test]
     fn connect_without_args_returns_error() {

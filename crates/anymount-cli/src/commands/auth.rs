@@ -21,12 +21,12 @@ impl AuthCommand {
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new);
         let record = repository.find(&self.name)?;
         let authorization =
-            record.connector.authorization().ok_or_else(|| {
+            record.connector().authorization().ok_or_else(|| {
                 eyre!("this storage does not support OAuth authorization")
             })?;
         let record_id = record
-            .record_id
-            .as_deref()
+            .record_id()
+            .map(AsRef::as_ref)
             .ok_or_else(|| eyre!("no repository record for '{}'", self.name))?;
         let device = authorization.begin_device().await?;
         write_instructions(&mut std::io::stderr().lock(), &device)?;
@@ -39,12 +39,13 @@ impl AuthCommand {
             }
         }
         let mut saved_generation = 0;
-        while let Some(update) =
-            authorization.credential_snapshot(saved_generation)
-        {
-            let generation = update.generation;
-            match repository.save_credentials(record_id, update).await {
-                Ok(()) => saved_generation = generation,
+        loop {
+            match repository
+                .save_credentials(record_id, saved_generation)
+                .await
+            {
+                Ok(Some(generation)) => saved_generation = generation,
+                Ok(None) => break,
                 Err(_) => {
                     eprintln!(
                         "Sign-in succeeded but saving failed; retrying the retained credentials. Ctrl-C to stop."

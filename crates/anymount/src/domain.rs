@@ -10,8 +10,8 @@ pub use authorization::{
     RedirectAuthorization,
 };
 pub use config::{
-    Config, ConfigNotFound, ConfigRecordId, ConfigRepository, LoadedConfig,
-    MountConfig, SaveCredentialsError,
+    Config, ConfigLookupError, ConfigMetadata, ConfigRecordId,
+    ConfigRepository, LoadedConfig, MountConfig, SaveCredentialsError,
 };
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{

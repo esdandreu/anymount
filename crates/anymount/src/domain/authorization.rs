@@ -109,6 +109,8 @@ pub trait Authorization {
     /// Returns false for active exchanges and unusable grants. The host must
     /// choose this explicitly: a lost response may have rotated the grant.
     fn retry_renewal(&self) -> bool;
+    /// Waits for an already-started renewal to complete.
+    async fn settle_renewal(&self) {}
     /// Returns the latest changed credentials after the supplied generation.
     fn credential_snapshot(
         &self,

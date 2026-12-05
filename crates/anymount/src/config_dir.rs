@@ -1,18 +1,26 @@
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
-    collections::HashMap,
-    path::PathBuf,
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
 
 use crate::domain::{
-    ConfigNotFound, ConfigRecordId, ConfigRepository, CredentialUpdate,
-    LoadedConfig, SaveCredentialsError,
+    ConfigLookupError, ConfigMetadata, ConfigRecordId, ConfigRepository,
+    CredentialUpdate, LoadedConfig, SaveCredentialsError,
 };
 use async_trait::async_trait;
 
 mod config_file;
 
 use config_file::{ConfigFile, ConfigFormat, ReadConfigError};
+
+#[derive(Debug)]
+pub struct ConfigOwnership {
+    _file: File,
+}
 
 #[derive(Debug)]
 struct Record {
@@ -56,7 +64,7 @@ impl ConfigDir {
         }
     }
 
-    fn entries(&self) -> HashMap<String, Option<PathBuf>> {
+    fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
         self.records
             .lock()
             .expect("loaded records")
@@ -69,10 +77,10 @@ impl ConfigDir {
                     path = %self.path.display(),
                     "failed to read configuration directory",
                 );
-                return HashMap::new();
+                return BTreeMap::new();
             }
         };
-        let mut entries: HashMap<String, Option<PathBuf>> = HashMap::new();
+        let mut entries: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
         for entry in paths.filter_map(Result::ok) {
             let path = entry.path();
             if ConfigFormat::from_path(&path).is_none() {
@@ -95,30 +103,34 @@ impl ConfigDir {
         entries
     }
 
-    fn load(&self, path: PathBuf) -> Option<LoadedConfig> {
-        let file = ConfigFile::resolve(path)?;
-        let mut loaded = file
+    fn load(&self, path: PathBuf) -> Result<LoadedConfig, ConfigLookupError> {
+        let file =
+            ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
+        let guard = Arc::new(ConfigOwnership {
+            _file: lock_target(&file.target)?,
+        });
+        if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
+            return Err(ConfigLookupError::Invalid);
+        }
+        let config = file
             .read()
-            .and_then(|config| {
-                LoadedConfig::new(
-                    config,
-                    file.target.to_string_lossy().into_owned(),
-                )
-                .map_err(|_| ReadConfigError::CannotInitializeConnector)
-            })
             .inspect_err(|error| error.warn(&file.entry))
-            .ok()?;
-        let id = Arc::new(ConfigRecordId::default());
+            .map_err(|_| ConfigLookupError::Invalid)?;
+        let identity = file.target.to_string_lossy().into_owned();
+        let loaded = LoadedConfig::new_owned(config, identity, guard)
+            .map_err(|_| ReadConfigError::CannotInitializeConnector)
+            .inspect_err(|error| error.warn(&file.entry))
+            .map_err(|_| ConfigLookupError::Invalid)?;
+        let id = loaded.record_id().expect("owned record");
         self.records
             .lock()
             .expect("loaded records")
             .push(Arc::new(Record {
-                id: Arc::downgrade(&id),
+                id: Arc::downgrade(id),
                 file,
                 committed: Mutex::new(None),
             }));
-        loaded.record_id = Some(id);
-        Some(loaded)
+        Ok(loaded)
     }
 
     fn record(
@@ -133,6 +145,48 @@ impl ConfigDir {
             .cloned()
             .ok_or(SaveCredentialsError)
     }
+
+    #[cfg(test)]
+    async fn save_update(
+        &self,
+        record_id: &ConfigRecordId,
+        update: CredentialUpdate,
+    ) -> Result<(), SaveCredentialsError> {
+        let record = self.record(record_id)?;
+        let guard = record.id.upgrade().ok_or(SaveCredentialsError)?;
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            record.save(update)
+        })
+        .await
+        .map_err(|_| SaveCredentialsError)?
+    }
+}
+
+fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
+    let mut name = target.as_os_str().to_os_string();
+    name.push(".anymount.lock");
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .open(PathBuf::from(name))
+        .map_err(|_| ConfigLookupError::Unavailable)?;
+    if !file
+        .metadata()
+        .map_err(|_| ConfigLookupError::Unavailable)?
+        .is_file()
+    {
+        return Err(ConfigLookupError::Unavailable);
+    }
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => ConfigLookupError::Busy,
+        std::fs::TryLockError::Error(_) => ConfigLookupError::Unavailable,
+    })?;
+    Ok(file)
 }
 
 /// Returns the default configuration directory for the application.
@@ -154,34 +208,44 @@ impl Default for ConfigDir {
 
 #[async_trait(?Send)]
 impl ConfigRepository for ConfigDir {
-    fn list(&self) -> Box<dyn Iterator<Item = LoadedConfig> + '_> {
-        Box::new(
-            self.entries()
-                .into_values()
-                .flatten()
-                .filter_map(|path| self.load(path)),
-        )
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+        Box::new(self.entries().into_values().flatten().filter_map(|path| {
+            let file = ConfigFile::resolve(path)?;
+            file.read()
+                .inspect_err(|error| error.warn(&file.entry))
+                .ok()
+                .map(ConfigMetadata::from)
+        }))
     }
 
-    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigNotFound> {
-        self.entries()
-            .remove(name)
-            .flatten()
-            .and_then(|path| self.load(path))
-            .ok_or_else(|| ConfigNotFound {
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+        let path = self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
                 name: name.to_owned(),
-            })
+            }
+        })?;
+        self.load(path)
     }
 
     async fn save_credentials(
         &self,
         record_id: &ConfigRecordId,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
+        after_generation: u64,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
         let record = self.record(record_id)?;
-        tokio::task::spawn_blocking(move || record.save(update))
-            .await
-            .map_err(|_| SaveCredentialsError)?
+        let Some(update) = record_id.credential_snapshot(after_generation)
+        else {
+            return Ok(None);
+        };
+        let generation = update.generation;
+        let guard = record.id.upgrade().ok_or(SaveCredentialsError)?;
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            record.save(update)
+        })
+        .await
+        .map_err(|_| SaveCredentialsError)??;
+        Ok(Some(generation))
     }
 }
 
@@ -222,9 +286,30 @@ mod tests {
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record =
             repository.find("local").expect("load local configuration");
-        assert!(record.record_id.is_some());
-        assert!(record.connector.authorization().is_none());
-        assert!(record.connector.connect().await.is_ok());
+        assert!(record.record_id().is_some());
+        assert!(record.connector().authorization().is_none());
+        assert!(record.connector().connect().await.is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn listing_is_metadata_and_connector_retains_the_record_lock() {
+        let directory = tempfile::TempDir::new().expect("temporary directory");
+        write_record(&directory);
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let metadata = repository.list().next().expect("metadata");
+        assert_eq!(metadata.name, "drive");
+        assert_eq!(metadata.path, Path::new("/mnt/drive"));
+        assert!(!metadata.storage_type.is_empty());
+
+        let record = repository.find("drive").expect("owned record");
+        let connector = Arc::clone(record.connector());
+        drop(record);
+        assert!(matches!(
+            repository.find("drive"),
+            Err(ConfigLookupError::Busy)
+        ));
+        drop(connector);
+        assert!(repository.find("drive").is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -262,6 +347,10 @@ mod tests {
         )
         .expect("independent session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let record = record.with_test_connector(
+            Box::new(crate::test_utils::mocks::NoOpDriverConfig),
+            Arc::clone(&owner),
+        );
         let other = Arc::clone(&owner);
         let first = owner.connect().await.expect("first connection");
         let second = other.connect().await.expect("second connection");
@@ -279,6 +368,14 @@ mod tests {
                 .count(),
             1
         );
+        runtime.push_json(200, serde_json::json!({
+            "access_token": "unrelated-access", "refresh_token": "unrelated-refresh",
+            "token_type": "Bearer", "expires_in": 3600
+        }));
+        independent
+            .request_credentials(None)
+            .await
+            .expect("independent refresh");
         let authorization = other.authorization().expect("authorization");
         let update = authorization
             .credential_snapshot(0)
@@ -286,13 +383,25 @@ mod tests {
         let generation = update.generation;
         repository
             .save_credentials(
-                record.record_id.as_deref().expect("record ID"),
-                update,
+                record.record_id().expect("record ID").as_ref(),
+                0,
             )
             .await
             .expect("save newest credentials");
         assert!(authorization.credential_snapshot(generation).is_none());
-        assert!(independent.credential_snapshot(0).is_none());
+        assert_eq!(
+            independent
+                .credential_snapshot(0)
+                .expect("independent update")
+                .generation,
+            generation
+        );
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("drive.json"))
+                .expect("saved config"),
+        )
+        .expect("json");
+        assert_eq!(saved["storage"]["refresh_token"], "new-refresh");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -302,7 +411,6 @@ mod tests {
         write_record(&directory);
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("drive").expect("load record");
-        let record_id = record.record_id.as_deref().expect("record ID");
         let runtime = FakeOAuthRuntime::new(1000);
         runtime.push_json(
             200,
@@ -326,11 +434,16 @@ mod tests {
         )
         .expect("session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let record = record.with_test_connector(
+            Box::new(crate::test_utils::mocks::NoOpDriverConfig),
+            Arc::clone(&owner),
+        );
+        let record_id = record.record_id().expect("record ID").as_ref();
         let authorization = owner.authorization().expect("authorization");
         let storage = owner.connect().await.expect("connection");
         std::fs::write(directory.path().join("drive.json"), "not json")
             .expect("break saving");
-        storage
+        let _ = storage
             .read_dir(StoragePath::root())
             .await
             .expect("refresh works");
@@ -338,13 +451,8 @@ mod tests {
             .credential_snapshot(0)
             .expect("refresh update");
         let generation = snapshot.generation;
-        assert!(
-            repository
-                .save_credentials(record_id, snapshot)
-                .await
-                .is_err()
-        );
-        storage
+        assert!(repository.save_credentials(record_id, 0).await.is_err());
+        let _ = storage
             .read_dir(StoragePath::root())
             .await
             .expect("live credentials still work");
@@ -354,7 +462,7 @@ mod tests {
             .expect("retained update");
         assert_eq!(snapshot.generation, generation);
         repository
-            .save_credentials(record_id, snapshot)
+            .save_credentials(record_id, 0)
             .await
             .expect("retry saves existing snapshot");
         let saved: serde_json::Value = serde_json::from_str(
@@ -382,9 +490,10 @@ error_message = "toml test"
         .expect("write toml config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let config = mounts.into_iter().next().expect("read config");
-        assert_eq!(config.config.mount.name, "demo");
-        match config.connector.connect().await {
+        let record = mounts.into_iter().next().expect("read config");
+        assert_eq!(record.name, "demo");
+        let record = config_dir.find("demo").expect("owned config");
+        match record.connector().connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -410,9 +519,10 @@ error_message = "toml test"
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let config = mounts.into_iter().next().expect("read config");
-        assert_eq!(config.config.mount.name, "demo");
-        match config.connector.connect().await {
+        let record = mounts.into_iter().next().expect("read config");
+        assert_eq!(record.name, "demo");
+        let record = config_dir.find("demo").expect("owned config");
+        match record.connector().connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -437,9 +547,10 @@ storage:
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let config = mounts.into_iter().next().expect("read config");
-        assert_eq!(config.config.mount.name, "demo");
-        match config.connector.connect().await {
+        let record = mounts.into_iter().next().expect("read config");
+        assert_eq!(record.name, "demo");
+        let record = config_dir.find("demo").expect("owned config");
+        match record.connector().connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -464,7 +575,7 @@ storage:
         std::fs::write(&path, original).expect("write named record");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let config = repository.find("drive").expect("load named record");
-        let connector = &config.connector;
+        let connector = config.connector();
         let _first = connector.connect().await.expect("first connection");
         let _second = connector.connect().await.expect("second connection");
         let authorization = connector.authorization().expect("authorization");
@@ -490,34 +601,28 @@ storage:
         std::fs::write(&path, original.to_string()).expect("write fixture");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("fixture").expect("load fixture");
-        let independent = repository.find("fixture").expect("reload fixture");
-        let connector = std::sync::Arc::clone(&record.connector);
+        assert!(repository.find("fixture").is_err());
+        let connector = Arc::clone(record.connector());
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::NotAuthenticated { .. })
         ));
 
         let authorization =
-            record.connector.authorization().expect("authorization");
+            record.connector().authorization().expect("authorization");
         authorization.begin_device().await.expect("begin sign-in");
         authorization.poll_device().await.expect("finish sign-in");
 
         assert!(connector.connect().await.is_ok());
-        assert!(matches!(
-            independent.connector.connect().await,
-            Err(ConnectStorageError::NotAuthenticated { .. })
-        ));
         let snapshot =
-            serde_json::to_value(record.config.mount.storage.as_ref())
+            serde_json::to_value(record.config().mount.storage.as_ref())
                 .expect("serialize saved config");
         assert_eq!(snapshot["password"], "");
-        let update = authorization
-            .credential_snapshot(0)
-            .expect("sign-in update");
+        assert!(authorization.credential_snapshot(0).is_some());
         repository
             .save_credentials(
-                record.record_id.as_deref().expect("record ID"),
-                update,
+                record.record_id().expect("record ID").as_ref(),
+                0,
             )
             .await
             .expect("save rotated fixture credentials");
@@ -532,19 +637,176 @@ storage:
             original["storage"]["extension"]
         );
         assert!(saved["storage"].get("retired_code").is_none());
+        drop(connector);
+        drop(record);
         let reloaded = repository.find("fixture").expect("load saved fixture");
-        assert!(reloaded.connector.connect().await.is_ok());
+        assert!(reloaded.connector().connect().await.is_ok());
+    }
+
+    #[test]
+    fn lists_configs_in_name_order() {
+        let dir = TempDir::new().expect("create temp dir");
+        for name in ["zebra", "alpha", "middle"] {
+            std::fs::write(
+                dir.path().join(format!("{name}.toml")),
+                "path = \"/mnt/test\"\n[storage]\ntype = \"empty\"\n",
+            )
+            .expect("write config");
+        }
+
+        let repository = ConfigDir::new(dir.path().to_path_buf());
+        let names = repository
+            .list()
+            .map(|record| record.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["alpha", "middle", "zebra"]);
+    }
+
+    #[test]
+    fn ownership_survives_the_record_and_releases_with_its_identity() {
+        let directory = TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let first = ConfigDir::new(directory.path().to_path_buf());
+        let second = ConfigDir::new(directory.path().to_path_buf());
+        let record = first.find("drive").expect("first owner");
+        let id = Arc::clone(record.record_id().expect("record ID"));
+        drop(record);
+
+        assert!(matches!(second.find("drive"), Err(ConfigLookupError::Busy)));
+        assert_eq!(second.list().count(), 1);
+        drop(id);
+        assert!(second.find("drive").is_ok());
+    }
+
+    #[test]
+    fn invalid_provider_binding_has_a_redacted_diagnostic() {
+        let directory = TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"onedrive","endpoint":"https://sentinel-secret.example/v1.0"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let error = repository.find("drive").expect_err("invalid binding");
+        assert!(matches!(error, ConfigLookupError::Invalid));
+        assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
+        assert!(matches!(
+            repository.find("missing"),
+            Err(ConfigLookupError::NotFound { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_aliases_exclude_other_owners_and_release_after_last_handle() {
+        use std::os::unix::fs::symlink;
+
+        let directory = TempDir::new().expect("temporary directory");
+        let target = directory.path().join("drive.json");
+        std::fs::write(
+            &target,
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        symlink(&target, directory.path().join("alias.json"))
+            .expect("create alias");
+        let first = ConfigDir::new(directory.path().to_path_buf());
+        let second = ConfigDir::new(directory.path().to_path_buf());
+        let record = first.find("drive").expect("first owner");
+        let connector = Arc::clone(record.connector());
+
+        assert!(second.find("alias").is_err());
+        assert_eq!(second.list().count(), 2);
+        drop(record);
+        assert!(second.find("alias").is_err());
+        drop(connector);
+        let alias = second.find("alias").expect("reacquire through alias");
+        assert!(first.find("drive").is_err());
+        drop(alias);
+        assert!(first.find("drive").is_ok());
+    }
+
+    #[test]
+    #[traced_test]
+    fn excludes_ambiguous_names_even_when_one_file_is_invalid() {
+        let dir = TempDir::new().expect("create temp dir");
+        std::fs::write(
+            dir.path().join("demo.toml"),
+            "path = \"/mnt/test\"\n[storage]\ntype = \"empty\"\n",
+        )
+        .expect("write config");
+        std::fs::write(dir.path().join("demo.json"), "invalid")
+            .expect("write invalid config");
+        std::fs::write(
+            dir.path().join("other.toml"),
+            "path = \"/mnt/other\"\n[storage]\ntype = \"empty\"\n",
+        )
+        .expect("write other config");
+        std::fs::write(dir.path().join("other.txt"), "ignored")
+            .expect("write unrelated file");
+
+        let repository = ConfigDir::new(dir.path().to_path_buf());
+        assert!(repository.find("demo").is_err());
+        assert!(repository.find("other").is_ok());
+        let names = repository
+            .list()
+            .map(|record| record.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["other"]);
+        assert!(logs_contain("ambiguous configuration name"));
     }
 
     #[test]
     #[traced_test]
     fn warns_config_errors() {
         let dir = TempDir::new().expect("create temp dir");
-        std::fs::write(dir.path().join("demo.toml"), r#"not toml"#)
-            .expect("write toml config");
+        let cases = [
+            ("demo.toml", "access_token = sentinel-secret"),
+            ("other.json", "{\"access_token\":\"sentinel-secret\",\n ?}"),
+            ("third.yaml", "access_token: sentinel-secret\ninvalid: [\n"),
+        ];
+        for (name, contents) in cases {
+            std::fs::write(dir.path().join(name), contents)
+                .expect("write invalid config");
+        }
         let config = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config.list().collect::<Vec<_>>();
-        assert!(mounts.is_empty());
-        assert!(logs_contain("failed to read config"));
+        assert!(config.list().collect::<Vec<_>>().is_empty());
+
+        for (name, _) in cases {
+            let path = dir.path().join(name);
+            let error = ConfigFile::resolve(path)
+                .expect("config file")
+                .read()
+                .err()
+                .expect("invalid config");
+            match error {
+                ReadConfigError::CannotDeserializeAtOffset { offset } => {
+                    assert!(offset > 0);
+                }
+                ReadConfigError::CannotDeserializeAtLine { line, column } => {
+                    assert!(line > 0);
+                    assert!(column > 0);
+                }
+                _ => panic!("missing diagnostic location: {error}"),
+            }
+            assert!(std::error::Error::source(&error).is_none());
+            assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
+            logs_assert(|lines| {
+                if lines.iter().any(|line| {
+                    line.contains("failed to read config")
+                        && line.contains(name)
+                        && line.contains(&error.to_string())
+                }) {
+                    Ok(())
+                } else {
+                    Err(format!("missing warning for {name}"))
+                }
+            });
+        }
+        assert!(!logs_contain("sentinel-secret"));
     }
 }

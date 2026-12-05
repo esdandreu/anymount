@@ -35,7 +35,8 @@ mounts all configured records. Local storage needs no OAuth authorization.
 
 OneDrive interactive native authorization uses a public-client device flow and
 saves credentials into the selected configuration, preserving its format and
-unrelated mount and driver fields. The host owns the Microsoft registration:
+unrelated mount and driver fields. Saving reserializes the configuration and
+removes comments from YAML and TOML files. The host owns the Microsoft registration:
 enable public-client device authorization for the supported account types.
 The legacy built-in client ID remains the default, but its current registration
 and live consent have not been verified.
@@ -140,9 +141,10 @@ reusing a grant after changing its client or resource. Supported resource
 endpoints are Microsoft Graph `https://graph.microsoft.com/v1.0` and `/beta`;
 arbitrary bearer destinations and other cloud authorities are unsupported.
 
-Hosts must prevent concurrent owners of the same saved record. Failed renewal
-results remain shared; `Authorization::retry_renewal` explicitly permits another
-exchange only after a temporary failure. Requests have a 60-second deadline.
+Native authorization and mounts hold exclusive ownership of the configuration
+until pending requests and saves finish. Failed renewal results remain shared;
+`Authorization::retry_renewal` explicitly permits another exchange only after a
+temporary failure. Requests have a 60-second deadline.
 Ambiguous exchanges are never replayed automatically. A restart can require
 fresh sign-in when rotated credentials were not saved.
 

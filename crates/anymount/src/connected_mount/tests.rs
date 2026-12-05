@@ -21,10 +21,10 @@ const ORIGINAL: &str = r#"{
 fn load(path: &Path) -> (LoadedConfig, ConfigDir, FakeOAuthRuntime) {
     fs::write(path, ORIGINAL).expect("write configuration");
     let repository = ConfigDir::new(path.parent().expect("directory").into());
-    let mut record = repository.find("drive").expect("record");
+    let record = repository.find("drive").expect("record");
     let config: Value = serde_json::from_str(ORIGINAL).expect("json");
     let protocol = FakeOAuthRuntime::new(1000);
-    record.connector = Arc::new(
+    let connector = Arc::new(
         OneDriveConnector::with_runtime(
             serde_json::from_value(config["storage"].clone())
                 .expect("provider"),
@@ -36,7 +36,8 @@ fn load(path: &Path) -> (LoadedConfig, ConfigDir, FakeOAuthRuntime) {
         )
         .expect("session"),
     );
-    record.config.driver = Some(Box::new(NoOpDriverConfig));
+    let record =
+        record.with_test_connector(Box::new(NoOpDriverConfig), connector);
     (record, repository, protocol)
 }
 
@@ -77,11 +78,11 @@ async fn saves_catch_up_without_blocking_reads() {
     );
     refresh(&protocol, "latest");
 
-    let host = ConnectedMount::connect(&record, Arc::new(repository))
+    let mut host = ConnectedMount::connect(&record, Arc::new(repository))
         .await
         .expect("host connection");
     let release = release;
-    let storage = record.connector.connect().await.expect("storage");
+    let storage = record.connector().connect().await.expect("storage");
     read_root(storage.as_ref()).await;
     assert_eq!(
         started.recv_timeout(TIMEOUT).expect("first save started"),
@@ -92,10 +93,6 @@ async fn saves_catch_up_without_blocking_reads() {
     release.send(()).expect("release save");
     assert_eq!(
         outcomes.recv_timeout(TIMEOUT).expect("first save"),
-        (1, Ok(()))
-    );
-    assert_eq!(
-        outcomes.recv_timeout(TIMEOUT).expect("latest save"),
         (2, Ok(()))
     );
     let saved: Value =
@@ -116,10 +113,10 @@ async fn failed_save_leaves_storage_usable_and_retries_before_host_exit() {
         protocol.push_json(200, json!({"value": []}));
         fs::write(&path, "invalid json").expect("make persistence fail");
 
-        let host = ConnectedMount::connect(&record, Arc::new(repository))
+        let mut host = ConnectedMount::connect(&record, Arc::new(repository))
             .await
             .expect("host connection");
-        let storage = record.connector.connect().await.expect("storage");
+        let storage = record.connector().connect().await.expect("storage");
         read_root(storage.as_ref()).await;
         assert_eq!(
             outcomes.recv_timeout(TIMEOUT).expect("background save"),
@@ -132,14 +129,252 @@ async fn failed_save_leaves_storage_usable_and_retries_before_host_exit() {
             "unregister" => host.unregister().await.expect("unregister"),
             _ => drop(host),
         }
-        assert_eq!(
-            outcomes.try_recv().expect("final save finished"),
-            (1, Ok(()))
-        );
+        loop {
+            if outcomes.recv_timeout(TIMEOUT).expect("final save finished")
+                == (1, Ok(()))
+            {
+                break;
+            }
+        }
         let saved: Value =
             serde_json::from_slice(&fs::read(path).expect("file"))
                 .expect("json");
         assert_eq!(saved["storage"]["refresh_token"], "renewed");
         assert_eq!(protocol.requests().len(), 3);
     }
+}
+
+#[tokio::test]
+async fn final_save_failure_keeps_owner_for_retry() {
+    let directory = tempdir().expect("directory");
+    let path = directory.path().join("drive.json");
+    let (record, repository, protocol) = load(&path);
+    let contender = repository.clone();
+    let (repository, outcomes) = ObservedConfigRepository::new(repository);
+    refresh(&protocol, "renewed");
+    fs::write(&path, "invalid json").expect("make persistence fail");
+
+    let mut host = ConnectedMount::connect(&record, Arc::new(repository))
+        .await
+        .expect("host connection");
+    let storage = record.connector().connect().await.expect("storage");
+    read_root(storage.as_ref()).await;
+    drop(storage);
+    drop(record);
+    assert_eq!(
+        outcomes.recv_timeout(TIMEOUT).expect("background save"),
+        (1, Err(SaveCredentialsError))
+    );
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), host.disconnect())
+            .await
+            .expect("shutdown should not wait for backoff"),
+        Err(DisconnectError::Save(_))
+    ));
+    assert!(!host.is_connected());
+    assert!(matches!(
+        contender.find("drive"),
+        Err(crate::domain::ConfigLookupError::Busy)
+    ));
+
+    fs::write(&path, ORIGINAL).expect("repair persistence");
+    host.disconnect().await.expect("retry final save");
+    assert!(host.mount.is_some());
+    host.unregister()
+        .await
+        .expect("unregister after disconnect");
+    assert!(host.mount.is_none());
+    let saved: Value =
+        serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
+    assert_eq!(saved["storage"]["refresh_token"], "renewed");
+}
+
+#[tokio::test]
+async fn cancelled_disconnect_retains_failed_drain_for_retry() {
+    let directory = tempdir().expect("directory");
+    let path = directory.path().join("drive.json");
+    let (record, repository, protocol) = load(&path);
+    let (repository, outcomes) = ObservedConfigRepository::new(repository);
+    let repository = Arc::new(repository);
+    refresh(&protocol, "renewed");
+    fs::write(&path, "invalid json").expect("make persistence fail");
+
+    let mut host = ConnectedMount::connect(&record, repository.clone())
+        .await
+        .expect("host connection");
+    let storage = record.connector().connect().await.expect("storage");
+    read_root(storage.as_ref()).await;
+    assert_eq!(
+        outcomes.recv_timeout(TIMEOUT).expect("background save"),
+        (1, Err(SaveCredentialsError))
+    );
+    let (started, release) = repository.pause_next_save();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), host.disconnect())
+            .await
+            .is_err()
+    );
+    assert_eq!(started.recv_timeout(TIMEOUT).expect("drain started"), 1);
+    let (reply, result) = oneshot::channel();
+    host.watch
+        .as_ref()
+        .expect("watch")
+        .stop
+        .as_ref()
+        .expect("stop sender")
+        .send(reply)
+        .expect("worker running");
+    release.send(()).expect("release drain");
+    assert_eq!(
+        result.await.expect("drain result"),
+        Err(SaveCredentialsError)
+    );
+
+    fs::write(&path, ORIGINAL).expect("repair persistence");
+    assert!(matches!(
+        host.disconnect().await,
+        Err(DisconnectError::Save(_))
+    ));
+    host.disconnect().await.expect("retry final save");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
+    assert_eq!(saved["storage"]["refresh_token"], "renewed");
+}
+
+#[tokio::test]
+async fn disconnect_waits_for_abandoned_rotation_and_keeps_registration() {
+    let directory = tempdir().expect("directory");
+    let path = directory.path().join("drive.json");
+    let (record, repository, protocol) = load(&path);
+    let response = protocol.defer_response();
+    let mut host =
+        ConnectedMount::connect(&record, Arc::new(repository.clone()))
+            .await
+            .expect("host connection");
+    let storage = record.connector().connect().await.expect("storage");
+    let mut read = Box::pin(storage.read_dir(StoragePath::root()));
+    assert!(futures::poll!(&mut read).is_pending());
+    drop(read);
+    tokio::task::yield_now().await;
+    drop(storage);
+    drop(record);
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), host.disconnect())
+            .await
+            .is_err()
+    );
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::to_vec(&json!({
+                        "access_token": "rotated", "refresh_token": "rotated",
+                        "token_type": "Bearer", "expires_in": 3600
+                    }))
+                    .expect("response"),
+                )
+                .expect("response"),
+        )
+        .expect("exchange remains active");
+    tokio::time::timeout(TIMEOUT, async {
+        while !host
+            .watch
+            .as_ref()
+            .and_then(|watch| watch.worker.as_ref())
+            .is_some_and(thread::JoinHandle::is_finished)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("successful drain stops worker");
+    host.disconnect().await.expect("retry disconnect");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
+    assert_eq!(saved["storage"]["refresh_token"], "rotated");
+    assert!(repository.find("drive").is_ok());
+    assert!(host.mount.is_some());
+    host.unregister().await.expect("unregister");
+    assert!(host.mount.is_none());
+}
+
+#[tokio::test]
+async fn drop_keeps_lease_until_abandoned_rotation_is_saved() {
+    let directory = tempdir().expect("directory");
+    let path = directory.path().join("drive.json");
+    let (record, repository, protocol) = load(&path);
+    let response = protocol.defer_response();
+    let host = ConnectedMount::connect(&record, Arc::new(repository.clone()))
+        .await
+        .expect("host connection");
+    let storage = record.connector().connect().await.expect("storage");
+    let mut read = Box::pin(storage.read_dir(StoragePath::root()));
+    assert!(futures::poll!(&mut read).is_pending());
+    drop(read);
+    tokio::task::yield_now().await;
+    drop(storage);
+    drop(record);
+    drop(host);
+    assert!(matches!(
+        repository.find("drive"),
+        Err(crate::domain::ConfigLookupError::Busy)
+    ));
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::to_vec(&json!({
+                        "access_token": "rotated", "refresh_token": "rotated",
+                        "token_type": "Bearer", "expires_in": 3600
+                    }))
+                    .expect("response"),
+                )
+                .expect("response"),
+        )
+        .expect("exchange remains active");
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if repository.find("drive").is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("watcher releases lease");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
+    assert_eq!(saved["storage"]["refresh_token"], "rotated");
+}
+
+#[tokio::test]
+async fn failed_background_save_retries_without_another_update() {
+    let directory = tempdir().expect("directory");
+    let path = directory.path().join("drive.json");
+    let (record, repository, protocol) = load(&path);
+    let (repository, outcomes) = ObservedConfigRepository::new(repository);
+    refresh(&protocol, "renewed");
+    fs::write(&path, "invalid json").expect("make persistence fail");
+
+    let mut host = ConnectedMount::connect(&record, Arc::new(repository))
+        .await
+        .expect("host connection");
+    let storage = record.connector().connect().await.expect("storage");
+    read_root(storage.as_ref()).await;
+    assert_eq!(
+        outcomes.recv_timeout(TIMEOUT).expect("failed save"),
+        (1, Err(SaveCredentialsError))
+    );
+    fs::write(&path, ORIGINAL).expect("repair persistence");
+    loop {
+        if outcomes.recv_timeout(TIMEOUT).expect("retry save") == (1, Ok(())) {
+            break;
+        }
+    }
+    host.disconnect().await.expect("disconnect");
 }

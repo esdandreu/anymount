@@ -1,7 +1,7 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
 use crate::domain::{
-    Driver, DriverConfig, Mount, MountConfig, MountError, StorageConnector,
+    ConfigMetadata, Driver, DriverConfig, Mount, MountError, StorageConnector,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,7 @@ pub struct WindowsDriver;
 impl Driver for WindowsDriver {
     async fn mount(
         &self,
-        config: &MountConfig,
+        config: &ConfigMetadata,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError> {
         let storage =

@@ -36,6 +36,9 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
 /// Creates storage handles that share one record's live provider state.
 #[async_trait(?Send)]
 pub trait StorageConnector: RuntimeBounds {
+    /// Retains an ownership guard for detached work belonging to this session.
+    fn retain_ownership(&self, _guard: Arc<dyn RuntimeBounds>) {}
+
     /// Exposes sign-in before a connection exists, if the provider supports it.
     fn authorization(&self) -> Option<&dyn Authorization> {
         None
@@ -64,6 +67,10 @@ pub type DirStream =
 
 #[async_trait(?Send)]
 pub trait Storage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     async fn read_dir(
         &self,
         _path: StoragePath,
@@ -107,6 +114,10 @@ pub trait Storage {
 
 #[async_trait(?Send)]
 impl<T: Storage + ?Sized> Storage for Box<T> {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        (**self).as_any()
+    }
+
     async fn read_dir(
         &self,
         path: StoragePath,

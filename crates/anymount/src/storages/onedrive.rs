@@ -10,7 +10,10 @@ use crate::domain::{
     AuthorizationError, ConnectStorageError, DirEntry, DirStream, ReadDirError,
     ReadFileAtError, Storage, StorageConfig, StorageConnector, StoragePath,
 };
-use futures::io::{AsyncWrite, AsyncWriteExt};
+use futures::{
+    StreamExt,
+    io::{AsyncWrite, AsyncWriteExt},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
@@ -173,8 +176,9 @@ impl OneDriveStorage {
         url: &str,
     ) -> Result<oauth2::HttpResponse, AuthorizationError> {
         let credential = self.connector.request_credentials(None).await?;
-        let response =
-            self.get(url, Some(credential.token.as_ref()), None).await?;
+        let response = self
+            .get(url, Some(credential.token.as_ref()), None, None)
+            .await?;
         if response.status() != 401 {
             return Ok(response);
         }
@@ -182,8 +186,9 @@ impl OneDriveStorage {
             .connector
             .request_credentials(Some(credential.generation))
             .await?;
-        let response =
-            self.get(url, Some(credential.token.as_ref()), None).await?;
+        let response = self
+            .get(url, Some(credential.token.as_ref()), None, None)
+            .await?;
         if response.status() == 401 {
             self.connector.reject_credentials(credential.generation);
             return Err(AuthorizationError::SignInRequired);
@@ -195,6 +200,7 @@ impl OneDriveStorage {
         url: &str,
         bearer: Option<&str>,
         range: Option<&str>,
+        prefix_limit: Option<usize>,
     ) -> Result<oauth2::HttpResponse, AuthorizationError> {
         let mut builder =
             oauth2::http::Request::builder().uri(url).method("GET");
@@ -205,10 +211,59 @@ impl OneDriveStorage {
         if let Some(range) = range {
             builder = builder.header("Range", range);
         }
+        if let Some(limit) = prefix_limit {
+            builder = builder.extension(limit);
+        }
         let request = builder
             .body(Vec::new())
             .map_err(|_| AuthorizationError::Setup)?;
         self.connector.runtime().request(request).await
+    }
+    async fn download(
+        &self,
+        url: &str,
+        range: &str,
+    ) -> Result<crate::drivers::oauth::DownloadResponse, AuthorizationError>
+    {
+        let request = oauth2::http::Request::builder()
+            .uri(url)
+            .method("GET")
+            .header("Range", range)
+            .body(Vec::new())
+            .map_err(|_| AuthorizationError::Setup)?;
+        self.connector.runtime().download(request).await
+    }
+    async fn directory_page(
+        &self,
+        url: &str,
+    ) -> Result<GraphChildrenResponse, ReadDirError> {
+        let response = self.graph_get(url).await?;
+        if response.status() != 200 {
+            return Err(read_dir_status(response.status().as_u16()));
+        }
+        serde_json::from_slice(response.body()).map_err(|_| {
+            ReadDirError::Unknown {
+                message: "invalid OneDrive directory metadata".into(),
+            }
+        })
+    }
+
+    async fn download_url(
+        &self,
+        path: &StoragePath,
+    ) -> Result<String, ReadFileAtError> {
+        let metadata = self.graph_get(&self.item_url(path)).await?;
+        if metadata.status() != 200 {
+            return Err(read_status(metadata.status().as_u16()));
+        }
+        let metadata: DownloadMetadata =
+            serde_json::from_slice(metadata.body()).map_err(|_| {
+                ReadFileAtError::Unknown {
+                    message: "OneDrive download URL unavailable".into(),
+                }
+            })?;
+        safe_download_url(&metadata.download_url)?;
+        Ok(metadata.download_url)
     }
 }
 fn path_to_graph_segment(path: &Path) -> String {
@@ -282,7 +337,9 @@ fn read_status(status: u16) -> ReadFileAtError {
         416 => ReadFileAtError::RangeNotSatisfiable,
         429 | 500..=599 => AuthorizationError::Temporary.into(),
         _ => ReadFileAtError::Unknown {
-            message: "OneDrive download response failed".into(),
+            message: format!(
+                "OneDrive download response failed (HTTP {status})"
+            ),
         },
     }
 }
@@ -304,46 +361,59 @@ impl Storage for OneDriveStorage {
         &self,
         path: StoragePath,
     ) -> Result<DirStream, ReadDirError> {
-        let mut url = format!("{}/children", self.item_url(&path));
-        let mut entries: Vec<Result<Box<dyn DirEntry>, ReadDirError>> =
-            Vec::new();
-        loop {
-            let response = self.graph_get(&url).await?;
-            if response.status() != 200 {
-                return Err(read_dir_status(response.status().as_u16()));
-            }
-            let parsed: GraphChildrenResponse =
-                serde_json::from_slice(response.body()).map_err(|_| {
-                    ReadDirError::Unknown {
-                        message: "invalid OneDrive directory metadata".into(),
+        let first = self
+            .directory_page(&format!("{}/children", self.item_url(&path)))
+            .await?;
+        let storage = self.clone();
+        let stream = futures::stream::unfold(
+            (
+                storage,
+                first.next_link,
+                std::collections::VecDeque::from(first.value),
+            ),
+            |(storage, mut next, mut entries)| async move {
+                loop {
+                    if let Some(item) = entries.pop_front() {
+                        let accessed = item
+                            .last_modified_date_time
+                            .as_deref()
+                            .and_then(|text| {
+                                chrono::DateTime::parse_from_rfc3339(text).ok()
+                            })
+                            .map(SystemTime::from)
+                            .unwrap_or(UNIX_EPOCH);
+                        let entry: Box<dyn DirEntry> =
+                            Box::new(OneDriveDirEntry {
+                                file_name: item.name,
+                                is_dir: item.folder.is_some(),
+                                size: item.size.unwrap_or(0),
+                                accessed,
+                            });
+                        return Some((Ok(entry), (storage, next, entries)));
                     }
-                })?;
-            entries.extend(parsed.value.into_iter().map(|item| {
-                let accessed = item
-                    .last_modified_date_time
-                    .as_deref()
-                    .and_then(|text| {
-                        chrono::DateTime::parse_from_rfc3339(text).ok()
-                    })
-                    .map(SystemTime::from)
-                    .unwrap_or(UNIX_EPOCH);
-                Ok(Box::new(OneDriveDirEntry {
-                    file_name: item.name,
-                    is_dir: item.folder.is_some(),
-                    size: item.size.unwrap_or(0),
-                    accessed,
-                }) as Box<dyn DirEntry>)
-            }));
-            let Some(next) = parsed.next_link else {
-                break;
-            };
-            // Graph's next link must not redirect bearer credentials off the API.
-            if !next.starts_with(&format!("{}/", self.endpoint)) {
-                return Err(AuthorizationError::Setup.into());
-            }
-            url = next;
-        }
-        Ok(Box::pin(futures::stream::iter(entries)))
+                    let url = next.take()?;
+                    if !url.starts_with(&format!("{}/", storage.endpoint)) {
+                        return Some((
+                            Err(AuthorizationError::Setup.into()),
+                            (storage, None, entries),
+                        ));
+                    }
+                    match storage.directory_page(&url).await {
+                        Ok(page) => {
+                            next = page.next_link;
+                            entries = page.value.into();
+                        }
+                        Err(error) => {
+                            return Some((
+                                Err(error),
+                                (storage, None, entries),
+                            ));
+                        }
+                    }
+                }
+            },
+        );
+        Ok(Box::pin(stream))
     }
     async fn read_file_at(
         &self,
@@ -357,29 +427,27 @@ impl Storage for OneDriveStorage {
         if range.is_empty() {
             return Ok(0);
         }
-        // Browsers cannot use authenticated /content redirects. Use the
-        // metadata URL, which is already authorized and needs no bearer token.
-        let metadata = self.graph_get(&self.item_url(&path)).await?;
-        if metadata.status() != 200 {
-            return Err(read_status(metadata.status().as_u16()));
-        }
-        let metadata: DownloadMetadata =
-            serde_json::from_slice(metadata.body()).map_err(|_| {
-                ReadFileAtError::Unknown {
-                    message: "OneDrive download URL unavailable".into(),
-                }
-            })?;
-        safe_download_url(&metadata.download_url)?;
+        let mut download_url = self.download_url(&path).await?;
+        let mut refreshed_url = false;
         let mut offset = range.start;
         while offset < range.end {
             let end = offset
                 + (range.end - offset)
                     .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64);
             let header = format!("bytes={offset}-{}", end - 1);
-            let response = self
-                .get(&metadata.download_url, None, Some(&header))
-                .await?;
+            let mut response = self.download(&download_url, &header).await?;
+            if matches!(response.status().as_u16(), 401 | 403) && !refreshed_url
+            {
+                refreshed_url = true;
+                download_url = self.download_url(&path).await?;
+                response = self.download(&download_url, &header).await?;
+            }
             let status = response.status().as_u16();
+            if status == 401 {
+                return Err(ReadFileAtError::Unknown {
+                    message: "OneDrive download URL rejected (HTTP 401)".into(),
+                });
+            }
             if status == 416 {
                 break;
             }
@@ -391,21 +459,46 @@ impl Storage for OneDriveStorage {
                     message: "server ignored range request".into(),
                 });
             }
-            let body = response.body();
-            if body.len() > (end - offset) as usize {
-                return Err(ReadFileAtError::Unknown {
-                    message: "download exceeded requested range".into(),
-                });
-            }
-            if body.is_empty() {
+            let mut body = response.into_body();
+            if status == 200 {
+                let mut remaining = range.end;
+                while remaining > 0 {
+                    let Some(chunk) = body.next().await else {
+                        break;
+                    };
+                    let chunk = chunk?;
+                    let count = chunk
+                        .len()
+                        .min(usize::try_from(remaining).unwrap_or(usize::MAX));
+                    for part in chunk[..count]
+                        .chunks(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE)
+                    {
+                        writer
+                            .write_all(part)
+                            .await
+                            .map_err(ReadFileAtError::Write)?;
+                    }
+                    offset += count as u64;
+                    remaining -= count as u64;
+                }
                 break;
             }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = body.next().await {
+                let chunk = chunk?;
+                if chunk.len() > (end - offset) as usize - bytes.len() {
+                    return Err(ReadFileAtError::Unknown {
+                        message: "download exceeded requested range".into(),
+                    });
+                }
+                bytes.extend_from_slice(&chunk);
+            }
             writer
-                .write_all(body)
+                .write_all(&bytes)
                 .await
                 .map_err(ReadFileAtError::Write)?;
-            offset += body.len() as u64;
-            if body.len() < (end - (offset - body.len() as u64)) as usize {
+            offset += bytes.len() as u64;
+            if offset < end {
                 break;
             }
         }

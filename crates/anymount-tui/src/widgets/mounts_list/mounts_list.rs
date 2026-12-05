@@ -41,6 +41,21 @@ impl MountsListState {
         self.selected
     }
 
+    pub fn select(&mut self, selected: Option<usize>) {
+        self.selected = selected;
+        if let Some(selected) = selected {
+            if selected < self.offset {
+                self.offset = selected;
+            } else if selected >= self.offset.saturating_add(self.visible_count)
+            {
+                self.offset = selected
+                    .saturating_sub(self.visible_count.saturating_sub(1));
+            }
+        } else {
+            self.offset = 0;
+        }
+    }
+
     pub fn select_next(&mut self, mount_count: usize) {
         let next = self
             .selected

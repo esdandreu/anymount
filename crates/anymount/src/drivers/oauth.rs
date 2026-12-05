@@ -12,6 +12,10 @@ pub type RuntimeFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 #[cfg(target_arch = "wasm32")]
 pub type RuntimeFuture<T> = Pin<Box<dyn Future<Output = T> + 'static>>;
 
+pub type DownloadBody =
+    Pin<Box<dyn futures::Stream<Item = Result<Vec<u8>, AuthorizationError>>>>;
+pub type DownloadResponse = oauth2::http::Response<DownloadBody>;
+
 #[cfg(not(target_arch = "wasm32"))]
 pub trait RuntimeBounds: Send + Sync {}
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,6 +33,18 @@ pub trait OAuthRuntimePort: RuntimeBounds {
         &self,
         request: HttpRequest,
     ) -> RuntimeFuture<Result<HttpResponse, AuthorizationError>>;
+    fn download(
+        &self,
+        request: HttpRequest,
+    ) -> RuntimeFuture<Result<DownloadResponse, AuthorizationError>> {
+        let response = self.request(request);
+        Box::pin(async move {
+            let (parts, body) = response.await?.into_parts();
+            let stream: DownloadBody =
+                Box::pin(futures::stream::once(async move { Ok(body) }));
+            Ok(oauth2::http::Response::from_parts(parts, stream))
+        })
+    }
     fn sleep(&self, duration: Duration) -> RuntimeFuture<()>;
     fn spawn(&self, future: RuntimeFuture<()>);
     fn now(&self) -> u64;
@@ -60,6 +76,12 @@ impl OAuthRuntime {
         request: HttpRequest,
     ) -> RuntimeFuture<Result<HttpResponse, AuthorizationError>> {
         self.0.request(request)
+    }
+    pub fn download(
+        &self,
+        request: HttpRequest,
+    ) -> RuntimeFuture<Result<DownloadResponse, AuthorizationError>> {
+        self.0.download(request)
     }
     pub fn sleep(&self, duration: Duration) -> RuntimeFuture<()> {
         self.0.sleep(duration)
@@ -105,7 +127,8 @@ impl OAuthRuntimePort for PlatformRuntime {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let client = self.client.clone();
-            let limit = response_limit(&request);
+            let range = response_limit(&request);
+            let prefix_limit = request.extensions().get::<usize>().copied();
             Box::pin(request_with_timeout(
                 async move {
                     let (parts, body) = request.into_parts();
@@ -116,21 +139,44 @@ impl OAuthRuntimePort for PlatformRuntime {
                         .send()
                         .await
                         .map_err(|_| AuthorizationError::Temporary)?;
+                    let status = response.status().as_u16();
+                    let limit = if status == 200 {
+                        prefix_limit.or(range)
+                    } else {
+                        range
+                    }
+                    .unwrap_or(8 * 1024 * 1024);
                     let mut builder = oauth2::http::Response::builder()
                         .status(response.status());
                     for (name, value) in response.headers() {
                         builder = builder.header(name, value);
                     }
                     let mut body = Vec::new();
+                    if range.is_some() && status != 200 && status != 206 {
+                        return builder
+                            .body(body)
+                            .map_err(|_| AuthorizationError::Temporary);
+                    }
                     while let Some(chunk) = response
                         .chunk()
                         .await
                         .map_err(|_| AuthorizationError::Temporary)?
                     {
-                        if body.len().saturating_add(chunk.len()) > limit {
+                        let remaining = limit.saturating_sub(body.len());
+                        if chunk.len() > remaining {
+                            if range.is_some() && status == 200 {
+                                body.extend_from_slice(&chunk[..remaining]);
+                                break;
+                            }
                             return Err(AuthorizationError::Temporary);
                         }
                         body.extend_from_slice(&chunk);
+                        if range.is_some()
+                            && status == 200
+                            && body.len() == limit
+                        {
+                            break;
+                        }
                     }
                     builder
                         .body(body)
@@ -145,6 +191,84 @@ impl OAuthRuntimePort for PlatformRuntime {
                 browser_request(request),
                 REQUEST_TIMEOUT,
             ))
+        }
+    }
+    fn download(
+        &self,
+        request: HttpRequest,
+    ) -> RuntimeFuture<Result<DownloadResponse, AuthorizationError>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = self.client.clone();
+            Box::pin(async move {
+                let (parts, body) = request.into_parts();
+                let response = request_with_timeout(
+                    async move {
+                        client
+                            .request(parts.method, parts.uri.to_string())
+                            .headers(parts.headers)
+                            .body(body)
+                            .send()
+                            .await
+                            .map_err(|_| AuthorizationError::Temporary)
+                    },
+                    REQUEST_TIMEOUT,
+                )
+                .await?;
+                let status = response.status();
+                let stream = futures::stream::unfold(
+                    (response, bytes::Bytes::new()),
+                    |(mut response, mut pending)| async move {
+                        if pending.is_empty() {
+                            match request_with_timeout(
+                                async {
+                                    response.chunk().await.map_err(|_| {
+                                        AuthorizationError::Temporary
+                                    })
+                                },
+                                REQUEST_TIMEOUT,
+                            )
+                            .await
+                            {
+                                Ok(Some(chunk)) => pending = chunk,
+                                Ok(None) => return None,
+                                Err(error) => {
+                                    return Some((
+                                        Err(error),
+                                        (response, pending),
+                                    ));
+                                }
+                            }
+                        }
+                        let length = pending
+                            .len()
+                            .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+                        let chunk = pending.split_to(length).to_vec();
+                        Some((Ok(chunk), (response, pending)))
+                    },
+                );
+                let body: DownloadBody = Box::pin(stream);
+                oauth2::http::Response::builder()
+                    .status(status)
+                    .body(body)
+                    .map_err(|_| AuthorizationError::Temporary)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Box::pin(async move {
+                let (response, abort) = request_with_timeout(
+                    browser_fetch(request),
+                    REQUEST_TIMEOUT,
+                )
+                .await?;
+                let status = response.status();
+                let stream = browser_download_body(response, abort)?;
+                oauth2::http::Response::builder()
+                    .status(status)
+                    .body(stream)
+                    .map_err(|_| AuthorizationError::Temporary)
+            })
         }
     }
     fn sleep(&self, duration: Duration) -> RuntimeFuture<()> {
@@ -184,10 +308,10 @@ impl OAuthRuntimePort for PlatformRuntime {
     }
 }
 
-async fn request_with_timeout(
-    request: impl Future<Output = Result<HttpResponse, AuthorizationError>>,
+async fn request_with_timeout<T>(
+    request: impl Future<Output = Result<T, AuthorizationError>>,
     duration: Duration,
-) -> Result<HttpResponse, AuthorizationError> {
+) -> Result<T, AuthorizationError> {
     #[cfg(not(target_arch = "wasm32"))]
     let timer = tokio::time::sleep(duration);
     #[cfg(target_arch = "wasm32")]
@@ -204,7 +328,7 @@ async fn request_with_timeout(
 }
 
 // Metadata can be larger than a range; do not buffer a full ignored download.
-fn response_limit(request: &HttpRequest) -> usize {
+fn response_limit(request: &HttpRequest) -> Option<usize> {
     request
         .headers()
         .get(oauth2::http::header::RANGE)
@@ -221,7 +345,6 @@ fn response_limit(request: &HttpRequest) -> usize {
             length.min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64)
                 as usize
         })
-        .unwrap_or(8 * 1024 * 1024)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -274,12 +397,21 @@ impl Drop for FetchAbort {
 async fn browser_request(
     request: HttpRequest,
 ) -> Result<HttpResponse, AuthorizationError> {
+    let range = response_limit(&request);
+    let prefix_limit = request.extensions().get::<usize>().copied();
+    let (response, _abort) = browser_fetch(request).await?;
+    browser_response(response, range, prefix_limit).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn browser_fetch(
+    request: HttpRequest,
+) -> Result<(web_sys::Response, FetchAbort), AuthorizationError> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
-    let limit = response_limit(&request);
     let (parts, body) = request.into_parts();
     let options = web_sys::RequestInit::new();
-    let _abort = FetchAbort::new(&options)?;
+    let abort = FetchAbort::new(&options)?;
     options.set_method(parts.method.as_str());
     options.set_mode(web_sys::RequestMode::Cors);
     options.set_credentials(web_sys::RequestCredentials::Omit);
@@ -308,8 +440,109 @@ async fn browser_request(
             .map_err(|_| AuthorizationError::Temporary)?
             .dyn_into()
             .map_err(|_| AuthorizationError::Temporary)?;
+    Ok((response, abort))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_download_body(
+    response: web_sys::Response,
+    abort: FetchAbort,
+) -> Result<DownloadBody, AuthorizationError> {
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+    let Some(body) = response.body() else {
+        return Ok(Box::pin(futures::stream::empty()));
+    };
+    let reader = body
+        .get_reader()
+        .dyn_into::<web_sys::ReadableStreamDefaultReader>()
+        .map_err(|_| AuthorizationError::Temporary)?;
+    let stream = futures::stream::unfold(
+        (reader, abort, js_sys::Uint8Array::new_with_length(0), 0u32),
+        |(reader, abort, mut pending, mut offset)| async move {
+            if offset == pending.length() {
+                let result = request_with_timeout(
+                    async {
+                        JsFuture::from(reader.read())
+                            .await
+                            .map_err(|_| AuthorizationError::Temporary)
+                    },
+                    REQUEST_TIMEOUT,
+                )
+                .await;
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => {
+                        return Some((
+                            Err(error),
+                            (reader, abort, pending, offset),
+                        ));
+                    }
+                };
+                let done =
+                    js_sys::Reflect::get(&result, &JsValue::from_str("done"))
+                        .ok()
+                        .and_then(|value| value.as_bool());
+                if done == Some(true) {
+                    return None;
+                }
+                let value = match js_sys::Reflect::get(
+                    &result,
+                    &JsValue::from_str("value"),
+                ) {
+                    Ok(value) if done == Some(false) => value,
+                    _ => {
+                        return Some((
+                            Err(AuthorizationError::Temporary),
+                            (reader, abort, pending, offset),
+                        ));
+                    }
+                };
+                pending = match value.dyn_into::<js_sys::Uint8Array>() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Some((
+                            Err(AuthorizationError::Temporary),
+                            (reader, abort, pending, offset),
+                        ));
+                    }
+                };
+                offset = 0;
+            }
+            let end = offset
+                .saturating_add(
+                    crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u32,
+                )
+                .min(pending.length());
+            let chunk = pending.subarray(offset, end).to_vec();
+            Some((Ok(chunk), (reader, abort, pending, end)))
+        },
+    );
+    Ok(Box::pin(stream))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn browser_response(
+    response: web_sys::Response,
+    range: Option<usize>,
+    prefix_limit: Option<usize>,
+) -> Result<HttpResponse, AuthorizationError> {
     let status = response.status();
-    let body = browser_body(response, limit).await?;
+    let body = if range.is_some() && status != 200 && status != 206 {
+        Vec::new()
+    } else {
+        browser_body(
+            response,
+            if status == 200 {
+                prefix_limit.or(range)
+            } else {
+                range
+            }
+            .unwrap_or(8 * 1024 * 1024),
+            range.is_some() && status == 200,
+        )
+        .await?
+    };
     oauth2::http::Response::builder()
         .status(status)
         .body(body)
@@ -320,6 +553,7 @@ async fn browser_request(
 async fn browser_body(
     response: web_sys::Response,
     limit: usize,
+    prefix: bool,
 ) -> Result<Vec<u8>, AuthorizationError> {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
@@ -344,15 +578,30 @@ async fn browser_body(
         }
         let chunk = js_sys::Reflect::get(&result, &JsValue::from_str("value"))
             .map_err(|_| AuthorizationError::Temporary)?;
-        let chunk = js_sys::Uint8Array::new(&chunk);
+        let chunk = chunk
+            .dyn_into::<js_sys::Uint8Array>()
+            .map_err(|_| AuthorizationError::Temporary)?;
         let previous = bytes.len();
         let length = chunk.length() as usize;
         if length > limit.saturating_sub(previous) {
+            if prefix {
+                let keep = limit.saturating_sub(previous);
+                bytes.resize(previous + keep, 0);
+                chunk
+                    .subarray(0, keep as u32)
+                    .copy_to(&mut bytes[previous..]);
+                let _ = JsFuture::from(reader.cancel()).await;
+                break;
+            }
             let _ = JsFuture::from(reader.cancel()).await;
             return Err(AuthorizationError::Temporary);
         }
         bytes.resize(previous + length, 0);
         chunk.copy_to(&mut bytes[previous..]);
+        if prefix && bytes.len() == limit {
+            let _ = JsFuture::from(reader.cancel()).await;
+            break;
+        }
     }
     Ok(bytes)
 }
@@ -410,6 +659,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_streams_large_ignored_range_before_response_finishes() {
+        use futures::StreamExt;
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let size = crate::domain::MAX_READ_FILE_AT_RANGE_SIZE + 1;
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0; 4096];
+            stream.read(&mut request).expect("request");
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n")
+                .expect("headers");
+            stream.write_all(&[42; 1024]).expect("first chunk");
+            release_rx.recv().expect("release");
+            stream.write_all(&vec![42; size - 1024]).expect("body");
+        });
+        let request = oauth2::http::Request::builder()
+            .uri(format!("http://{address}/file"))
+            .header("Range", "bytes=0-65535")
+            .body(Vec::new())
+            .expect("request");
+        let response = OAuthRuntime::new()
+            .expect("runtime")
+            .download(request)
+            .await
+            .expect("response");
+        assert_eq!(response.status(), 200);
+        let mut body = response.into_body();
+        let first = tokio::time::timeout(Duration::from_secs(2), body.next())
+            .await
+            .expect("first chunk before server completes")
+            .expect("chunk")
+            .expect("body");
+        assert!(!first.is_empty());
+        assert!(first.len() <= crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+        release_tx.send(()).expect("release");
+        let mut count = first.len();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.expect("body");
+            assert!(chunk.len() <= crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+            assert!(chunk.iter().all(|byte| *byte == 42));
+            count += chunk.len();
+        }
+        assert_eq!(count, size);
+        server.join().expect("server");
+    }
+
+    #[tokio::test]
     async fn ignored_range_cannot_buffer_the_full_download() {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
@@ -429,7 +727,94 @@ mod tests {
             .expect("request");
         let result =
             OAuthRuntime::new().expect("runtime").request(request).await;
-        assert!(matches!(result, Err(AuthorizationError::Temporary)));
+        assert_eq!(result.expect("prefix").body(), b"0123");
+        server.join().expect("server");
+    }
+
+    #[tokio::test]
+    async fn ignored_range_uses_the_requested_prefix_limit() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let size = crate::domain::MAX_READ_FILE_AT_RANGE_SIZE + 1;
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0; 4096];
+            stream.read(&mut request).expect("request");
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                size + 1
+            )
+            .expect("headers");
+            stream.write_all(&vec![42; size + 1]).expect("body");
+        });
+        let request = oauth2::http::Request::builder()
+            .uri(format!("http://{address}/file"))
+            .header("Range", "bytes=0-65535")
+            .extension(size)
+            .body(Vec::new())
+            .expect("request");
+        let response = OAuthRuntime::new()
+            .expect("runtime")
+            .request(request)
+            .await
+            .expect("prefix");
+        assert_eq!(response.body(), &vec![42; size]);
+        server.join().expect("server");
+    }
+
+    #[tokio::test]
+    async fn range_error_status_is_returned_without_buffering_body() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0; 4096];
+            stream.read(&mut request).expect("request");
+            stream.write_all(
+                b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 20\r\nConnection: close\r\n\r\n01234567890123456789"
+            ).expect("response");
+        });
+        let request = oauth2::http::Request::builder()
+            .uri(format!("http://{address}/file"))
+            .header("Range", "bytes=0-3")
+            .body(Vec::new())
+            .expect("request");
+        let response = OAuthRuntime::new()
+            .expect("runtime")
+            .request(request)
+            .await
+            .expect("response");
+        assert_eq!(response.status(), 416);
+        assert!(response.body().is_empty());
+        server.join().expect("server");
+    }
+
+    #[tokio::test]
+    async fn oversized_partial_response_is_rejected() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0; 4096];
+            stream.read(&mut request).expect("request");
+            stream.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nConnection: close\r\n\r\n12345"
+            ).expect("response");
+        });
+        let request = oauth2::http::Request::builder()
+            .uri(format!("http://{address}/file"))
+            .header("Range", "bytes=0-3")
+            .extension(10usize)
+            .body(Vec::new())
+            .expect("request");
+        assert!(matches!(
+            OAuthRuntime::new().expect("runtime").request(request).await,
+            Err(AuthorizationError::Temporary)
+        ));
         server.join().expect("server");
     }
 }
@@ -460,8 +845,8 @@ mod tests {
         let result = request_with_timeout(
             async move {
                 let _abort = abort;
-                browser_body(response, 4).await?;
-                Ok(oauth2::http::Response::new(Vec::new()))
+                browser_body(response, 4, false).await?;
+                Ok(oauth2::http::Response::new(Vec::<u8>::new()))
             },
             Duration::from_millis(1),
         )
@@ -476,6 +861,55 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn browser_download_splits_large_chunks_and_aborts_on_drop() {
+        use futures::StreamExt;
+        use wasm_bindgen::JsValue;
+        let options = web_sys::RequestInit::new();
+        let abort = FetchAbort::new(&options).expect("abort controller");
+        let signal = js_sys::Reflect::get(
+            options.as_ref(),
+            &JsValue::from_str("signal"),
+        )
+        .expect("signal");
+        let response = js_sys::Function::new_no_args(
+            "return new Response(new Uint8Array(65537));",
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("response")
+        .dyn_into::<web_sys::Response>()
+        .expect("response type");
+        let mut body = browser_download_body(response, abort).expect("body");
+        assert_eq!(
+            body.next().await.expect("chunk").expect("bytes").len(),
+            65536
+        );
+        assert_eq!(body.next().await.expect("chunk").expect("bytes").len(), 1);
+        drop(body);
+        assert_eq!(
+            js_sys::Reflect::get(&signal, &JsValue::from_str("aborted"))
+                .expect("aborted")
+                .as_bool(),
+            Some(true)
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn browser_range_error_preserves_status_without_reading_body() {
+        let response = js_sys::Function::new_no_args(
+            "return new Response(new Uint8Array(20), {status: 416});",
+        )
+        .call0(&wasm_bindgen::JsValue::UNDEFINED)
+        .expect("response")
+        .dyn_into::<web_sys::Response>()
+        .expect("response type");
+        let response = browser_response(response, Some(4), None)
+            .await
+            .expect("response");
+        assert_eq!(response.status(), 416);
+        assert!(response.body().is_empty());
+    }
+
+    #[wasm_bindgen_test]
     async fn oversized_browser_stream_is_cancelled_before_buffering_it() {
         let response = js_sys::Function::new_no_args(
             "return new Response(new ReadableStream({
@@ -487,8 +921,38 @@ mod tests {
         .dyn_into::<web_sys::Response>()
         .expect("response type");
         assert!(matches!(
-            browser_body(response, 4).await,
+            browser_body(response, 4, false).await,
             Err(AuthorizationError::Temporary)
         ));
+    }
+
+    #[wasm_bindgen_test]
+    async fn ignored_browser_range_returns_only_the_requested_prefix() {
+        let response = js_sys::Function::new_no_args(
+            "return new Response(new Uint8Array([0,1,2,3,4,5]));",
+        )
+        .call0(&wasm_bindgen::JsValue::UNDEFINED)
+        .expect("response")
+        .dyn_into::<web_sys::Response>()
+        .expect("response type");
+        assert_eq!(
+            browser_body(response, 4, true).await.expect("prefix"),
+            vec![0, 1, 2, 3]
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn browser_ignored_range_uses_the_requested_prefix_limit() {
+        let response = js_sys::Function::new_no_args(
+            "return new Response(new Uint8Array(65538));",
+        )
+        .call0(&wasm_bindgen::JsValue::UNDEFINED)
+        .expect("response")
+        .dyn_into::<web_sys::Response>()
+        .expect("response type");
+        let response = browser_response(response, Some(65536), Some(65537))
+            .await
+            .expect("prefix");
+        assert_eq!(response.body().len(), 65537);
     }
 }

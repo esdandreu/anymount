@@ -40,7 +40,11 @@ impl ConfigFile {
         let contents =
             self.contents(owners).map_err(|_| SaveCredentialsError)?;
         let replacement = replace_storage(self.format, &contents, fields)?;
+        #[cfg(unix)]
         let mut temporary = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|_| SaveCredentialsError)?;
+        #[cfg(windows)]
+        let mut temporary = secure_windows_temp(&self.target, directory)
             .map_err(|_| SaveCredentialsError)?;
         temporary
             .write_all(replacement.as_bytes())
@@ -54,6 +58,115 @@ impl ConfigFile {
             .map_err(|_| SaveCredentialsError)?;
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn security_descriptor(path: &std::path::Path) -> std::io::Result<Vec<u64>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetFileSecurityW,
+        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    use windows::core::PCWSTR;
+
+    let path: Vec<u16> =
+        path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let information =
+        (DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION).0;
+    let mut length = 0;
+    // SAFETY: The first call only queries the required buffer size.
+    let result = unsafe {
+        GetFileSecurityW(
+            PCWSTR(path.as_ptr()),
+            information,
+            PSECURITY_DESCRIPTOR::default(),
+            0,
+            &mut length,
+        )
+    };
+    if result.as_bool() {
+        return Err(std::io::Error::other(
+            "security descriptor sizing unexpectedly succeeded",
+        ));
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER.0 as i32) {
+        return Err(error);
+    }
+    if length == 0 {
+        return Err(std::io::Error::other("security descriptor size is zero"));
+    }
+    let mut buffer = vec![0u64; (length as usize).div_ceil(8)];
+    // SAFETY: The aligned buffer is at least `length` bytes and remains alive.
+    unsafe {
+        GetFileSecurityW(
+            PCWSTR(path.as_ptr()),
+            information,
+            PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast()),
+            length,
+            &mut length,
+        )
+        .ok()
+        .map_err(std::io::Error::other)?;
+    }
+    Ok(buffer)
+}
+
+#[cfg(windows)]
+fn secure_windows_temp(
+    source: &std::path::Path,
+    directory: &std::path::Path,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{
+        PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
+        SetSecurityDescriptorControl,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_SHARE_DELETE,
+    };
+    use windows::core::PCWSTR;
+
+    let mut descriptor = security_descriptor(source)?;
+    let descriptor = PSECURITY_DESCRIPTOR(descriptor.as_mut_ptr().cast());
+    // SAFETY: The descriptor is valid and remains alive through file creation.
+    unsafe {
+        SetSecurityDescriptorControl(
+            descriptor,
+            SE_DACL_PROTECTED,
+            SE_DACL_PROTECTED,
+        )
+        .map_err(std::io::Error::other)?;
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        ..Default::default()
+    };
+    tempfile::Builder::new().make_in(directory, |path| {
+        let path: Vec<u16> =
+            path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: The path and security attributes remain valid for the call.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                FILE_SHARE_DELETE,
+                Some(&attributes),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                HANDLE::default(),
+            )
+        }
+        .map_err(|error| {
+            std::io::Error::from_raw_os_error(error.code().0 & 0xffff)
+        })?;
+        // SAFETY: CreateFileW returned a newly owned file handle.
+        Ok(unsafe { std::fs::File::from_raw_handle(handle.0) })
+    })
 }
 
 struct StorageFields {
@@ -272,6 +385,92 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn save_preserves_restrictive_windows_acl() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{
+            DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, SetFileSecurityW,
+        };
+        use windows::core::{PCWSTR, PWSTR, w};
+
+        fn dacl(path: &std::path::Path) -> String {
+            let descriptor =
+                security_descriptor(path).expect("read descriptor");
+            let mut text = PWSTR::null();
+            // SAFETY: The descriptor buffer is valid and Windows allocates text.
+            unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    PSECURITY_DESCRIPTOR(descriptor.as_ptr().cast_mut().cast()),
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    None,
+                )
+                .expect("format DACL");
+                let result = text.to_string().expect("DACL string");
+                let _ = LocalFree(HLOCAL(text.0.cast()));
+                result
+            }
+        }
+
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("demo.json");
+        std::fs::write(
+            &path,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#,
+        )
+        .expect("write config");
+        let wide_path: Vec<u16> =
+            path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: The path and descriptor remain valid through the calls.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                w!("D:P(A;;FA;;;OW)"),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )
+            .expect("create restrictive descriptor");
+            let result = SetFileSecurityW(
+                PCWSTR(wide_path.as_ptr()),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor,
+            );
+            let _ = LocalFree(HLOCAL(descriptor.0));
+            result.ok().expect("restrict config");
+        }
+        let expected = dacl(&path);
+        let temporary =
+            secure_windows_temp(&path, directory.path()).expect("secure temp");
+        assert_eq!(dacl(temporary.path()), expected);
+        assert!(std::fs::read(temporary.path()).is_err());
+
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("demo").expect("load record");
+        repository
+            .save_update(
+                record.record_id().expect("record ID").as_ref(),
+                renewed_config(1, "replacement-access"),
+            )
+            .await
+            .expect("save credentials");
+        assert_eq!(dacl(&path), expected);
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(path).expect("read saved config"),
+        )
+        .expect("json");
+        assert_eq!(saved["storage"]["access_token"], "replacement-access");
+    }
+
     #[test]
     fn rejects_ambiguous_names() {
         let directory = TempDir::new().expect("temporary directory");
@@ -321,11 +520,11 @@ mod tests {
             .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
-        let id = record.record_id.as_deref().expect("record ID");
+        let id = record.record_id().expect("record ID").as_ref();
         std::fs::write(&path, serde_json::to_vec(&original).expect("encode"))
             .expect("add unknown driver");
         repository
-            .save_credentials(id, renewed_config(1, "replacement-access"))
+            .save_update(id, renewed_config(1, "replacement-access"))
             .await
             .expect("save credentials");
         let actual: serde_json::Value = serde_json::from_str(
@@ -356,7 +555,7 @@ mod tests {
             .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
-        let id = record.record_id.as_deref().expect("record ID");
+        let id = record.record_id().expect("record ID").as_ref();
         std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -364,7 +563,7 @@ mod tests {
             .write_all(b"[driver]\ntype = 'host-extension'\ncache = 9\n")
             .expect("add unknown driver");
         repository
-            .save_credentials(id, renewed_config(1, "replacement-access"))
+            .save_update(id, renewed_config(1, "replacement-access"))
             .await
             .expect("save credentials");
         let actual: toml::Value = toml::from_str(
@@ -391,7 +590,7 @@ mod tests {
                 .expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
             let record = repository.find("demo").expect("load record");
-            let id = record.record_id.as_deref().expect("record ID");
+            let id = record.record_id().expect("record ID").as_ref();
             std::fs::OpenOptions::new()
                 .append(true)
                 .open(&path)
@@ -399,7 +598,7 @@ mod tests {
                 .write_all(b"driver:\n  type: host-extension\n  cache: 9\n")
                 .expect("add unknown driver");
             repository
-                .save_credentials(id, renewed_config(1, "replacement-access"))
+                .save_update(id, renewed_config(1, "replacement-access"))
                 .await
                 .expect("save credentials");
             let actual: serde_yaml::Value = serde_yaml::from_str(
@@ -438,11 +637,11 @@ mod tests {
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
-        let id = record.record_id.as_deref().expect("record ID");
+        let id = record.record_id().expect("record ID").as_ref();
         std::fs::write(&path, "invalid sentinel-secret")
             .expect("invalidate config");
         let error = repository
-            .save_credentials(id, renewed_config(1, "replacement-access"))
+            .save_update(id, renewed_config(1, "replacement-access"))
             .await
             .expect_err("save fails");
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
@@ -463,19 +662,17 @@ mod tests {
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
-        let id = record.record_id.as_deref().expect("record ID");
+        let id = record.record_id().expect("record ID").as_ref();
         let active = repository.record(id).expect("active record");
         let new_save = {
             let writer = active.committed.lock().expect("hold writes");
             let mut old_save = Box::pin(
-                repository
-                    .save_credentials(id, renewed_config(1, "older-access")),
+                repository.save_update(id, renewed_config(1, "older-access")),
             );
-            let mut new_save =
-                Box::pin(repository.save_credentials(
-                    id,
-                    renewed_config(2, "replacement-access"),
-                ));
+            let mut new_save = Box::pin(
+                repository
+                    .save_update(id, renewed_config(2, "replacement-access")),
+            );
             assert!(futures::poll!(&mut old_save).is_pending());
             assert!(futures::poll!(&mut new_save).is_pending());
             drop(old_save);
@@ -484,7 +681,7 @@ mod tests {
         };
         new_save.await.expect("newest save succeeds");
         repository
-            .save_credentials(id, renewed_config(1, "stale-access"))
+            .save_update(id, renewed_config(1, "stale-access"))
             .await
             .expect("stale save is superseded");
         let actual: serde_json::Value = serde_json::from_str(
@@ -508,11 +705,11 @@ mod tests {
         let second_repo = ConfigDir::new(second.path().to_path_buf());
         let first_record = first_repo.find("demo").expect("first record");
         let second_record = second_repo.find("demo").expect("second record");
-        let id = first_record.record_id.as_deref().expect("first record ID");
-        assert!(second_record.record_id.is_some());
+        let id = first_record.record_id().expect("first record ID").as_ref();
+        assert!(second_record.record_id().is_some());
         assert!(
             second_repo
-                .save_credentials(id, renewed_config(1, "wrong-file"))
+                .save_update(id, renewed_config(1, "wrong-file"))
                 .await
                 .is_err()
         );
@@ -527,13 +724,16 @@ mod tests {
             original
         );
 
-        let independent = first_repo.find("demo").expect("independent load");
+        assert!(first_repo.find("demo").is_err());
         std::fs::write(first.path().join("demo.toml"), "")
             .expect("duplicate name");
         assert!(first_repo.find("demo").is_err());
+        let mut update = renewed_config(2, "right-file");
+        update.fields =
+            &[&["access_token"], &["refresh_token"], &["expires_at"]];
         first_repo
             .clone()
-            .save_credentials(id, renewed_config(2, "right-file"))
+            .save_update(id, update)
             .await
             .expect("already selected record remains usable");
         let saved: serde_json::Value = serde_json::from_str(
@@ -541,10 +741,14 @@ mod tests {
         )
         .expect("json");
         assert_eq!(saved["storage"]["access_token"], "right-file");
+        drop(first_record);
+        std::fs::remove_file(first.path().join("demo.toml"))
+            .expect("remove duplicate");
+        let independent = first_repo.find("demo").expect("independent load");
 
         first_repo
-            .save_credentials(
-                independent.record_id.as_deref().expect("independent ID"),
+            .save_update(
+                independent.record_id().expect("independent ID").as_ref(),
                 renewed_config(1, "independent-access"),
             )
             .await

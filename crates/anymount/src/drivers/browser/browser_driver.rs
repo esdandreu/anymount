@@ -13,8 +13,8 @@ pub use browser_driver_api::BrowserDriverApi;
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
 use crate::domain::{
-    AuthorizationError, ConnectMountError, ConnectStorageError, DirEntry,
-    DisconnectMountError, Driver, DriverConfig, Mount, MountConfig, MountError,
+    AuthorizationError, ConfigMetadata, ConnectMountError, ConnectStorageError,
+    DirEntry, DisconnectMountError, Driver, DriverConfig, Mount, MountError,
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
     StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
     WriteFileSession,
@@ -225,31 +225,22 @@ impl std::fmt::Debug for BrowserDriver {
 impl Driver for BrowserDriver {
     async fn mount(
         &self,
-        config: &MountConfig,
+        config: &ConfigMetadata,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let (storage, handle): (Rc<dyn Storage>, Option<JsValue>) = if config
-            .storage
-            .kind()
-            == std::any::type_name::<BrowserStorageConfig>()
-        {
-            let storage = BrowserStorageConfig.pick_directory().await.map_err(
-                |error| MountError::CannotMountAtPath {
-                    path: config.path.clone(),
-                    message: error.to_string(),
-                },
-            )?;
-            let handle = storage.handle.clone();
-            (Rc::new(storage), Some(handle))
-        } else {
-            let storage = connector.connect().await.map_err(|error| {
-                MountError::CannotMountAtPath {
-                    path: config.path.clone(),
-                    message: error.to_string(),
-                }
-            })?;
-            (Rc::from(storage), None)
-        };
+        let storage = connector.connect().await.map_err(|error| {
+            MountError::CannotMountAtPath {
+                path: config.path.clone(),
+                message: error.to_string(),
+            }
+        })?;
+        let handle = storage
+            .as_any()
+            .and_then(|storage| {
+                storage.downcast_ref::<FileSystemAccessStorage>()
+            })
+            .map(|storage| storage.handle.clone());
+        let storage = Rc::from(storage);
         Ok(Box::new(self.register(
             config.name.clone(),
             config.path.clone(),
@@ -362,6 +353,10 @@ impl std::fmt::Debug for FileSystemAccessStorage {
 
 #[async_trait(?Send)]
 impl Storage for FileSystemAccessStorage {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     async fn read_dir(
         &self,
         path: StoragePath,
@@ -695,7 +690,7 @@ fn js_message(error: &JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, sync::Arc};
 
     use crate::domain::{
         Config, LoadedConfig, MountConfig, Storage, StorageConfig,
@@ -750,11 +745,11 @@ mod tests {
                 .expect("browser storage configuration is registered");
         let global = js_sys::global();
         let handle = Function::new_no_args(
-            "return { permission: 'prompt', queryPermission: async function() { return this.permission; } }",
+            "return { permission: 'prompt', picks: 0, queryPermission: async function() { return this.permission; } }",
         ).call0(&JsValue::NULL).expect("create handle");
         let picker = Function::new_with_args(
             "handle",
-            "return () => Promise.resolve(handle)",
+            "return () => { handle.picks++; return Promise.resolve(handle); }",
         )
         .call1(&JsValue::NULL, &handle)
         .expect("create picker");
@@ -776,6 +771,12 @@ mod tests {
         let record = LoadedConfig::new(config, "workspace".to_owned())
             .expect("open storage session");
         let mount = crate::mount(&record).await.expect("mount workspace");
+        assert_eq!(
+            Reflect::get(&handle, &JsValue::from_str("picks"))
+                .expect("picker count")
+                .as_f64(),
+            Some(1.0)
+        );
 
         assert_eq!(mount.name(), "workspace");
         assert!(!mount.is_connected());
@@ -798,6 +799,64 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn browser_mount_propagates_connector_rejection_without_picker() {
+        use crate::domain::Driver;
+
+        let driver = BrowserDriver::default();
+        let config = crate::domain::ConfigMetadata {
+            name: "workspace".into(),
+            path: PathBuf::from("workspace"),
+            storage_type: "browser".into(),
+        };
+        let rejecting: Box<dyn StorageConfig> = serde_json::from_str(
+            r#"{"type":"cannot-connect","error_message":"connector rejected"}"#,
+        )
+        .expect("rejecting config");
+        let tracker = js_sys::Object::new();
+        Reflect::set(
+            &tracker,
+            &JsValue::from_str("calls"),
+            &JsValue::from_f64(0.0),
+        )
+        .expect("initialize picker count");
+        let picker = Function::new_with_args(
+            "tracker",
+            "return () => { tracker.calls++; throw new Error('unexpected picker'); }",
+        )
+        .call1(&JsValue::NULL, &tracker)
+        .expect("create picker");
+        let global = js_sys::global();
+        Reflect::set(
+            &global,
+            &JsValue::from_str("showDirectoryPicker"),
+            &picker,
+        )
+        .expect("install picker");
+        let result = driver
+            .mount(
+                &config,
+                rejecting
+                    .create_connector("workspace".into())
+                    .expect("connector"),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(error) if error.to_string().contains("connector rejected"))
+        );
+        assert_eq!(
+            Reflect::get(&tracker, &JsValue::from_str("calls"))
+                .expect("picker count")
+                .as_f64(),
+            Some(0.0)
+        );
+        Reflect::delete_property(
+            &global,
+            &JsValue::from_str("showDirectoryPicker"),
+        )
+        .expect("remove picker");
+    }
+
+    #[wasm_bindgen_test]
     async fn browser_driver_mounts_other_storage_configs() {
         use crate::domain::Driver;
         use crate::test_utils::mocks::EmptyStorageConfig;
@@ -814,7 +873,7 @@ mod tests {
         let record = LoadedConfig::new(config, "other".to_owned())
             .expect("open storage session");
         let mount = driver
-            .mount(&record.config.mount, record.connector)
+            .mount(&record.metadata(), Arc::clone(record.connector()))
             .await
             .expect("mount");
         assert!(mount.is_connected());

@@ -6,7 +6,7 @@ use crate::domain::{
     Authorization, AuthorizationError, ConnectStorageError, CredentialUpdate,
     DeviceAuthorization, RedirectAuthorization, Storage, StorageConnector,
 };
-use crate::drivers::oauth::{OAuthRuntime, RuntimeFuture};
+use crate::drivers::oauth::{OAuthRuntime, RuntimeBounds, RuntimeFuture};
 use futures::{
     FutureExt,
     channel::oneshot,
@@ -118,16 +118,42 @@ struct State {
     config: OneDriveConfig,
     request_token: Option<Arc<str>>,
     refresh: Option<(u64, RefreshFlight)>,
+    refresh_failure: Option<(u64, AuthorizationError)>,
     epoch: u64,
     attempt: Option<Attempt>,
     consumed: HashMap<String, u64>,
     waiters: Vec<(u64, oneshot::Sender<u64>)>,
+    ownership: Option<Arc<dyn RuntimeBounds>>,
 }
 struct Session {
     identity: String,
     initial_generation: u64,
     runtime: OAuthRuntime,
     state: Mutex<State>,
+}
+
+struct RenewalGuard {
+    session: OneDriveConnector,
+    generation: u64,
+    completed: bool,
+}
+
+impl RenewalGuard {
+    fn complete(mut self) {
+        self.completed = true;
+    }
+}
+
+impl Drop for RenewalGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut state = self.session.0.state.lock().expect("session state");
+            if state.config.credential_generation == self.generation {
+                state.refresh_failure =
+                    Some((self.generation, AuthorizationError::Temporary));
+            }
+        }
+    }
 }
 
 /// Clones share live credentials and renewal outcomes.
@@ -161,8 +187,10 @@ impl OneDriveConnector {
                 config,
                 request_token,
                 refresh: None,
+                refresh_failure: None,
                 epoch: 0,
                 attempt: None,
+                ownership: None,
                 consumed: HashMap::new(),
                 waiters: Vec::new(),
             }),
@@ -190,12 +218,10 @@ impl OneDriveConnector {
                 ("device.polling", None)
             }
             Some(Attempt::Device { .. }) => ("device.awaiting_user", None),
-            None => match &state.refresh {
-                Some((_, flight)) => match flight.peek() {
-                    Some(Err(error)) => ("refresh.failed", Some(*error)),
-                    _ => ("refresh.pending", None),
-                },
-                None => ("credentials.ready", None),
+            None => match (state.refresh_failure, &state.refresh) {
+                (Some((_, error)), _) => ("refresh.failed", Some(error)),
+                (None, Some(_)) => ("refresh.pending", None),
+                (None, None) => ("credentials.ready", None),
             },
         };
         OneDriveStatus {
@@ -218,6 +244,8 @@ impl OneDriveConnector {
         let mut state = self.0.state.lock().expect("session state");
         if state.config.credential_generation == generation {
             state.request_token = None;
+            state.refresh_failure =
+                Some((generation, AuthorizationError::SignInRequired));
             let future: RuntimeFuture<_> =
                 Box::pin(async { Err(AuthorizationError::SignInRequired) });
             state.refresh = Some((generation, future.shared()));
@@ -273,6 +301,11 @@ impl OneDriveConnector {
                     });
                 }
             }
+            if let Some((owner, error)) = state.refresh_failure {
+                if owner == generation {
+                    return Err(error);
+                }
+            }
             let existing = state
                 .refresh
                 .as_ref()
@@ -294,6 +327,11 @@ impl OneDriveConnector {
                 });
                 let flight = future.shared();
                 state.refresh = Some((generation, flight.clone()));
+                let guard = RenewalGuard {
+                    session: session.clone(),
+                    generation,
+                    completed: false,
+                };
                 self.0.runtime.spawn(Box::pin(async move {
                     let result = async {
                         let response = oauth
@@ -321,6 +359,14 @@ impl OneDriveConnector {
                             .ok_or(AuthorizationError::SignInRequired)
                     }
                     .await;
+                    if let Err(error) = result {
+                        let mut state =
+                            session.0.state.lock().expect("session state");
+                        if state.config.credential_generation == generation {
+                            state.refresh_failure = Some((generation, error));
+                        }
+                    }
+                    guard.complete();
                     let _ = sender.send(result);
                 }));
                 flight
@@ -631,13 +677,27 @@ impl OneDriveConnector {
     pub fn retry_renewal(&self) -> bool {
         let mut state = self.0.state.lock().expect("session state");
         if matches!(
-            state.refresh.as_ref().and_then(|(_, flight)| flight.peek()),
-            Some(Err(AuthorizationError::Temporary))
+            state.refresh_failure,
+            Some((_, AuthorizationError::Temporary))
         ) {
             state.refresh = None;
+            state.refresh_failure = None;
             true
         } else {
             false
+        }
+    }
+    async fn settle_renewal(&self) {
+        let flight = self
+            .0
+            .state
+            .lock()
+            .expect("session state")
+            .refresh
+            .as_ref()
+            .map(|(_, flight)| flight.clone());
+        if let Some(flight) = flight {
+            let _ = flight.await;
         }
     }
     /// Returns the latest credentials changed since loading the connector.
@@ -749,6 +809,7 @@ fn install(
     state.config.binding = Some(state.config.expected_binding());
     state.config.credential_generation += 1;
     state.refresh = None;
+    state.refresh_failure = None;
     let generation = state.config.credential_generation;
     for (_, sender) in state
         .waiters
@@ -817,6 +878,10 @@ fn classify_device(
 
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for OneDriveConnector {
+    fn retain_ownership(&self, guard: Arc<dyn RuntimeBounds>) {
+        self.0.state.lock().expect("session state").ownership = Some(guard);
+    }
+
     fn authorization(&self) -> Option<&dyn Authorization> {
         Some(self)
     }
@@ -856,6 +921,9 @@ impl Authorization for OneDriveConnector {
     }
     fn retry_renewal(&self) -> bool {
         self.retry_renewal()
+    }
+    async fn settle_renewal(&self) {
+        self.settle_renewal().await;
     }
     fn credential_snapshot(
         &self,

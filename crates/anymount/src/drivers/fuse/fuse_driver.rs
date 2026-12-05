@@ -1,5 +1,5 @@
 use crate::domain::{
-    Driver, DriverConfig, Mount, MountConfig, MountError, StorageConnector,
+    ConfigMetadata, Driver, DriverConfig, Mount, MountError, StorageConnector,
 };
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
@@ -31,7 +31,7 @@ pub struct FuseDriver;
 impl Driver for FuseDriver {
     async fn mount(
         &self,
-        config: &MountConfig,
+        config: &ConfigMetadata,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError> {
         let name = config.name.clone();
@@ -64,12 +64,13 @@ impl Driver for FuseDriver {
         config
             .mount_options
             .push(fuser::MountOption::FSName(format!("anymount:{name}")));
-        let connector = fuser::spawn_mount2(filesystem, &path, &config)
-            .map_err(|source| MountError::CannotMountAtPath {
+        let session = fuser::spawn_mount(filesystem, &path, &config).map_err(
+            |source| MountError::CannotMountAtPath {
                 path: path.clone(),
                 message: source.to_string(),
-            })?;
-        Ok(Box::new(FuseMount::new(name, path, connector)))
+            },
+        )?;
+        Ok(Box::new(FuseMount::new(name, path, session)))
     }
 
     async fn unmount(&self, _name: &str) -> Result<(), MountError> {

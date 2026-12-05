@@ -4,6 +4,7 @@ members = [
     "crates/anymount-cli",
     "crates/anymount-tui",
 ]
+exclude = ["vendor/cloud-filter"]
 resolver = "3"
 
 [workspace.package]
