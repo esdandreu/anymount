@@ -10,8 +10,8 @@ It uses the File System Access API rather than creating an OS mount.
   - **Connected:** Permission is granted and workspace file operations are enabled.
   - **Disconnected:** The handle remains registered but file operations are disabled.
 
-The driver manages workspace connections and browser permissions. Permission
-denials disconnect the workspace.
+The driver manages workspace connections and browser permissions. Local
+directory permission denials disconnect the workspace.
 
 File writes use streaming sessions. Call `finish` to commit or await `abort`
 to discard staged changes. Dropping a session does not guarantee cleanup.
@@ -27,9 +27,10 @@ credential owner, even when its input credentials match another instance.
 Hosts must prevent concurrent owners of the same saved record across tabs or
 processes; there is no distributed coordination.
 
-The constructor takes OneDrive configuration JSON and a stable host-owned
-identity. Existing `root`, `endpoint`, token, and optional `client_id` fields
-remain accepted. `connect()` uses the shared connector without opening UI or
+The constructor takes OneDrive configuration JSON with an explicit `client_id`
+for a public SPA registration and a stable host-owned identity. Existing `root`,
+`endpoint`, and token fields remain accepted. `connect()` uses the shared
+connector without opening UI or
 saving credentials. `readDir(path)` resolves JSON entry records with
 `name`, `is_dir`, and `size`. `readFile(path, offset, length)` resolves a
 `Uint8Array`; `offset` is a JavaScript bigint and `length` is at most 65,536.
@@ -40,26 +41,25 @@ unchanged.
 The embedding host must supply a Microsoft public-client registration whose
 account types, authority, scopes, and exact redirect URI match its deployment.
 For browser code exchange, register the redirect as a **Single-page
-application** URI with the correct origin. No client secret or Anymount
-backend is used. The built-in client ID is not verified for arbitrary
-self-hosted origins. PKCE does not bypass token endpoint or Graph CORS policy.
+application** URI with the current origin. No client secret or Anymount
+backend is used. PKCE does not bypass token endpoint or Graph CORS policy.
 A provider endpoint that blocks required browser requests is unsupported;
 another consent prompt cannot repair it. Device methods are exposed for
 deployments supporting those endpoints, but browser device-flow CORS support
 is not promised.
 
-On explicit user sign-in, await `beginRedirect(redirectUri)` and parse its JSON.
-The API stores the sensitive `continuation` in this tab's `sessionStorage`
-before returning; navigate only after success. Never log the continuation,
-append it to a URL, or put it in long-lived configuration. After navigation,
-construct the API with the same configuration identity and call
-`resumeRedirect(continuation)` with the stored record, then
-`completeRedirect(window.location.href)`. The API validates the callback before
-removing its record, consumes it before exchanging the code, and clears OAuth
-query parameters from the current page's history. An invalid stale callback
-does not delete the current attempt. Missing, expired, consumed, or mismatched
-continuations require explicit sign-in. `cancel()` removes the stored attempt
-without revoking already usable credentials or provider consent.
+Before sign-in, save pending credentials with `savePending`. Await
+`beginRedirect(redirectUri)` and parse its JSON for the authorization URL and
+expiry. The redirect URI must use the current origin and HTTP(S). Navigate only
+after success. The API stores its sensitive continuation in this tab's
+`sessionStorage`. After navigation, construct the API with the same saved
+configuration identity and call `resumeRedirect()`, then
+`completeRedirect(window.location.href)`. The API validates the callback and
+clears OAuth query parameters from history before consuming the record and
+exchanging the code. An invalid stale callback does not delete the current
+attempt. Missing, expired, consumed, or mismatched continuations require explicit
+sign-in. `cancel()` removes the current attempt without revoking credentials or
+provider consent. There are no cross-tab guarantees.
 
 `BrowserDriverApi.mount_onedrive(name, path, authorizationHost)` uses that
 host's connector. Workspaces share renewal; disconnecting one does not

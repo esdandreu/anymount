@@ -1,8 +1,8 @@
 //! Deterministic protocol-boundary fakes for OAuth and OneDrive consumers.
 
 use crate::domain::{
-    AuthorizationError, ConfigRecordId, ConfigRepository, CredentialUpdate,
-    LoadedConfig, SaveCredentialsError,
+    AuthorizationError, ConfigMetadata, ConfigRecordId, ConfigRepository,
+    SaveCredentialsError,
 };
 use crate::drivers::oauth::{OAuthRuntime, OAuthRuntimePort, RuntimeFuture};
 use futures::channel::oneshot;
@@ -193,23 +193,43 @@ impl<R> ObservedConfigRepository<R> {
 
 #[async_trait::async_trait(?Send)]
 impl<R: ConfigRepository> ConfigRepository for ObservedConfigRepository<R> {
-    fn list(&self) -> Box<dyn Iterator<Item = LoadedConfig> + '_> {
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         self.repository.list()
+    }
+
+    fn find(
+        &self,
+        name: &str,
+    ) -> Result<crate::domain::LoadedConfig, crate::domain::ConfigLookupError>
+    {
+        self.repository.find(name)
     }
 
     async fn save_credentials(
         &self,
         record_id: &ConfigRecordId,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
-        let generation = update.generation;
+        after_generation: u64,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
+        let generation = record_id
+            .credential_snapshot(after_generation)
+            .map(|update| update.generation);
+        let Some(generation) = generation else {
+            return self
+                .repository
+                .save_credentials(record_id, after_generation)
+                .await;
+        };
         let pause = self.pause.lock().expect("pause").take();
         if let Some((started, release)) = pause {
             let _ = started.send(generation);
             let _ = release.await;
         }
-        let outcome = self.repository.save_credentials(record_id, update).await;
-        let _ = self.outcomes.send((generation, outcome));
+        let outcome = self
+            .repository
+            .save_credentials(record_id, after_generation)
+            .await;
+        let reported = outcome.ok().flatten().unwrap_or(generation);
+        let _ = self.outcomes.send((reported, outcome.map(|_| ())));
         outcome
     }
 }

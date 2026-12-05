@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 
 use super::storage::ConnectStorageError;
-use super::{Mount, MountConfig, StorageConnector};
+use super::{ConfigMetadata, Mount, StorageConnector};
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync {
@@ -21,7 +21,7 @@ pub trait Driver {
     /// configuration.
     async fn mount(
         &self,
-        config: &MountConfig,
+        config: &ConfigMetadata,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError>;
 
@@ -62,7 +62,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::domain::{Config, LoadedConfig};
+    use crate::domain::{Config, LoadedConfig, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriver, NoOpMount};
 
     #[tokio::test]
@@ -70,7 +70,7 @@ mod tests {
         let driver: Box<dyn Driver> = Box::new(NoOpDriver::default());
         let config = record("local");
         let mount = driver
-            .mount(&config.config.mount, config.connector)
+            .mount(&config.metadata(), Arc::clone(config.connector()))
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("connect should succeed");
@@ -99,7 +99,7 @@ mod tests {
         let driver: Box<dyn Driver> = Box::new(mock_driver);
         let config = record("test");
         let mount = driver
-            .mount(&config.config.mount, config.connector)
+            .mount(&config.metadata(), Arc::clone(config.connector()))
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

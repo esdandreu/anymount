@@ -128,14 +128,26 @@ impl Mount for WindowsMount {
     async fn disconnect(
         &self,
     ) -> std::result::Result<(), DisconnectMountError> {
-        self.connection.lock().take();
+        let mut connection = self.connection.lock();
+        if let Some(active) = connection.as_mut() {
+            active.disconnect().map_err(|source| DisconnectMountError {
+                path: self.path.clone(),
+                message: source.to_string(),
+            })?;
+            connection.take();
+        }
         Ok(())
     }
 
     async fn unregister(
         &self,
     ) -> std::result::Result<(), UnregisterMountError> {
-        self.connection.lock().take();
+        self.disconnect()
+            .await
+            .map_err(|source| UnregisterMountError {
+                path: self.path.clone(),
+                message: source.to_string(),
+            })?;
         self.id.unregister().map_err(|source| UnregisterMountError {
             path: self.path.clone(),
             message: source.to_string(),

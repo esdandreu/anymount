@@ -2,7 +2,7 @@ use super::*;
 use crate::domain::AuthorizationError;
 use crate::test_utils::fakeoauth::FakeOAuthRuntime;
 use crate::test_utils::mocks::{BytesWriter, FakeWriter};
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt};
 use serde_json::json;
 
 fn config() -> OneDriveConfig {
@@ -446,6 +446,124 @@ async fn cancelled_waiter_does_not_lose_completed_rotation_or_other_connection()
     assert_eq!(fake.requests().len(), 1);
 }
 
+#[test]
+fn runtime_shutdown_marks_abandoned_worker_as_retryable() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let mut config = config();
+    config.expires_at = Some(999);
+    let owner = OneDriveConnector::with_runtime(
+        config,
+        "record".into(),
+        fake.runtime(),
+    )
+    .expect("session");
+    let _response = fake.defer_response();
+    let worker_owner = owner.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let mut waiter = Box::pin(worker_owner.request_credentials(None));
+            assert!(waiter.as_mut().now_or_never().is_none());
+            drop(waiter);
+            tokio::task::yield_now().await;
+        });
+    })
+    .join()
+    .expect("runtime thread");
+    assert_eq!(owner.status().outcome, Some(AuthorizationError::Temporary));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        assert_eq!(
+            owner.request_credentials(None).await.err(),
+            Some(AuthorizationError::Temporary)
+        );
+        assert_eq!(fake.requests().len(), 1);
+        assert!(owner.retry_renewal());
+        fake.push_json(200, token("new", None));
+        assert!(owner.request_credentials(None).await.is_ok());
+        assert_eq!(fake.requests().len(), 2);
+    });
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abandoned_failed_refresh_is_published_and_requires_explicit_retry() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let mut config = config();
+    config.expires_at = Some(999);
+    let owner = OneDriveConnector::with_runtime(
+        config,
+        "record".into(),
+        fake.runtime(),
+    )
+    .expect("session");
+    let response = fake.defer_response();
+    let mut waiter = Box::pin(owner.request_credentials(None));
+    assert!(waiter.as_mut().now_or_never().is_none());
+    drop(waiter);
+    tokio::task::yield_now().await;
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(503)
+                .header("content-type", "application/json")
+                .body(br#"{"error":"temporarily_unavailable"}"#.to_vec())
+                .expect("response"),
+        )
+        .expect("worker");
+    tokio::task::yield_now().await;
+    assert_eq!(owner.status().outcome, Some(AuthorizationError::Temporary));
+    assert_eq!(
+        owner.request_credentials(None).await.err(),
+        Some(AuthorizationError::Temporary)
+    );
+    assert_eq!(fake.requests().len(), 1);
+    assert!(owner.retry_renewal());
+    fake.push_json(200, token("new", None));
+    assert!(owner.request_credentials(None).await.is_ok());
+    assert_eq!(fake.requests().len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn detached_refresh_retains_ownership_until_it_finishes() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let mut config = config();
+    config.expires_at = Some(999);
+    let owner = OneDriveConnector::with_runtime(
+        config,
+        "record".into(),
+        fake.runtime(),
+    )
+    .expect("session");
+    let guard = Arc::new(());
+    let weak = Arc::downgrade(&guard);
+    StorageConnector::retain_ownership(&owner, guard.clone());
+    drop(guard);
+    let response = fake.defer_response();
+    let mut waiter = Box::pin(owner.request_credentials(None));
+    assert!(waiter.as_mut().now_or_never().is_none());
+    drop(waiter);
+    drop(owner);
+    tokio::task::yield_now().await;
+    assert!(weak.upgrade().is_some());
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(503)
+                .header("content-type", "application/json")
+                .body(br#"{"error":"temporarily_unavailable"}"#.to_vec())
+                .expect("response"),
+        )
+        .expect("worker");
+    tokio::task::yield_now().await;
+    assert!(weak.upgrade().is_none());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn update_waiter_only_resolves_for_a_newer_generation() {
     let fake = FakeOAuthRuntime::new(1000);
@@ -570,6 +688,57 @@ async fn safe_read_rejection_is_bounded_and_permission_is_not_sign_in() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn directory_fetches_continuations_only_when_consumed() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let storage = connector(&fake).connect().expect("connect");
+    fake.push_json(200, json!({"value":[{"name":"first"}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/next"}));
+    fake.push_json(200, json!({"value":[{"name":"second"}]}));
+    let mut entries = storage
+        .read_dir(StoragePath::root())
+        .await
+        .expect("directory");
+    assert_eq!(fake.requests().len(), 1);
+    assert_eq!(
+        entries
+            .next()
+            .await
+            .expect("first")
+            .expect("entry")
+            .file_name(),
+        "first"
+    );
+    assert_eq!(fake.requests().len(), 1);
+    assert_eq!(
+        entries
+            .next()
+            .await
+            .expect("second")
+            .expect("entry")
+            .file_name(),
+        "second"
+    );
+    assert_eq!(fake.requests().len(), 2);
+    assert!(entries.next().await.is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn directory_rejects_untrusted_continuations_without_sending_credentials()
+{
+    let fake = FakeOAuthRuntime::new(1000);
+    let storage = connector(&fake).connect().expect("connect");
+    fake.push_json(200, json!({"value":[],"@odata.nextLink":"https://graph.microsoft.com.evil/v1.0/next"}));
+    let mut entries = storage
+        .read_dir(StoragePath::root())
+        .await
+        .expect("directory");
+    assert!(matches!(
+        entries.next().await,
+        Some(Err(ReadDirError::Authorization(AuthorizationError::Setup)))
+    ));
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn browser_compatible_downloads_use_metadata_and_never_forward_bearer_tokens()
  {
     let fake = FakeOAuthRuntime::new(1000);
@@ -609,6 +778,125 @@ async fn browser_compatible_downloads_use_metadata_and_never_forward_bearer_toke
             .iter()
             .any(|(name, value)| name == "range" && value == "bytes=4-6")
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_download_url_is_refreshed_once_and_errors_are_redacted() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let storage = connector(&fake).connect().expect("connect");
+    fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/old?secret=first"}));
+    fake.push_body(403, b"secret response".to_vec());
+    fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/new?secret=second"}));
+    fake.push_body(403, b"secret response".to_vec());
+    let mut writer = BytesWriter::default();
+    let error = storage
+        .read_file_at(StoragePath::root(), &mut writer, 0..4)
+        .await
+        .expect_err("rejected");
+    assert!(matches!(error, ReadFileAtError::PermissionDenied));
+    assert!(!format!("{error:?}").contains("secret"));
+    assert_eq!(fake.requests().len(), 4);
+    assert!(
+        fake.requests()[1]
+            .headers
+            .iter()
+            .all(|(name, _)| name != "authorization")
+    );
+    assert!(
+        fake.requests()[3]
+            .headers
+            .iter()
+            .all(|(name, _)| name != "authorization")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expired_download_url_can_be_replaced() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let storage = connector(&fake).connect().expect("connect");
+    fake.push_json(
+        200,
+        json!({"@microsoft.graph.downloadUrl":"https://download.example/old"}),
+    );
+    fake.push_body(401, b"expired".to_vec());
+    fake.push_json(
+        200,
+        json!({"@microsoft.graph.downloadUrl":"https://download.example/new"}),
+    );
+    fake.push_body(206, b"abc".to_vec());
+    let mut writer = FakeWriter::new();
+    assert_eq!(
+        storage
+            .read_file_at(StoragePath::root(), &mut writer, 0..3)
+            .await
+            .expect("read"),
+        3
+    );
+    assert_eq!(writer.flat_bytes(), b"abc");
+    assert_eq!(fake.requests().len(), 4);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn range_eof_prefix_and_oversized_partial_response() {
+    for (status, data, expected) in [
+        (416, b"error".as_slice(), Some(Vec::new())),
+        (200, b"abcdef".as_slice(), Some(b"abc".to_vec())),
+        (206, b"abcdef".as_slice(), None),
+    ] {
+        let fake = FakeOAuthRuntime::new(1000);
+        let storage = connector(&fake).connect().expect("connect");
+        fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/file"}));
+        fake.push_body(status, data.to_vec());
+        let mut writer = FakeWriter::new();
+        let result = storage
+            .read_file_at(StoragePath::root(), &mut writer, 0..3)
+            .await;
+        if let Some(expected) = expected {
+            assert_eq!(result.expect("read"), expected.len() as u64);
+            assert_eq!(writer.flat_bytes(), expected);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ignored_range_returns_large_prefix_from_one_response() {
+    let size = crate::domain::MAX_READ_FILE_AT_RANGE_SIZE + 1;
+    for length in [size - 1, size, size + 1] {
+        let fake = FakeOAuthRuntime::new(1000);
+        let storage = connector(&fake).connect().expect("connect");
+        fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/file"}));
+        let data: Vec<u8> = (0..length).map(|i| (i % 251) as u8).collect();
+        fake.push_body(200, data.clone());
+        let mut writer = FakeWriter::new();
+        let count = storage
+            .read_file_at(StoragePath::root(), &mut writer, 0..size as u64)
+            .await
+            .expect("prefix");
+        assert_eq!(count, length.min(size) as u64);
+        assert_eq!(writer.flat_bytes(), &data[..length.min(size)]);
+        assert_eq!(fake.requests().len(), 2);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ignored_nonzero_range_does_not_write_to_sink() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let storage = connector(&fake).connect().expect("connect");
+    fake.push_json(
+        200,
+        json!({"@microsoft.graph.downloadUrl":"https://download.example/file"}),
+    );
+    fake.push_body(200, b"abcdef".to_vec());
+    let mut writer = FakeWriter::new();
+    assert!(
+        storage
+            .read_file_at(StoragePath::root(), &mut writer, 1..4)
+            .await
+            .is_err()
+    );
+    assert!(writer.flat_bytes().is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -707,7 +995,7 @@ async fn temporary_renewal_failure_recovers_only_after_host_retry() {
     assert!(crate::domain::Authorization::retry_renewal(&owner));
     fake.push_json(200, token("recovered-access", Some("recovered-refresh")));
     fake.push_json(200, json!({"value":[]}));
-    storage
+    let _ = storage
         .read_dir(StoragePath::root())
         .await
         .expect("recovered read");

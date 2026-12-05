@@ -20,6 +20,10 @@ pub struct OneDriveBrowserApi {
     connector: OneDriveConnector,
     saves: Rc<BrowserSaves>,
     storage: RefCell<Option<OneDriveStorage>>,
+    continuation: RefCell<Option<String>>,
+    device_attempt: RefCell<Option<String>>,
+    observed_continuation: RefCell<Option<String>>,
+    attempt_version: Cell<u64>,
     temporary_storage: JsValue,
 }
 
@@ -71,18 +75,62 @@ impl OneDriveBrowserApi {
         &self,
         redirect_uri: &str,
     ) -> Result<String, JsValue> {
+        let origin = validate_redirect_origin(redirect_uri)?;
+        let version = self.attempt_version.get().wrapping_add(1);
+        self.attempt_version.set(version);
+        self.connector.settle_renewal().await;
+        if self.attempt_version.get() != version {
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        let generation = self.connector.status().generation;
+        if generation
+            != self
+                .saves
+                .committed
+                .get()
+                .unwrap_or(self.saves.initial_generation)
+        {
+            return Err(host_save_error(HostSaveError));
+        }
+        if self.load_continuation()? != *self.observed_continuation.borrow() {
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        self.remove_continuation()?;
+        self.continuation.borrow_mut().take();
+        self.device_attempt.borrow_mut().take();
+        self.observed_continuation.borrow_mut().take();
         let redirect = self
             .connector
-            .begin_redirect(redirect_uri)
+            .begin_redirect_same_origin(redirect_uri, &origin)
             .await
             .map_err(authorization_error)?;
+        if self.attempt_version.get() != version {
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        if self.connector.status().generation != generation {
+            self.connector.cancel();
+            return Err(host_save_error(HostSaveError));
+        }
+        if self.load_continuation()?.is_some() {
+            self.connector.cancel();
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
         if let Err(error) = self.store_continuation(&redirect.continuation) {
             self.connector.cancel();
             return Err(error);
         }
+        *self.continuation.borrow_mut() = Some(redirect.continuation);
+        *self.observed_continuation.borrow_mut() =
+            self.continuation.borrow().clone();
+        if self.connector.status().generation != generation {
+            self.remove_owned_continuation()?;
+            self.continuation.borrow_mut().take();
+            self.observed_continuation.borrow_mut().take();
+            self.connector.cancel();
+            return Err(host_save_error(HostSaveError));
+        }
         encode(json!({
             "authorization_url": redirect.authorization_url,
-            "continuation": redirect.continuation,
             "expires_at": redirect.expires_at,
         }))
     }
@@ -93,15 +141,24 @@ impl OneDriveBrowserApi {
     ///
     /// Rejects expired, mismatched, or invalid continuation records.
     #[wasm_bindgen(js_name = resumeRedirect)]
-    pub fn resume_redirect(&self, continuation: &str) -> Result<(), JsValue> {
-        if self.load_continuation()?.as_deref() != Some(continuation) {
+    pub fn resume_redirect(&self) -> Result<(), JsValue> {
+        let continuation = self.load_continuation()?.ok_or_else(|| {
+            authorization_error(AuthorizationError::InvalidCallback)
+        })?;
+        if self.observed_continuation.borrow().as_ref() != Some(&continuation) {
             return Err(authorization_error(
                 AuthorizationError::InvalidCallback,
             ));
         }
         self.connector
-            .resume_redirect(continuation)
-            .map_err(authorization_error)
+            .resume_redirect(&continuation)
+            .map_err(authorization_error)?;
+        self.attempt_version
+            .set(self.attempt_version.get().wrapping_add(1));
+        *self.continuation.borrow_mut() = Some(continuation);
+        *self.observed_continuation.borrow_mut() =
+            self.continuation.borrow().clone();
+        Ok(())
     }
 
     /// Consumes a matching callback and activates its credentials immediately.
@@ -116,13 +173,23 @@ impl OneDriveBrowserApi {
         self.connector
             .validate_redirect_callback(callback)
             .map_err(authorization_error)?;
-        if self.load_continuation()?.is_none() {
+        let owned = self.continuation.borrow().clone();
+        if owned.is_none() || self.load_continuation()? != owned {
+            return Err(authorization_error(
+                AuthorizationError::InvalidCallback,
+            ));
+        }
+        clear_callback_url(callback)?;
+        self.attempt_version
+            .set(self.attempt_version.get().wrapping_add(1));
+        if self.load_continuation()? != owned {
             return Err(authorization_error(
                 AuthorizationError::InvalidCallback,
             ));
         }
         self.remove_continuation()?;
-        clear_callback_url(callback)?;
+        self.continuation.borrow_mut().take();
+        self.observed_continuation.borrow_mut().take();
         self.connector
             .complete_redirect(callback)
             .await
@@ -143,11 +210,34 @@ impl OneDriveBrowserApi {
     /// The provider must allow device authorization from this browser origin.
     #[wasm_bindgen(js_name = beginDevice)]
     pub async fn begin_device(&self) -> Result<String, JsValue> {
-        let device = self
-            .connector
-            .begin_device()
-            .await
-            .map_err(authorization_error)?;
+        let version = self.attempt_version.get().wrapping_add(1);
+        self.attempt_version.set(version);
+        if self.load_continuation()? != *self.observed_continuation.borrow() {
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        let attempt =
+            format!("device:{}", oauth2::CsrfToken::new_random().secret());
+        self.store_continuation(&attempt)?;
+        self.continuation.borrow_mut().take();
+        *self.device_attempt.borrow_mut() = Some(attempt.clone());
+        *self.observed_continuation.borrow_mut() = Some(attempt.clone());
+        let result = self.connector.begin_device().await;
+        if self.attempt_version.get() != version {
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        if self.load_continuation()?.as_ref() != Some(&attempt) {
+            self.connector.cancel();
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        let device = match result {
+            Ok(device) => device,
+            Err(error) => {
+                self.remove_continuation()?;
+                self.device_attempt.borrow_mut().take();
+                self.observed_continuation.borrow_mut().take();
+                return Err(authorization_error(error));
+            }
+        };
         encode(json!({
             "verification_uri": device.verification_uri,
             "user_code": device.user_code,
@@ -158,16 +248,78 @@ impl OneDriveBrowserApi {
 
     #[wasm_bindgen(js_name = pollDevice)]
     pub async fn poll_device(&self) -> Result<(), JsValue> {
-        self.connector
-            .poll_device()
-            .await
-            .map_err(authorization_error)
+        let attempt =
+            self.device_attempt.borrow().clone().ok_or_else(|| {
+                authorization_error(AuthorizationError::InvalidCallback)
+            })?;
+        let version = self.attempt_version.get();
+        if self.load_continuation()?.as_ref() != Some(&attempt) {
+            self.connector.cancel();
+            return Err(authorization_error(AuthorizationError::Cancelled));
+        }
+        let storage_error = RefCell::new(None);
+        let consumed = Cell::new(false);
+        let result = self
+            .connector
+            .poll_device_guarded(
+                || {
+                    if self.attempt_version.get() != version {
+                        return Err(AuthorizationError::Cancelled);
+                    }
+                    self.load_continuation()
+                        .map_err(|error| {
+                            *storage_error.borrow_mut() = Some(error);
+                            AuthorizationError::Cancelled
+                        })
+                        .and_then(|current| {
+                            if current.as_ref() == Some(&attempt) {
+                                Ok(())
+                            } else {
+                                Err(AuthorizationError::Cancelled)
+                            }
+                        })
+                },
+                || {
+                    if self.attempt_version.get() != version {
+                        return Err(AuthorizationError::Cancelled);
+                    }
+                    let ownership = match self.load_continuation() {
+                        Ok(Some(current)) if current == attempt => {
+                            self.remove_continuation()
+                        }
+                        Ok(_) => return Err(AuthorizationError::Cancelled),
+                        Err(error) => Err(error),
+                    };
+                    ownership.map(|()| consumed.set(true)).map_err(|error| {
+                        *storage_error.borrow_mut() = Some(error);
+                        AuthorizationError::Cancelled
+                    })
+                },
+            )
+            .await;
+        if let Some(error) = storage_error.into_inner() {
+            return Err(error);
+        }
+        if consumed.get() {
+            self.device_attempt.borrow_mut().take();
+            self.observed_continuation.borrow_mut().take();
+        }
+        result.map_err(authorization_error)
     }
 
     /// Cancels the current sign-in attempt without revoking usable credentials.
     pub fn cancel(&self) -> Result<(), JsValue> {
+        self.attempt_version
+            .set(self.attempt_version.get().wrapping_add(1));
+        let observed = self.observed_continuation.borrow().clone();
+        if observed.is_some() && self.load_continuation()? == observed {
+            self.remove_continuation()?;
+        }
+        self.continuation.borrow_mut().take();
+        self.device_attempt.borrow_mut().take();
+        self.observed_continuation.borrow_mut().take();
         self.connector.cancel();
-        self.remove_continuation()
+        Ok(())
     }
 
     /// Connects without prompting or saving configuration.
@@ -304,19 +456,26 @@ impl OneDriveBrowserApi {
 impl OneDriveBrowserApi {
     fn from_connector(connector: OneDriveConnector) -> Self {
         let initial_generation = connector.status().generation;
-        Self {
+        let api = Self {
             connector,
             saves: Rc::new(BrowserSaves {
                 initial_generation,
                 ..BrowserSaves::default()
             }),
             storage: RefCell::new(None),
+            continuation: RefCell::new(None),
+            device_attempt: RefCell::new(None),
+            observed_continuation: RefCell::new(None),
+            attempt_version: Cell::new(0),
             temporary_storage: js_sys::Reflect::get(
                 &js_sys::global(),
                 &JsValue::from_str("sessionStorage"),
             )
             .unwrap_or(JsValue::UNDEFINED),
-        }
+        };
+        *api.observed_continuation.borrow_mut() =
+            api.load_continuation().ok().flatten();
+        api
     }
 
     pub fn connector(&self) -> OneDriveConnector {
@@ -396,6 +555,16 @@ impl OneDriveBrowserApi {
         Ok(())
     }
 
+    fn remove_owned_continuation(&self) -> Result<(), JsValue> {
+        let owned = self.continuation.borrow();
+        if owned.is_some()
+            && self.load_continuation()?.as_ref() == owned.as_ref()
+        {
+            self.remove_continuation()?;
+        }
+        Ok(())
+    }
+
     fn connected_storage(&self) -> Result<OneDriveStorage, JsValue> {
         self.storage.borrow().clone().ok_or_else(|| {
             js_error("DisconnectedError", "storage is disconnected")
@@ -424,7 +593,7 @@ impl BrowserSaves {
             connector.credential_snapshot(self.committed.get().unwrap_or(0))
         {
             if let Err(error) = save_update(callback, &update).await {
-                self.failed.set(Some(connector.status().generation));
+                self.failed.set(Some(update.generation));
                 return Err(error);
             }
             self.committed.set(Some(update.generation));
@@ -463,7 +632,7 @@ fn encode(value: Value) -> Result<String, JsValue> {
     serde_json::to_string(&value).map_err(|_| host_save_error(HostSaveError))
 }
 
-fn storage_path(path: &str) -> Result<StoragePath, JsValue> {
+pub fn storage_path(path: &str) -> Result<StoragePath, JsValue> {
     StoragePath::try_from(PathBuf::from(path))
         .map_err(|_| js_error("InvalidPathError", "invalid storage path"))
 }
@@ -505,7 +674,7 @@ fn read_dir_error(error: ReadDirError) -> JsValue {
     }
 }
 
-fn read_file_error(error: ReadFileAtError) -> JsValue {
+pub fn read_file_error(error: ReadFileAtError) -> JsValue {
     match error {
         ReadFileAtError::Authorization(error) => authorization_error(error),
         ReadFileAtError::NotFound => {
@@ -537,6 +706,30 @@ fn js_error(name: &str, message: &str) -> JsValue {
 #[path = "onedrive_browser_api_tests.rs"]
 mod tests;
 
+fn validate_redirect_origin(redirect_uri: &str) -> Result<String, JsValue> {
+    let invalid = || authorization_error(AuthorizationError::Setup);
+    let redirect = url::Url::parse(redirect_uri).map_err(|_| invalid())?;
+    let location =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("location"))
+            .map_err(|_| invalid())?;
+    let href = js_sys::Reflect::get(&location, &JsValue::from_str("href"))
+        .map_err(|_| invalid())?
+        .as_string()
+        .ok_or_else(invalid)?;
+    let current = url::Url::parse(&href).map_err(|_| invalid())?;
+    if !matches!(redirect.scheme(), "http" | "https")
+        || !matches!(current.scheme(), "http" | "https")
+        || redirect.origin() != current.origin()
+        || redirect.query().is_some()
+        || redirect.fragment().is_some()
+        || !redirect.username().is_empty()
+        || redirect.password().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(href)
+}
+
 fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
     let global = js_sys::global();
     let location =
@@ -544,12 +737,12 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
             |_| js_error("SetupError", "callback location unavailable"),
         )?;
     if location.is_null() || location.is_undefined() {
-        return Ok(());
+        return Err(js_error("SetupError", "callback location unavailable"));
     }
     let href = js_sys::Reflect::get(&location, &JsValue::from_str("href"))
         .map_err(|_| js_error("SetupError", "callback location unavailable"))?;
     if href.as_string().as_deref() != Some(callback) {
-        return Ok(());
+        return Err(authorization_error(AuthorizationError::InvalidCallback));
     }
     let mut url = url::Url::parse(callback).map_err(|_| {
         authorization_error(AuthorizationError::InvalidCallback)

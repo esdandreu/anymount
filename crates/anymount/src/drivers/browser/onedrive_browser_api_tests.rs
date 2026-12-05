@@ -27,6 +27,28 @@ fn error_name(error: JsValue) -> String {
 
 fn ensure_temporary_storage() {
     let global = js_sys::global();
+    let location =
+        js_sys::Reflect::get(&global, &JsValue::from_str("location"))
+            .expect("location property");
+    if location.is_null() || location.is_undefined() {
+        let location =
+            Function::new_no_args("return {href: 'https://host.example/'}")
+                .call0(&JsValue::UNDEFINED)
+                .expect("test location");
+        js_sys::Reflect::set(
+            &global,
+            &JsValue::from_str("location"),
+            &location,
+        )
+        .expect("install location");
+        let history = Function::new_no_args(
+            "return {state: null, replaceState: (_state, _title, url) => { globalThis.location.href = url; }}",
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("test history");
+        js_sys::Reflect::set(&global, &JsValue::from_str("history"), &history)
+            .expect("install history");
+    }
     let existing =
         js_sys::Reflect::get(&global, &JsValue::from_str("sessionStorage"))
             .expect("temporary storage property");
@@ -84,7 +106,17 @@ fn callback(redirect: &Value) -> String {
         .query_pairs_mut()
         .append_pair("state", &state)
         .append_pair("code", "code-sentinel");
-    callback.into()
+    let callback = callback.to_string();
+    let location =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("location"))
+            .expect("location");
+    js_sys::Reflect::set(
+        &location,
+        &JsValue::from_str("href"),
+        &JsValue::from_str(&callback),
+    )
+    .expect("navigate to callback");
+    callback
 }
 
 async fn sign_in(
@@ -110,6 +142,23 @@ async fn sign_in(
     api.complete_redirect(&callback(&redirect))
         .await
         .expect("complete");
+}
+
+async fn renew(api: &OneDriveBrowserApi, fake: &FakeOAuthRuntime, token: &str) {
+    let generation = api.connector.status().generation;
+    fake.push_json(
+        200,
+        json!({
+            "access_token": token,
+            "refresh_token": "new-refresh",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }),
+    );
+    api.connector
+        .request_credentials(Some(generation))
+        .await
+        .expect("renew");
 }
 
 #[wasm_bindgen_test]
@@ -212,13 +261,12 @@ async fn redirect_survives_navigation_and_reads_share_the_authorized_provider()
             .await
             .expect("begin redirect"),
     );
-    let continuation = redirect["continuation"].as_str().expect("continuation");
+    assert!(redirect.get("continuation").is_none());
     let callback_url = callback(&redirect);
     drop(before_navigation);
 
     let api = fake_api(&fake, None);
-    api.resume_redirect(continuation)
-        .expect("resume after navigation");
+    api.resume_redirect().expect("resume after navigation");
     fake.push_json(
         200,
         json!({
@@ -397,7 +445,7 @@ async fn delayed_saves_do_not_gate_reads_and_follow_the_latest_generation() {
     fake.push_json(200, json!({"value": []}));
     api.read_dir("").await.expect("read while saving");
 
-    sign_in(&api, &fake, "newer-token").await;
+    renew(&api, &fake, "newer-token").await;
     let newest = parse_json(
         &api.pending_update()
             .expect("snapshot")
@@ -470,6 +518,66 @@ async fn browser_storage_errors_preserve_temporary_and_permission_outcomes() {
 }
 
 #[wasm_bindgen_test]
+async fn denied_file_does_not_disconnect_mounted_onedrive() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, Some("opaque-token"));
+    let driver = crate::drivers::browser::BrowserDriverApi::new();
+    driver
+        .mount_onedrive("drive".into(), "drive".into(), &api)
+        .expect("mount");
+    let error = driver
+        .read_text("drive".into(), "../outside".into())
+        .await
+        .expect_err("invalid path");
+    let error: js_sys::Error = error.unchecked_into();
+    assert_eq!(error.name(), "InvalidPathError");
+    assert_eq!(error.message(), "invalid storage path");
+    assert!(fake.requests().is_empty());
+    fake.push_json(403, json!({"error": {"code": "accessDenied"}}));
+    assert_eq!(
+        error_name(
+            driver
+                .read_text("drive".into(), "denied".into())
+                .await
+                .expect_err("denied")
+        ),
+        "PermissionDeniedError"
+    );
+    assert!(driver.is_connected("drive".into()).expect("status"));
+    fake.push_json(200, json!({"@microsoft.graph.downloadUrl": "https://download.example/sibling"}));
+    fake.push_body(206, b"readable".to_vec());
+    assert_eq!(
+        driver
+            .read_text("drive".into(), "sibling".into())
+            .await
+            .expect("sibling"),
+        "readable"
+    );
+    fake.push_json(503, json!({"error": {"message": "secret"}}));
+    assert_eq!(
+        error_name(
+            driver
+                .read_text("drive".into(), "sibling".into())
+                .await
+                .expect_err("temporary")
+        ),
+        "TemporaryError"
+    );
+    api.connect().expect("connect direct API");
+    fake.push_json(403, json!({"error": {"code": "accessDenied"}}));
+    assert_eq!(
+        error_name(api.read_file("denied", 0, 32).await.expect_err("denied")),
+        "PermissionDeniedError"
+    );
+    fake.push_json(200, json!({"@microsoft.graph.downloadUrl": "https://download.example/sibling"}));
+    fake.push_body(206, b"readable".to_vec());
+    assert_eq!(
+        api.read_file("sibling", 0, 32).await.expect("sibling"),
+        b"readable"
+    );
+}
+
+#[wasm_bindgen_test]
 async fn multiple_browser_mounts_share_authorized_credentials_without_saving() {
     let fake = FakeOAuthRuntime::new(1_700_000_000);
     let api = fake_api(&fake, None);
@@ -522,9 +630,7 @@ async fn expired_redirect_continuations_cannot_be_restored() {
     fake.advance(expiry - 1_700_000_000 + 1);
     let restored = fake_api(&fake, None);
     let error = restored
-        .resume_redirect(
-            redirect["continuation"].as_str().expect("continuation"),
-        )
+        .resume_redirect()
         .expect_err("expired continuation");
     assert_eq!(error_name(error), "ExpiredError");
     assert!(fake.requests().is_empty());
@@ -561,7 +667,7 @@ async fn dropping_a_save_waiter_does_not_release_the_serialized_host_write() {
         .await
         .expect("start detached save");
     assert_eq!(snapshots.borrow().len(), 1);
-    sign_in(&api, &fake, "newer-token").await;
+    renew(&api, &fake, "newer-token").await;
     let overtaking_calls = Rc::new(Cell::new(0));
     let calls = overtaking_calls.clone();
     let later_callback =
@@ -681,6 +787,14 @@ async fn stale_callback_preserves_the_current_persisted_attempt() {
     );
     assert_eq!(
         error_name(
+            api.begin_redirect("https://host.example/callback?bad=1")
+                .await
+                .expect_err("invalid replacement")
+        ),
+        "SetupError"
+    );
+    assert_eq!(
+        error_name(
             api.complete_redirect(&callback(&old))
                 .await
                 .expect_err("stale callback")
@@ -690,7 +804,7 @@ async fn stale_callback_preserves_the_current_persisted_attempt() {
     drop(api);
     let restored = fake_api(&fake, None);
     restored
-        .resume_redirect(current["continuation"].as_str().expect("record"))
+        .resume_redirect()
         .expect("current record was not deleted");
     fake.push_json(
         200,
@@ -705,9 +819,573 @@ async fn stale_callback_preserves_the_current_persisted_attempt() {
     assert_eq!(fake.requests().len(), 1);
     let reloaded = fake_api(&fake, None);
     assert!(
-        reloaded
-            .resume_redirect(current["continuation"].as_str().expect("record"))
-            .is_err(),
+        reloaded.resume_redirect().is_err(),
         "consumption survives page reload"
+    );
+}
+
+#[wasm_bindgen_test]
+async fn redirect_requires_same_http_origin() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    for uri in [
+        "https://other.example/callback",
+        "http://host.example/callback",
+        "anymount://host.example/callback",
+    ] {
+        assert_eq!(
+            error_name(
+                api.begin_redirect(uri).await.expect_err("wrong origin")
+            ),
+            "SetupError"
+        );
+    }
+    let location =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("location"))
+            .expect("location");
+    let previous = js_sys::Reflect::get(&location, &JsValue::from_str("href"))
+        .expect("href");
+    js_sys::Reflect::set(
+        &location,
+        &JsValue::from_str("href"),
+        &JsValue::from_str("http://host.example/"),
+    )
+    .expect("http location");
+    api.begin_redirect("http://host.example/callback")
+        .await
+        .expect("same HTTP origin");
+    api.cancel().expect("cancel");
+    js_sys::Reflect::set(&location, &JsValue::from_str("href"), &previous)
+        .expect("restore location");
+}
+
+#[wasm_bindgen_test]
+async fn stale_owner_cannot_consume_cancel_or_replace_newer_attempt() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let old = fake_api(&fake, None);
+    let old_redirect = parse_json(
+        &old.begin_redirect("https://host.example/callback")
+            .await
+            .expect("old"),
+    );
+    let current = fake_api(&fake, None);
+    let redirect = parse_json(
+        &current
+            .begin_redirect("https://host.example/callback")
+            .await
+            .expect("new"),
+    );
+    assert_eq!(
+        error_name(
+            old.complete_redirect(&callback(&old_redirect))
+                .await
+                .expect_err("stale completion")
+        ),
+        "InvalidCallbackError"
+    );
+    assert_eq!(
+        error_name(
+            old.begin_redirect("https://host.example/callback")
+                .await
+                .expect_err("stale replacement")
+        ),
+        "CancelledError"
+    );
+    old.cancel().expect("stale cancellation");
+    assert_eq!(
+        error_name(old.resume_redirect().expect_err("stale resume")),
+        "InvalidCallbackError"
+    );
+    old.cancel().expect("cancellation after failed resume");
+    let restored = fake_api(&fake, None);
+    restored.resume_redirect().expect("new attempt remains");
+    fake.push_json(
+        200,
+        json!({"access_token": "current", "token_type": "Bearer"}),
+    );
+    restored
+        .complete_redirect(&callback(&redirect))
+        .await
+        .expect("current completion");
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[wasm_bindgen_test]
+async fn failed_device_begin_supersedes_stored_redirect() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    let redirect = parse_json(
+        &api.begin_redirect("https://host.example/callback")
+            .await
+            .expect("redirect"),
+    );
+    drop(api);
+    let api = fake_api(&fake, None);
+    fake.push_error(AuthorizationError::Temporary);
+    assert_eq!(
+        error_name(api.begin_device().await.expect_err("device failure")),
+        "TemporaryError"
+    );
+    assert!(fake_api(&fake, None).resume_redirect().is_err());
+    assert!(api.complete_redirect(&callback(&redirect)).await.is_err());
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[wasm_bindgen_test]
+async fn pending_device_begin_cannot_outlive_a_new_redirect() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let old = fake_api(&fake, None);
+    let response = fake.defer_response();
+    let begin = old.begin_device();
+    futures::pin_mut!(begin);
+    assert!(futures::poll!(begin.as_mut()).is_pending());
+    let marker = old
+        .load_continuation()
+        .expect("storage")
+        .expect("device marker");
+    assert!(marker.starts_with("device:"));
+    assert!(!marker.contains("private-device"));
+
+    let current = fake_api(&fake, None);
+    let redirect = parse_json(
+        &current
+            .begin_redirect("https://host.example/callback")
+            .await
+            .expect("new redirect"),
+    );
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::to_vec(&json!({
+                        "device_code": "private-device", "user_code": "SHOW",
+                        "verification_uri": "https://microsoft.com/devicelogin",
+                        "expires_in": 900, "interval": 5
+                    }))
+                    .expect("response"),
+                )
+                .expect("HTTP response"),
+        )
+        .expect("deliver instructions");
+    assert_eq!(
+        error_name(begin.await.expect_err("superseded device")),
+        "CancelledError"
+    );
+    assert!(old.poll_device().await.is_err());
+    old.cancel().expect("cancel stale device");
+    let restored = fake_api(&fake, None);
+    restored.resume_redirect().expect("new redirect remains");
+    fake.push_json(
+        200,
+        json!({"access_token": "current", "token_type": "Bearer"}),
+    );
+    restored
+        .complete_redirect(&callback(&redirect))
+        .await
+        .expect("complete new redirect");
+}
+
+#[wasm_bindgen_test]
+async fn superseded_device_poll_sends_no_token_request_after_initial_delay() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let old = fake_api(&fake, None);
+    fake.push_json(
+        200,
+        json!({
+            "device_code": "private-device", "user_code": "SHOW",
+            "verification_uri": "https://microsoft.com/devicelogin",
+            "expires_in": 900, "interval": 5
+        }),
+    );
+    old.begin_device().await.expect("device instructions");
+    let poll = old.poll_device();
+    futures::pin_mut!(poll);
+    assert!(futures::poll!(poll.as_mut()).is_pending());
+    assert_eq!(fake.sleeps(), vec![std::time::Duration::from_secs(5)]);
+    let current = fake_api(&fake, None);
+    current
+        .begin_redirect("https://host.example/callback")
+        .await
+        .expect("new redirect");
+    assert_eq!(
+        error_name(poll.await.expect_err("superseded poll")),
+        "CancelledError"
+    );
+    assert_eq!(fake.requests().len(), 1);
+    current.cancel().expect("cancel redirect");
+}
+
+#[wasm_bindgen_test]
+async fn superseded_device_poll_sends_no_retry() {
+    for error in ["authorization_pending", "slow_down"] {
+        let fake = FakeOAuthRuntime::new(1_700_000_000);
+        let old = fake_api(&fake, None);
+        fake.push_json(
+            200,
+            json!({
+                "device_code": "private-device", "user_code": "SHOW",
+                "verification_uri": "https://microsoft.com/devicelogin",
+                "expires_in": 900, "interval": 5
+            }),
+        );
+        old.begin_device().await.expect("device instructions");
+        fake.push_json(400, json!({"error": error}));
+        let poll = old.poll_device();
+        futures::pin_mut!(poll);
+        assert!(futures::poll!(poll.as_mut()).is_pending());
+        gloo_timers::future::TimeoutFuture::new(0).await;
+        assert!(futures::poll!(poll.as_mut()).is_pending());
+        assert_eq!(fake.requests().len(), 2);
+        assert_eq!(fake.sleeps().len(), 2);
+        let current = fake_api(&fake, None);
+        current
+            .begin_redirect("https://host.example/callback")
+            .await
+            .expect("new redirect");
+        assert_eq!(
+            error_name(poll.await.expect_err("superseded poll")),
+            "CancelledError"
+        );
+        assert_eq!(fake.requests().len(), 2);
+        current.cancel().expect("cancel redirect");
+    }
+}
+
+#[wasm_bindgen_test]
+async fn pending_device_poll_cannot_install_after_a_new_redirect() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let old = fake_api(&fake, None);
+    fake.push_json(
+        200,
+        json!({
+            "device_code": "private-device", "user_code": "SHOW",
+            "verification_uri": "https://microsoft.com/devicelogin",
+            "expires_in": 900, "interval": 5
+        }),
+    );
+    old.begin_device().await.expect("device instructions");
+    let response = fake.defer_response();
+    let poll = old.poll_device();
+    futures::pin_mut!(poll);
+    assert!(futures::poll!(poll.as_mut()).is_pending());
+    gloo_timers::future::TimeoutFuture::new(0).await;
+    assert!(futures::poll!(poll.as_mut()).is_pending());
+    assert_eq!(fake.requests().len(), 2);
+
+    let current = fake_api(&fake, None);
+    let redirect = parse_json(
+        &current
+            .begin_redirect("https://host.example/callback")
+            .await
+            .expect("new redirect"),
+    );
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::to_vec(&json!({
+                        "access_token": "obsolete-grant", "token_type": "Bearer"
+                    }))
+                    .expect("response"),
+                )
+                .expect("HTTP response"),
+        )
+        .expect("deliver grant");
+    assert_eq!(
+        error_name(poll.await.expect_err("superseded poll")),
+        "CancelledError"
+    );
+    assert!(old.pending_update().expect("snapshot").is_none());
+    assert!(old.connect().is_err());
+    old.cancel().expect("cancel stale device");
+    let restored = fake_api(&fake, None);
+    restored.resume_redirect().expect("new redirect remains");
+    fake.push_json(
+        200,
+        json!({"access_token": "current", "token_type": "Bearer"}),
+    );
+    restored
+        .complete_redirect(&callback(&redirect))
+        .await
+        .expect("complete new redirect");
+}
+
+#[wasm_bindgen_test]
+async fn newer_device_attempt_survives_pending_begin_on_same_owner() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    let response = fake.defer_response();
+    let old = api.begin_device();
+    futures::pin_mut!(old);
+    assert!(futures::poll!(old.as_mut()).is_pending());
+    let old_marker = api
+        .load_continuation()
+        .expect("storage")
+        .expect("old marker");
+    let instructions = json!({
+        "device_code": "private-device", "user_code": "SHOW",
+        "verification_uri": "https://microsoft.com/devicelogin",
+        "expires_in": 900, "interval": 5
+    });
+    fake.push_json(200, instructions.clone());
+    api.begin_device().await.expect("new device");
+    let new_marker = api
+        .load_continuation()
+        .expect("storage")
+        .expect("new marker");
+    assert_ne!(old_marker, new_marker);
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&instructions).expect("response"))
+                .expect("HTTP response"),
+        )
+        .expect("deliver old instructions");
+    assert_eq!(
+        error_name(old.await.expect_err("superseded device")),
+        "CancelledError"
+    );
+    assert_eq!(api.load_continuation().expect("storage"), Some(new_marker));
+    fake.push_json(
+        200,
+        json!({"access_token": "current-device", "token_type": "Bearer"}),
+    );
+    api.poll_device().await.expect("complete new device");
+    assert_eq!(
+        parse_json(&api.pending_update().expect("snapshot").expect("pending"))
+            ["config"]["access_token"],
+        "current-device"
+    );
+}
+
+#[wasm_bindgen_test]
+async fn failed_device_poll_releases_its_owned_slot() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    fake.push_json(
+        200,
+        json!({
+            "device_code": "private-device", "user_code": "SHOW",
+            "verification_uri": "https://microsoft.com/devicelogin",
+            "expires_in": 900, "interval": 5
+        }),
+    );
+    api.begin_device().await.expect("device instructions");
+    fake.push_json(400, json!({"error": "access_denied"}));
+    assert_eq!(
+        error_name(api.poll_device().await.expect_err("declined")),
+        "DeclinedError"
+    );
+    assert!(api.load_continuation().expect("storage").is_none());
+    api.begin_redirect("https://host.example/callback")
+        .await
+        .expect("redirect after failed poll");
+    api.cancel().expect("cancel redirect");
+}
+
+#[wasm_bindgen_test]
+async fn fresh_owner_can_cancel_or_switch_the_observed_redirect() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    api.begin_redirect("https://host.example/callback")
+        .await
+        .expect("redirect");
+    drop(api);
+    let api = fake_api(&fake, None);
+    api.cancel().expect("cancel stored attempt");
+    assert!(fake_api(&fake, None).resume_redirect().is_err());
+    api.begin_redirect("https://host.example/callback")
+        .await
+        .expect("another redirect");
+    drop(api);
+    let api = fake_api(&fake, None);
+    fake.push_json(
+        200,
+        json!({
+            "device_code": "private",
+            "user_code": "SHOW-CODE",
+            "verification_uri": "https://microsoft.com/devicelogin",
+            "expires_in": 900,
+            "interval": 5,
+        }),
+    );
+    api.begin_device().await.expect("switch to device");
+    assert!(fake_api(&fake, None).resume_redirect().is_err());
+    api.cancel().expect("cancel device");
+}
+
+#[wasm_bindgen_test]
+async fn failed_history_cleanup_preserves_attempt_until_successful_navigation()
+{
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    let redirect = parse_json(
+        &api.begin_redirect("https://host.example/callback")
+            .await
+            .expect("redirect"),
+    );
+    let callback_url = callback(&redirect);
+    let global = js_sys::global();
+    let location =
+        js_sys::Reflect::get(&global, &JsValue::from_str("location"))
+            .expect("location");
+    let history = js_sys::Reflect::get(&global, &JsValue::from_str("history"))
+        .expect("history");
+    let original_href = JsValue::from_str("https://host.example/");
+    let original_replace =
+        js_sys::Reflect::get(&history, &JsValue::from_str("replaceState"))
+            .expect("replaceState");
+    js_sys::Reflect::set(&location, &JsValue::from_str("href"), &original_href)
+        .expect("other location");
+    assert_eq!(
+        error_name(
+            api.complete_redirect(&callback_url)
+                .await
+                .expect_err("wrong location")
+        ),
+        "InvalidCallbackError"
+    );
+    assert!(api.load_continuation().expect("storage").is_some());
+    js_sys::Reflect::set(
+        &location,
+        &JsValue::from_str("href"),
+        &JsValue::from_str(&callback_url),
+    )
+    .expect("callback location");
+    js_sys::Reflect::set(
+        &history,
+        &JsValue::from_str("replaceState"),
+        &Function::new_no_args("throw new Error('denied')"),
+    )
+    .expect("failing history");
+    assert_eq!(
+        error_name(
+            api.complete_redirect(&callback_url)
+                .await
+                .expect_err("cleanup failed")
+        ),
+        "SetupError"
+    );
+    assert!(fake.requests().is_empty());
+    assert!(api.load_continuation().expect("storage").is_some());
+    js_sys::Reflect::set(
+        &history,
+        &JsValue::from_str("replaceState"),
+        &original_replace,
+    )
+    .expect("restore history");
+    fake.push_json(
+        200,
+        json!({"access_token": "token", "token_type": "Bearer"}),
+    );
+    api.complete_redirect(&callback_url)
+        .await
+        .expect("clean and exchange");
+    assert_eq!(
+        js_sys::Reflect::get(&location, &JsValue::from_str("href"))
+            .expect("clean href")
+            .as_string()
+            .as_deref(),
+        Some("https://host.example/callback")
+    );
+    assert!(api.load_continuation().expect("storage").is_none());
+    js_sys::Reflect::set(&location, &JsValue::from_str("href"), &original_href)
+        .expect("restore location");
+}
+
+#[wasm_bindgen_test]
+async fn redirect_waits_for_renewal_and_requires_its_saved_generation() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    sign_in(&api, &fake, "first").await;
+    api.save_pending(Function::new_no_args("return Promise.resolve()"))
+        .await
+        .expect("save initial grant");
+    let response = fake.defer_response();
+    let generation = api.connector.status().generation;
+    let renewal = api.connector.request_credentials(Some(generation));
+    futures::pin_mut!(renewal);
+    assert!(futures::poll!(renewal.as_mut()).is_pending());
+    JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
+        .await
+        .expect("start renewal");
+    let redirect = api.begin_redirect("https://host.example/callback");
+    futures::pin_mut!(redirect);
+    assert!(futures::poll!(redirect.as_mut()).is_pending());
+    api.cancel().expect("cancel pending redirect");
+    let newer = api.begin_redirect("https://host.example/callback");
+    futures::pin_mut!(newer);
+    assert!(futures::poll!(newer.as_mut()).is_pending());
+    response.send(oauth2::http::Response::builder().status(200)
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&json!({"access_token":"rotated", "refresh_token":"rotated-refresh", "token_type":"Bearer", "expires_in":3600})).expect("response"))
+        .expect("HTTP response")).expect("deliver renewal");
+    renewal.await.expect("renewed");
+    assert_eq!(
+        error_name(redirect.await.expect_err("cancelled redirect")),
+        "CancelledError"
+    );
+    assert_eq!(
+        error_name(newer.await.expect_err("unsaved renewal")),
+        "HostSaveError"
+    );
+    assert!(api.load_continuation().expect("storage").is_none());
+    api.save_pending(Function::new_no_args("return Promise.resolve()"))
+        .await
+        .expect("save renewal");
+    api.begin_redirect("https://host.example/callback")
+        .await
+        .expect("durable redirect");
+    api.cancel().expect("cancel");
+}
+
+#[wasm_bindgen_test]
+async fn failed_older_save_keeps_newer_generation_pending() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    sign_in(&api, &fake, "first").await;
+    let reject = Rc::new(RefCell::new(None::<Function>));
+    let slot = reject.clone();
+    let deferred = Promise::new(&mut move |_resolve, reject| {
+        *slot.borrow_mut() = Some(reject);
+    });
+    let callback = Closure::<dyn FnMut(String) -> JsValue>::new(move |_| {
+        deferred.clone().into()
+    });
+    let save =
+        api.save_pending(callback.as_ref().unchecked_ref::<Function>().clone());
+    futures::pin_mut!(save);
+    assert!(futures::poll!(save.as_mut()).is_pending());
+    JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
+        .await
+        .expect("start save");
+    renew(&api, &fake, "newer").await;
+    let newest = api.connector.status().generation;
+    reject
+        .borrow()
+        .as_ref()
+        .expect("reject")
+        .call0(&JsValue::UNDEFINED)
+        .expect("reject save");
+    assert_eq!(
+        error_name(save.await.expect_err("old save failed")),
+        "HostSaveError"
+    );
+    assert_eq!(
+        parse_json(&api.save_status().expect("status")),
+        json!({"state":"pending", "generation":newest})
+    );
+    api.save_pending(Function::new_no_args("return Promise.resolve()"))
+        .await
+        .expect("save latest");
+    assert_eq!(
+        parse_json(&api.save_status().expect("status")),
+        json!({"state":"saved", "generation":newest})
     );
 }

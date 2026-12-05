@@ -1,9 +1,9 @@
 mod patch;
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::domain::DriverConfig;
@@ -40,12 +40,7 @@ impl ConfigFile {
         let directory =
             self.entry.parent().ok_or(ReadConfigError::NotAConfigFile)?;
         let contents = self.contents(&[directory])?;
-        let content: ConfigFileContent = match self.format {
-            ConfigFormat::Toml => toml::from_str(&contents).ok(),
-            ConfigFormat::Json => serde_json::from_str(&contents).ok(),
-            ConfigFormat::Yaml => serde_yaml::from_str(&contents).ok(),
-        }
-        .ok_or(ReadConfigError::CannotDeserialize)?;
+        let content = self.format.deserialize(&contents)?;
         Ok(Config {
             mount: MountConfig {
                 name: name.to_owned(),
@@ -68,7 +63,11 @@ fn open_config_file(
     path: &Path,
     _owner_directories: &[&Path],
 ) -> Result<File, ReadConfigError> {
-    let file = File::open(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    let file = options.open(path)?;
 
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -111,6 +110,47 @@ impl ConfigFormat {
             _ => None,
         }
     }
+
+    fn deserialize(
+        &self,
+        contents: &str,
+    ) -> Result<ConfigFileContent, ReadConfigError> {
+        match self {
+            Self::Toml => {
+                toml::from_str(contents).map_err(|error: toml::de::Error| {
+                    error.span().map_or(
+                        ReadConfigError::CannotDeserialize,
+                        |span| ReadConfigError::CannotDeserializeAtOffset {
+                            offset: span.start,
+                        },
+                    )
+                })
+            }
+            Self::Json => serde_json::from_str(contents).map_err(
+                |error: serde_json::Error| {
+                    if error.line() == 0 {
+                        ReadConfigError::CannotDeserialize
+                    } else {
+                        ReadConfigError::CannotDeserializeAtLine {
+                            line: error.line(),
+                            column: error.column(),
+                        }
+                    }
+                },
+            ),
+            Self::Yaml => serde_yaml::from_str(contents).map_err(
+                |error: serde_yaml::Error| {
+                    error.location().map_or(
+                        ReadConfigError::CannotDeserialize,
+                        |location| ReadConfigError::CannotDeserializeAtLine {
+                            line: location.line(),
+                            column: location.column(),
+                        },
+                    )
+                },
+            ),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +176,16 @@ pub enum ReadConfigError {
 
     #[error("failed to deserialize configuration: invalid configuration")]
     CannotDeserialize,
+
+    #[error(
+        "failed to deserialize configuration: invalid configuration at byte {offset}"
+    )]
+    CannotDeserializeAtOffset { offset: usize },
+
+    #[error(
+        "failed to deserialize configuration: invalid configuration at line {line}, column {column}"
+    )]
+    CannotDeserializeAtLine { line: usize, column: usize },
 
     #[error("failed to initialize storage connector")]
     CannotInitializeConnector,
@@ -188,8 +238,38 @@ key = "value"
         let file = ConfigFile::resolve(path).expect("resolve config");
         assert!(matches!(
             file.read(),
-            Err(ReadConfigError::CannotDeserialize)
+            Err(ReadConfigError::CannotDeserialize
+                | ReadConfigError::CannotDeserializeAtOffset { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_without_blocking() {
+        use std::{process::Command, sync::mpsc, time::Duration};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let path = dir.path().join("pipe.toml");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .expect("run mkfifo")
+                .success()
+        );
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let file = ConfigFile::resolve(path).expect("resolve fifo");
+            let _ = sender.send(matches!(
+                file.read(),
+                Err(ReadConfigError::NotAConfigFile)
+            ));
+        });
+        assert!(
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("FIFO read must not block")
+        );
     }
 
     #[cfg(unix)]
@@ -253,8 +333,8 @@ error_message = "symlink"
             serde_json::json!({"access_token":"replacement-access", "refresh_token":"replacement-refresh"})
         ).expect("config");
         repository
-            .save_credentials(
-                record.record_id.as_deref().expect("record ID"),
+            .save_update(
+                record.record_id().map(AsRef::as_ref).expect("record ID"),
                 CredentialUpdate {
                     generation: 1,
                     config: Box::new(storage),
@@ -279,7 +359,7 @@ error_message = "symlink"
             actual["storage"]["refresh_token"].as_str(),
             Some("replacement-refresh")
         );
-        assert!(repository.find("drive").is_ok());
+        assert!(repository.find("drive").is_err());
 
         let other = directory.path().join("other-credentials");
         let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\n";
@@ -296,8 +376,8 @@ error_message = "symlink"
         };
         assert!(
             repository
-                .save_credentials(
-                    record.record_id.as_deref().expect("record ID"),
+                .save_update(
+                    record.record_id().map(AsRef::as_ref).expect("record ID"),
                     update
                 )
                 .await
@@ -325,6 +405,10 @@ error_message = "symlink"
             .expect("write invalid configuration");
         let file = ConfigFile::resolve(path).expect("resolve config");
         let error = file.read().err().expect("parse failure");
+        assert!(matches!(
+            error,
+            ReadConfigError::CannotDeserializeAtOffset { .. }
+        ));
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
     }
     #[cfg(unix)]
@@ -349,8 +433,8 @@ error_message = "symlink"
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
         repository
-            .save_credentials(
-                record.record_id.as_deref().expect("record ID"),
+            .save_update(
+                record.record_id().map(AsRef::as_ref).expect("record ID"),
                 CredentialUpdate {
                     generation: 1,
                     config: Box::new(storage),

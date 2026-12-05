@@ -2,17 +2,19 @@
 
 use crate::domain::{
     Authorization, ConfigRecordId, ConfigRepository, ConnectMountError,
-    DisconnectMountError, LoadedConfig, Mount, StorageConnector,
-    UnregisterMountError,
+    DisconnectMountError, LoadedConfig, Mount, SaveCredentialsError,
+    StorageConnector, UnregisterMountError,
 };
-use std::{io, sync::Arc, thread};
-use tokio::sync::oneshot;
+use std::{io, sync::Arc, thread, time::Duration};
+use tokio::sync::{mpsc, oneshot};
 
 /// A native connection with its host-owned credential watcher.
 pub struct ConnectedMount {
     // Stop native requests before the watcher's final snapshot, even on drop.
-    mount: Box<dyn Mount>,
+    mount: Option<Box<dyn Mount>>,
+    disconnected: bool,
     watch: Option<CredentialWatch>,
+    record_id: Option<Arc<ConfigRecordId>>,
 }
 
 impl ConnectedMount {
@@ -25,73 +27,119 @@ impl ConnectedMount {
         record: &LoadedConfig,
         repository: Arc<dyn ConfigRepository>,
     ) -> Result<Self, ConnectError> {
-        let watch = match &record.record_id {
-            Some(id) if record.connector.authorization().is_some() => {
-                Some(CredentialWatch::start(
-                    Arc::clone(&record.connector),
+        record.ensure_mount_ownership()?;
+        let watch =
+            match (record.record_id(), record.connector().authorization()) {
+                (Some(id), Some(_)) => Some(CredentialWatch::start(
+                    Arc::clone(record.connector()),
                     repository,
                     Arc::clone(id),
-                )?)
-            }
-            _ => None,
-        };
+                )?),
+                _ => None,
+            };
         let mount = crate::mount(record).await?;
-        let connection = Self { mount, watch };
-        connection.mount.connect().await?;
-        Ok(connection)
+        if !mount.is_connected() {
+            mount.connect().await?;
+        }
+        Ok(Self {
+            mount: Some(mount),
+            disconnected: false,
+            watch,
+            record_id: record.record_id().cloned(),
+        })
     }
 
     /// Reports whether the driver is still connected.
     pub fn is_connected(&self) -> bool {
-        self.mount.is_connected()
+        !self.disconnected
+            && self
+                .mount
+                .as_ref()
+                .is_some_and(|mount| mount.is_connected())
     }
 
     /// Stops native requests and drains pending credential saves.
     ///
     /// # Errors
     ///
-    /// Returns the driver's disconnect error.
-    pub async fn disconnect(self) -> Result<(), DisconnectMountError> {
-        let result = self.mount.disconnect().await;
-        self.finish().await;
-        result
+    /// Returns a disconnect or credential save error. The operation can be retried.
+    pub async fn disconnect(&mut self) -> Result<(), DisconnectError> {
+        if !self.disconnected {
+            if let Some(mount) = &self.mount {
+                mount.disconnect().await?;
+            }
+            self.disconnected = true;
+        }
+        self.finish().await?;
+        Ok(())
     }
 
     /// Removes the registration and drains pending credential saves.
     ///
     /// # Errors
     ///
-    /// Returns the driver's unregister error.
-    pub async fn unregister(self) -> Result<(), UnregisterMountError> {
-        let result = self.mount.unregister().await;
-        self.finish().await;
-        result
+    /// Returns an unregister or credential save error. The operation can be retried.
+    pub async fn unregister(&mut self) -> Result<(), UnregisterError> {
+        if let Some(mount) = &self.mount {
+            mount.unregister().await?;
+            self.mount.take();
+        }
+        self.disconnected = true;
+        self.finish().await?;
+        Ok(())
     }
 
-    async fn finish(self) {
-        drop(self.mount);
-        if let Some(watch) = self.watch {
-            watch.finish().await;
+    async fn finish(&mut self) -> Result<(), SaveCredentialsError> {
+        if let Some(watch) = &mut self.watch {
+            watch.finish().await?;
+            self.watch.take();
         }
+        self.record_id.take();
+        Ok(())
     }
 }
 
-/// Disconnects every mount, even if an earlier disconnect fails.
+/// Disconnects every mount, retaining failed owners for retry.
 ///
 /// # Errors
 ///
 /// Returns the first disconnect error.
 pub async fn disconnect_all(
-    mounts: impl IntoIterator<Item = ConnectedMount>,
-) -> Result<(), DisconnectMountError> {
+    mounts: &mut Vec<ConnectedMount>,
+) -> Result<(), DisconnectError> {
     let mut result = Ok(());
-    for mount in mounts {
-        if let Err(error) = mount.disconnect().await {
-            tracing::warn!(%error, "could not disconnect mount");
-            result = result.and(Err(error));
+    let mut index = 0;
+    while index < mounts.len() {
+        match mounts[index].disconnect().await {
+            Ok(()) => {
+                mounts.remove(index);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not disconnect mount");
+                if result.is_ok() {
+                    result = Err(error);
+                }
+                index += 1;
+            }
         }
     }
     result
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DisconnectError {
+    #[error(transparent)]
+    Mount(#[from] DisconnectMountError),
+    #[error(transparent)]
+    Save(#[from] SaveCredentialsError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UnregisterError {
+    #[error(transparent)]
+    Mount(#[from] UnregisterMountError),
+    #[error(transparent)]
+    Save(#[from] SaveCredentialsError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -105,9 +153,14 @@ pub enum ConnectError {
 }
 
 struct CredentialWatch {
-    stop: Option<oneshot::Sender<()>>,
+    stop: Option<
+        mpsc::UnboundedSender<
+            oneshot::Sender<Result<(), SaveCredentialsError>>,
+        >,
+    >,
+    pending: Option<oneshot::Receiver<Result<(), SaveCredentialsError>>>,
     worker: Option<thread::JoinHandle<()>>,
-    finished: oneshot::Receiver<()>,
+    cleanup: Option<tokio::task::JoinHandle<thread::Result<()>>>,
 }
 
 impl CredentialWatch {
@@ -116,8 +169,7 @@ impl CredentialWatch {
         repository: Arc<dyn ConfigRepository>,
         id: Arc<ConfigRecordId>,
     ) -> io::Result<Self> {
-        let (stop, stopped) = oneshot::channel();
-        let (done, finished) = oneshot::channel();
+        let (stop, stopped) = mpsc::unbounded_channel();
         let (ready, started) = std::sync::mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("anymount-credentials".to_owned())
@@ -142,31 +194,53 @@ impl CredentialWatch {
                         stopped,
                     ));
                 }
-                let _ = done.send(());
             })?;
         let watch = Self {
             stop: Some(stop),
+            pending: None,
             worker: Some(worker),
-            finished,
+            cleanup: None,
         };
         started.recv().map_err(io::Error::other)??;
         Ok(watch)
     }
 
-    async fn finish(mut self) {
-        self.stop.take();
-        let _ = (&mut self.finished).await;
+    async fn finish(&mut self) -> Result<(), SaveCredentialsError> {
+        if self.cleanup.is_none() {
+            if self.pending.is_none() {
+                let (reply, result) = oneshot::channel();
+                self.stop
+                    .as_ref()
+                    .ok_or(SaveCredentialsError)?
+                    .send(reply)
+                    .map_err(|_| SaveCredentialsError)?;
+                self.pending = Some(result);
+            }
+            let result = self
+                .pending
+                .as_mut()
+                .ok_or(SaveCredentialsError)?
+                .await
+                .map_err(|_| SaveCredentialsError);
+            self.pending.take();
+            result??;
+            self.stop.take();
+            let worker = self.worker.take().ok_or(SaveCredentialsError)?;
+            self.cleanup =
+                Some(tokio::task::spawn_blocking(move || worker.join()));
+        }
+        let result = self.cleanup.as_mut().ok_or(SaveCredentialsError)?.await;
+        self.cleanup.take();
+        result
+            .map_err(|_| SaveCredentialsError)?
+            .map_err(|_| SaveCredentialsError)
     }
 }
 
 impl Drop for CredentialWatch {
     fn drop(&mut self) {
         self.stop.take();
-        if let Some(worker) = self.worker.take()
-            && worker.join().is_err()
-        {
-            tracing::warn!("credential watcher panicked");
-        }
+        self.worker.take();
     }
 }
 
@@ -174,33 +248,61 @@ async fn watch(
     auth: &dyn Authorization,
     repository: &dyn ConfigRepository,
     id: &ConfigRecordId,
-    mut stopped: oneshot::Receiver<()>,
+    mut stopped: mpsc::UnboundedReceiver<
+        oneshot::Sender<Result<(), SaveCredentialsError>>,
+    >,
 ) {
+    const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
+    const MAX_BACKOFF: Duration = Duration::from_secs(5);
     let mut saved = 0;
     let mut observed = 0;
+    let mut retry = None;
+    let mut backoff = INITIAL_BACKOFF;
     loop {
-        let stopping = tokio::select! {
-            _ = &mut stopped => true,
-            generation = auth.wait_for_update(observed) => {
+        let request = tokio::select! {
+            request = stopped.recv() => Some(request),
+            generation = auth.wait_for_update(observed), if retry.is_none() => {
                 observed = generation;
-                false
+                None
             }
+            _ = async { tokio::time::sleep(retry.unwrap()).await }, if retry.is_some() => None,
         };
-        while let Some(update) = auth.credential_snapshot(saved) {
-            let generation = update.generation;
-            observed = observed.max(generation);
-            if repository.save_credentials(id, update).await.is_err() {
-                tracing::warn!(
-                    generation,
-                    stopping,
-                    "credential save failed; update retained"
-                );
-                break;
-            }
-            saved = generation;
+        if request.is_some() {
+            auth.settle_renewal().await;
         }
-        if stopping {
-            return;
+        let mut result = Ok(());
+        loop {
+            match repository.save_credentials(id, saved).await {
+                Ok(Some(generation)) => {
+                    observed = observed.max(generation);
+                    saved = generation;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::warn!("credential save failed; update retained");
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        if let Some(request) = request {
+            match request {
+                Some(reply) => {
+                    let success = result.is_ok();
+                    let _ = reply.send(result);
+                    if success {
+                        return;
+                    }
+                }
+                None => return,
+            }
+        }
+        if result.is_err() {
+            retry = Some(backoff);
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        } else {
+            retry = None;
+            backoff = INITIAL_BACKOFF;
         }
     }
 }

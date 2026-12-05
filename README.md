@@ -35,7 +35,8 @@ mounts all configured records. Local storage needs no OAuth authorization.
 
 OneDrive interactive native authorization uses a public-client device flow and
 saves credentials into the selected configuration, preserving its format and
-unrelated mount and driver fields. The host owns the Microsoft registration:
+unrelated mount and driver fields. Saving reserializes the configuration and
+removes comments from YAML and TOML files. The host owns the Microsoft registration:
 enable public-client device authorization for the supported account types.
 The legacy built-in client ID remains the default, but its current registration
 and live consent have not been verified.
@@ -145,17 +146,20 @@ Browser deployments must supply their own public SPA `client_id` and registered
 redirect URI. The shared public-client PKCE flow uses Microsoft's `common`
 authority, delegated `Files.ReadWrite` and `offline_access`; account types,
 consent, redirect origin, and token/resource CORS must match that registration.
-There is no embedded client secret or required Anymount backend. No claim is
-made that the built-in registration or every provider works in every browser.
-Device flow is available only when the deployment permits its endpoints.
-Browser filesystem permissions remain a separate API.
+There is no embedded client secret or required Anymount backend. Device flow is
+available only when the deployment permits its endpoints. Browser filesystem
+permissions remain a separate API.
 
-`OneDriveBrowserApi.beginRedirect` retains the newest bounded, short-lived
-continuation in this tab's sessionStorage. After navigation, restore it into the
-same configuration identity using `resumeRedirect`. `completeRedirect` validates
-the callback before consuming that record, removes it before exchange, and clears
-callback query parameters from the address bar. Never put continuations into URLs
-or long-lived configuration. Cancelled, expired, superseded, mismatched, and
+Native authorization and mounts hold exclusive ownership of the configuration
+until pending requests and saves finish.
+
+Before `OneDriveBrowserApi.beginRedirect`, hosts must save pending credentials.
+The redirect URI must use the current origin and HTTP(S). The API retains the
+short-lived continuation in this tab's sessionStorage. After navigation,
+construct an API for the same saved configuration identity and call
+`resumeRedirect()`, then `completeRedirect` with the callback URL. The API
+validates the callback and clears the address bar before consuming the record
+and exchanging the code. Cancelled, expired, superseded, mismatched, and
 replayed callbacks are rejected. Hosts must prevent concurrent owners of the same
 saved record across processes or tabs; no distributed coordination or crash-safe
 provider/local-save transaction is promised. Failed renewal results remain shared;
@@ -165,7 +169,7 @@ browser timer throttling can delay it in suspended tabs. Ambiguous exchanges are
 never replayed automatically. A restart can require fresh sign-in when rotated
 credentials were not saved.
 
-OneDrive browser downloads obtain the provider's preauthenticated metadata URL
+OneDrive downloads obtain the provider's preauthenticated metadata URL
 instead of following authenticated `/content` redirects. These URLs are secrets;
 download requests never carry bearer credentials. Authorization, configuration,
 and error debug output redact tokens, codes, callback queries, and raw responses.
