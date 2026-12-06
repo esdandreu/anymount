@@ -129,8 +129,8 @@ mod tests {
         Config, ConfigRepository, MountError,
         domain::{ConfigLookupError, Mount, MountConfig},
         storages::OneDriveConfig,
-        test_utils::MockConfigRepository,
     };
+    use anymount_test::MockConfigRepository;
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::{AnymountMountService, MountService, OwnedMount};

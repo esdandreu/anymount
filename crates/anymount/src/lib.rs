@@ -6,7 +6,7 @@ pub mod mount;
 mod read_dir;
 mod read_file_at;
 pub mod storages;
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 pub mod test_utils;
 
 #[cfg(not(target_arch = "wasm32"))]

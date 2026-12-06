@@ -126,8 +126,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
         }
         let path = path.to_string_lossy().replace('\\', "/");
         return match path.as_str() {
-            "crates/anymount/src/lib.rs" => is_not_wasm(&predicate) || is_test_util(&predicate),
-            "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
+            "crates/anymount/src/lib.rs" | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
             "crates/anymount/src/drivers.rs" => match &predicate {
                 Meta::NameValue(value) if value.path.is_ident("target_os") => {
@@ -177,23 +176,6 @@ fn is_not_wasm(meta: &Meta) -> bool {
     matches!(meta, Meta::List(list) if list.path.is_ident("not") && syn::parse2::<Meta>(list.tokens.clone()).is_ok_and(|inner| is_wasm(&inner)))
 }
 
-fn is_test_util(meta: &Meta) -> bool {
-    let Meta::List(list) = meta else { return false };
-    if !list.path.is_ident("any") {
-        return false;
-    }
-    let Ok(items) = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone()) else {
-        return false;
-    };
-    matches!(
-        (items.len(), items.first(), items.last()),
-        (2, Some(Meta::Path(test)), Some(Meta::NameValue(feature)))
-            if test.is_ident("test") && feature.path.is_ident("feature")
-                && matches!(&feature.value, syn::Expr::Lit(expr)
-                    if matches!(&expr.lit, syn::Lit::Str(value) if value.value() == "test-util"))
-    )
-}
-
 #[test]
 fn rejects_cfg_even_in_inactive_code() {
     let source = "#[cfg(not(target_arch = \"wasm32\"))] mod native; #[cfg(unix)] fn f() {}";
@@ -223,7 +205,7 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(check_source(Path::new("other.rs"), "#[cfg(feature = \"fuse\")] mod fuse;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(all(unix, feature = \"fuse\"))] mod fuse; #[cfg(target_arch = \"arm\")] mod other;").unwrap(), 2);
     assert_eq!(check_source(Path::new("crates/anymount/src/storages.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod local; #[cfg(not(target_arch = \"arm\"))] mod other;").unwrap(), 1);
-    assert_eq!(check_source(Path::new("crates/anymount/src/lib.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod config_dir; #[cfg(any(test, feature = \"test-util\"))] mod test_utils; #[cfg(any(test, feature = \"other\"))] mod other; #[cfg(unix)] mod unix;").unwrap(), 2);
+    assert_eq!(check_source(Path::new("crates/anymount/src/lib.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod config_dir; #[cfg(unix)] mod unix;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(

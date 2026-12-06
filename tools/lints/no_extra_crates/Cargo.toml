@@ -2,7 +2,7 @@
 name = "no_extra_crates"
 version = "0.1.0"
 authors = ["esdandreu"]
-description = "Dylint lint that prohibits new crates except anymount, anymount-cli and anymount-tui"
+description = "Dylint lint that prohibits unapproved crate directories"
 edition = "2024"
 publish = false
 

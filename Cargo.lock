@@ -164,10 +164,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "anymount-test"
+version = "0.1.0"
+dependencies = [
+ "anymount",
+]
+
+[[package]]
 name = "anymount-tui"
 version = "0.1.0"
 dependencies = [
  "anymount",
+ "anymount-test",
  "async-trait",
  "color-eyre",
  "crossterm 0.28.1",
