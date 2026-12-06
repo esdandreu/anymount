@@ -1,6 +1,6 @@
 //! Defines storage authorization flows and errors.
 
-use super::storage::StorageConfig;
+use super::StorageConfig;
 
 /// Represents an authorization flow awaiting user completion.
 pub trait StartedAuthorization {

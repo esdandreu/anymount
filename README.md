@@ -112,8 +112,9 @@ external details around those layers.
 
 Storage implementations return directory entries through the domain `DirEntry`
 trait. Each storage implementation defines its own entry type.
-Storage configurations implement `Clone`; boxed configurations can be cloned
-when a driver needs to move one into an owned worker.
+
+Mounting creates a `StorageConnector` from the saved config. Reuse the
+connector to share live provider state across storage handles.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at

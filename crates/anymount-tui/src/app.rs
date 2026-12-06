@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use super::event::{AppEvent, Event, EventHandler};
 use super::mount_service::MountService;
@@ -36,6 +39,7 @@ pub struct App<S> {
     /// Stateful navigation for the mounts list.
     pub mounts_list: MountsListState,
     service: S,
+    last_refresh: Instant,
 }
 
 impl<S> App<S>
@@ -51,6 +55,7 @@ where
             mounts,
             mounts_list: MountsListState::default(),
             service,
+            last_refresh: Instant::now(),
         })
     }
 
@@ -84,7 +89,7 @@ where
 
     async fn handle_events(&mut self) -> color_eyre::Result<()> {
         match self.events.next()? {
-            Event::Tick => self.tick(),
+            Event::Tick => self.tick().await?,
             Event::Crossterm(event) => match event {
                 crossterm::event::Event::Key(key_event)
                     if key_event.kind
@@ -133,11 +138,12 @@ where
         Ok(())
     }
 
-    /// Handles the tick event of the terminal.
-    ///
-    /// The tick event is where you can update the state of your application with any logic that
-    /// needs to be updated at a fixed frame rate. E.g. polling a server, updating an animation.
-    fn tick(&self) {}
+    async fn tick(&mut self) -> color_eyre::Result<()> {
+        if self.last_refresh.elapsed() >= Duration::from_secs(1) {
+            self.refresh().await?;
+        }
+        Ok(())
+    }
 
     async fn connect_selected(&mut self) -> color_eyre::Result<()> {
         let Some(mount) = self
@@ -170,7 +176,21 @@ where
     }
 
     async fn refresh(&mut self) -> color_eyre::Result<()> {
-        self.mounts = self.service.list().await?;
+        let selection = self.mounts_list.selected();
+        let selected_name = selection
+            .and_then(|index| self.mounts.get(index))
+            .map(|mount| mount.name.as_str());
+        let mounts = self.service.list().await?;
+        let selection = match selection {
+            Some(index) if index == self.mounts.len() => Some(mounts.len()),
+            Some(_) => selected_name.and_then(|name| {
+                mounts.iter().position(|mount| mount.name == name)
+            }),
+            None => None,
+        };
+        self.mounts = mounts;
+        self.mounts_list.select(selection);
+        self.last_refresh = Instant::now();
         Ok(())
     }
 
@@ -238,6 +258,46 @@ mod tests {
         assert_eq!(app.mounts[0].name, "First");
         assert_eq!(app.mounts[0].storage_type, "local");
         assert!(!app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn tick_refreshes_catalog_and_preserves_selection_by_name() {
+        let mut app =
+            App::new(MockMountService::new([mount("First"), mount("Second")]))
+                .await
+                .expect("application should be created");
+        app.select_next();
+        app.select_next();
+        app.service.mounts =
+            vec![mount("Second"), mount("First"), mount("Third")];
+        app.last_refresh =
+            std::time::Instant::now() - std::time::Duration::from_secs(2);
+
+        app.tick().await.expect("refresh");
+
+        assert_eq!(app.mounts.len(), 3);
+        assert_eq!(app.selected_mount_name().as_deref(), Some("Second"));
+        assert_eq!(app.mounts_list.selected(), Some(0));
+
+        app.service.mounts = vec![mount("First")];
+        app.last_refresh =
+            std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.tick().await.expect("refresh after removal");
+        assert_eq!(app.mounts_list.selected(), None);
+    }
+
+    #[tokio::test]
+    async fn refresh_preserves_add_row_selection() {
+        let mut app = App::new(MockMountService::new([mount("First")]))
+            .await
+            .expect("application should be created");
+        app.select_next();
+        app.select_next();
+        app.service.mounts.push(mount("Second"));
+
+        app.refresh().await.expect("refresh");
+
+        assert_eq!(app.mounts_list.selected(), Some(2));
     }
 
     #[tokio::test]

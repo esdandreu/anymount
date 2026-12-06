@@ -14,6 +14,7 @@ ratatui = "0.30"
 tokio = { version = "1", features = ["rt", "macros"] }
 
 [dev-dependencies]
+anymount-test = { path = "../anymount-test" }
 insta = "1.47.2"
 
 [lints.clippy]

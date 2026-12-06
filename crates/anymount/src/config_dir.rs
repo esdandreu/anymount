@@ -1,9 +1,11 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::domain::{Config, ConfigRepository};
 
+mod config_format;
 mod read_config;
 
+use config_format::ConfigFormat;
 use read_config::{ReadConfigError, read_config};
 
 /// A configuration repository that reads configuration from files within a
@@ -42,46 +44,69 @@ impl ConfigRepository for ConfigDir {
 
     fn list(&self) -> Self::Iter<'_> {
         match std::fs::read_dir(&self.path) {
-            Ok(entries) => ConfigFileIter::Entries(entries),
+            Ok(entries) => {
+                let mut paths = BTreeMap::new();
+                for entry in entries.filter_map(Result::ok) {
+                    let path = entry.path();
+                    if ConfigFormat::from_path(&path).is_none() {
+                        continue;
+                    }
+                    let Some(name) =
+                        path.file_stem().and_then(|stem| stem.to_str())
+                    else {
+                        continue;
+                    };
+                    paths
+                        .entry(name.to_owned())
+                        .and_modify(|entry: &mut Option<PathBuf>| {
+                            if entry.is_some() {
+                                tracing::warn!(
+                                    name,
+                                    "ambiguous configuration name"
+                                );
+                            }
+                            *entry = None;
+                        })
+                        .or_insert(Some(path));
+                }
+                ConfigFileIter(
+                    paths
+                        .into_values()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                )
+            }
             Err(error) => {
                 tracing::warn!(
                     error = %error,
                     path = %self.path.display(),
                     "failed to read configuration directory",
                 );
-                ConfigFileIter::Empty
+                ConfigFileIter(Vec::new().into_iter())
             }
         }
     }
 }
 
-pub enum ConfigFileIter {
-    Entries(std::fs::ReadDir),
-    Empty,
-}
+pub struct ConfigFileIter(std::vec::IntoIter<PathBuf>);
 
 impl Iterator for ConfigFileIter {
     type Item = Config;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Entries(entries) => entries.find_map(|entry| match entry {
-                Ok(entry) => match read_config(&entry.path()) {
-                    Ok(config) => Some(config),
-                    Err(ReadConfigError::NotAConfigFile) => None,
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            path = %entry.path().display(),
-                            "failed to read config",
-                        );
-                        None
-                    }
-                },
-                Err(_) => None,
-            }),
-            Self::Empty => None,
-        }
+        self.0.find_map(|path| match read_config(&path) {
+            Ok(config) => Some(config),
+            Err(ReadConfigError::NotAConfigFile) => None,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    path = %path.display(),
+                    "failed to read config",
+                );
+                None
+            }
+        })
     }
 }
 
@@ -107,9 +132,9 @@ error_message = "toml test"
         .expect("write toml config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let config = mounts.into_iter().next().expect("read config");
-        assert_eq!(config.mount.name, "demo");
-        match config.mount.storage.connect().await {
+        let mount = mounts.into_iter().next().expect("read config").mount;
+        assert_eq!(mount.name, "demo");
+        match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -135,9 +160,9 @@ error_message = "toml test"
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let config = mounts.into_iter().next().expect("read config");
-        assert_eq!(config.mount.name, "demo");
-        match config.mount.storage.connect().await {
+        let mount = mounts.into_iter().next().expect("read config").mount;
+        assert_eq!(mount.name, "demo");
+        match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -162,9 +187,9 @@ storage:
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let config = mounts.into_iter().next().expect("read config");
-        assert_eq!(config.mount.name, "demo");
-        match config.mount.storage.connect().await {
+        let mount = mounts.into_iter().next().expect("read config").mount;
+        assert_eq!(mount.name, "demo");
+        match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -172,14 +197,64 @@ storage:
             Err(error) => panic!("unexpected connection error: {error}"),
         }
     }
+
+    #[test]
+    fn lists_configs_in_name_order() {
+        let dir = TempDir::new().expect("create temp dir");
+        for name in ["zebra", "alpha", "middle"] {
+            std::fs::write(
+                dir.path().join(format!("{name}.toml")),
+                "path = \"/mnt/test\"\n[storage]\ntype = \"empty\"\n",
+            )
+            .expect("write config");
+        }
+
+        let repository = ConfigDir::new(dir.path().to_path_buf());
+        let names = repository
+            .list()
+            .map(|config| config.mount.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["alpha", "middle", "zebra"]);
+    }
+
+    #[test]
+    #[traced_test]
+    fn excludes_ambiguous_names_even_when_one_file_is_invalid() {
+        let dir = TempDir::new().expect("create temp dir");
+        std::fs::write(
+            dir.path().join("demo.toml"),
+            "path = \"/mnt/test\"\n[storage]\ntype = \"empty\"\n",
+        )
+        .expect("write config");
+        std::fs::write(dir.path().join("demo.json"), "invalid")
+            .expect("write invalid config");
+        std::fs::write(
+            dir.path().join("other.toml"),
+            "path = \"/mnt/other\"\n[storage]\ntype = \"empty\"\n",
+        )
+        .expect("write other config");
+        std::fs::write(dir.path().join("other.txt"), "ignored")
+            .expect("write unrelated file");
+
+        let repository = ConfigDir::new(dir.path().to_path_buf());
+        assert!(repository.find("demo").is_err());
+        assert!(repository.find("other").is_ok());
+        let names = repository
+            .list()
+            .map(|config| config.mount.name)
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["other"]);
+        assert!(logs_contain("ambiguous configuration name"));
+    }
+
     #[test]
     #[traced_test]
     fn warns_config_errors() {
         let dir = TempDir::new().expect("create temp dir");
         let cases = [
             ("demo.toml", "access_token = sentinel-secret"),
-            ("demo.json", "{\"access_token\":\"sentinel-secret\",\n ?}"),
-            ("demo.yaml", "access_token: sentinel-secret\ninvalid: [\n"),
+            ("other.json", "{\"access_token\":\"sentinel-secret\",\n ?}"),
+            ("third.yaml", "access_token: sentinel-secret\ninvalid: [\n"),
         ];
         for (name, contents) in cases {
             std::fs::write(dir.path().join(name), contents)

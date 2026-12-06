@@ -1,18 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 
-use super::storage::ConnectStorageError;
-use super::{Mount, MountConfig};
-
-#[typetag::serde(tag = "type")]
-pub trait DriverConfig: Send + Sync {
-    fn init(&self) -> Box<dyn Driver>;
-
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
-}
+use super::{ConnectStorageError, Mount, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -21,7 +14,9 @@ pub trait Driver {
     /// configuration.
     async fn mount(
         &self,
-        config: &MountConfig,
+        name: &str,
+        path: &Path,
+        connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError>;
 
     /// Unregisters a mount. No-op if the mount is not registered.
@@ -32,16 +27,13 @@ pub trait Driver {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum MountError {
-    /// The storage configuration could not be connected.
-    #[error(transparent)]
-    CannotConnectStorage(#[from] ConnectStorageError),
+#[typetag::serde(tag = "type")]
+pub trait DriverConfig: Send + Sync {
+    fn init(&self) -> Box<dyn Driver>;
 
-    /// A path conflict. Typically the path is already mounted or not accessible
-    /// in some way.
-    #[error("failed to mount at {path}: {message}")]
-    CannotMountAtPath { path: PathBuf, message: String },
+    fn kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
 }
 
 /// Driver config with a priority value to determine which is the default driver
@@ -56,22 +48,32 @@ pub struct DefaultDriverConfig {
 
 inventory::collect!(DefaultDriverConfig);
 
+#[derive(Debug, thiserror::Error)]
+pub enum MountError {
+    /// The storage configuration could not be connected.
+    #[error(transparent)]
+    CannotConnectStorage(#[from] ConnectStorageError),
+
+    /// A path conflict. Typically the path is already mounted or not accessible
+    /// in some way.
+    #[error("failed to mount at {path}: {message}")]
+    CannotMountAtPath { path: PathBuf, message: String },
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::domain::StorageConfig;
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriver, NoOpMount};
 
     #[tokio::test]
     async fn driver_and_mount_work_through_trait_objects() {
         let driver: Box<dyn Driver> = Box::new(NoOpDriver::default());
-        let config = MountConfig {
-            name: "local".to_owned(),
-            path: PathBuf::from("/"),
-            storage: Box::new(EmptyStorageConfig),
-        };
-        let mount = driver.mount(&config).await.expect("mount should succeed");
+        let connector = EmptyStorageConfig.create_connector("local".to_owned());
+        let mount = driver
+            .mount("local", Path::new("/"), connector)
+            .await
+            .expect("mount should succeed");
         mount.connect().await.expect("connect should succeed");
         driver
             .unmount(mount.name())
@@ -84,9 +86,11 @@ mod tests {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|config| config.name == "test")
+            .withf(|name, path, _| {
+                name == "test" && path == Path::new("/tmp/test")
+            })
             .times(1)
-            .returning(|_| {
+            .returning(|_, _, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -96,12 +100,11 @@ mod tests {
             .times(1)
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
-        let config = MountConfig {
-            name: "test".to_owned(),
-            path: PathBuf::from("/tmp/test"),
-            storage: Box::new(EmptyStorageConfig),
-        };
-        let mount = driver.mount(&config).await.expect("mount should succeed");
+        let connector = EmptyStorageConfig.create_connector("test".to_owned());
+        let mount = driver
+            .mount("test", Path::new("/tmp/test"), connector)
+            .await
+            .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");
         mount.disconnect().await.expect("mount should disconnect");
         mount.unregister().await.expect("mount should unregister");

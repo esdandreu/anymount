@@ -1,10 +1,11 @@
-use crate::domain::{Driver, DriverConfig, MountError};
-use crate::domain::{Mount, MountConfig};
+use crate::domain::{
+    Driver, DriverConfig, Mount, MountError, StorageConnector,
+};
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 pub struct FuseDriverConfig;
@@ -30,28 +31,27 @@ pub struct FuseDriver;
 impl Driver for FuseDriver {
     async fn mount(
         &self,
-        config: &MountConfig,
+        name: &str,
+        path: &Path,
+        connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let name = config.name.clone();
-        let path = config.path.clone();
-        let storage_config = config.storage.clone();
         let storage = tokio::task::spawn_blocking(move || {
-            super::native_storage::NativeStorage::open(storage_config)
+            super::native_storage::NativeStorage::open(connector)
         })
         .await
         .map_err(|source| MountError::CannotMountAtPath {
-            path: config.path.clone(),
+            path: path.to_path_buf(),
             message: source.to_string(),
         })??;
-        std::fs::create_dir_all(&path).map_err(|source| {
+        std::fs::create_dir_all(path).map_err(|source| {
             MountError::CannotMountAtPath {
-                path: path.clone(),
+                path: path.to_path_buf(),
                 message: source.to_string(),
             }
         })?;
         let path = path.canonicalize().map_err(|source| {
             MountError::CannotMountAtPath {
-                path: path.clone(),
+                path: path.to_path_buf(),
                 message: source.to_string(),
             }
         })?;
@@ -69,7 +69,7 @@ impl Driver for FuseDriver {
                 message: source.to_string(),
             },
         )?;
-        Ok(Box::new(FuseMount::new(name, path, session)))
+        Ok(Box::new(FuseMount::new(name.to_owned(), path, session)))
     }
 
     async fn unmount(&self, _name: &str) -> Result<(), MountError> {

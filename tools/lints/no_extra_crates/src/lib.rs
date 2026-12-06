@@ -17,7 +17,7 @@ dylint_linting::dylint_library!();
 rustc_lint_defs::declare_lint!(
     pub NO_EXTRA_CRATES,
     Deny,
-    "only anymount, anymount-cli, and anymount-tui may exist in crates/"
+    "only anymount, anymount-cli, anymount-test, and anymount-tui may exist in crates/"
 );
 
 rustc_lint_defs::declare_lint_pass!(NoExtraCrates => [NO_EXTRA_CRATES]);
@@ -69,7 +69,7 @@ fn extra_crate_directories(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         if entry.file_type()?.is_dir()
-            && !["anymount", "anymount-cli", "anymount-tui"]
+            && !["anymount", "anymount-cli", "anymount-test", "anymount-tui"]
                 .iter()
                 .any(|name| entry.file_name() == *name)
         {
@@ -96,6 +96,7 @@ fn finds_only_extra_directories_in_sorted_order() {
     for name in [
         "anymount",
         "anymount-cli",
+        "anymount-test",
         "anymount-tui",
         "z-extra",
         "a-extra",

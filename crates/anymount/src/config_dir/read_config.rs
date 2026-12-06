@@ -1,9 +1,10 @@
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use super::config_format::ConfigFormat;
 use crate::domain::DriverConfig;
 use crate::domain::{Config, MountConfig, StorageConfig};
 
@@ -35,7 +36,12 @@ fn read_config_file(path: &Path) -> Result<ConfigFileContent, ReadConfigError> {
 }
 
 fn open_config_file(path: &Path) -> Result<File, ReadConfigError> {
-    let file = File::open(path)
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    let file = options
+        .open(path)
         .map_err(|source| ReadConfigError::CannotReadFile { source })?;
 
     let metadata = file
@@ -68,64 +74,6 @@ struct ConfigFileContent {
     path: PathBuf,
     storage: Box<dyn StorageConfig>,
     driver: Option<Box<dyn DriverConfig>>,
-}
-
-enum ConfigFormat {
-    Toml,
-    Json,
-    Yaml,
-}
-
-impl ConfigFormat {
-    fn from_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()? {
-            "toml" => Some(Self::Toml),
-            "json" => Some(Self::Json),
-            "yaml" | "yml" => Some(Self::Yaml),
-            _ => None,
-        }
-    }
-
-    fn deserialize(
-        &self,
-        contents: &str,
-    ) -> Result<ConfigFileContent, ReadConfigError> {
-        match self {
-            Self::Toml => {
-                toml::from_str(contents).map_err(|error: toml::de::Error| {
-                    error.span().map_or(
-                        ReadConfigError::CannotDeserialize,
-                        |span| ReadConfigError::CannotDeserializeAtOffset {
-                            offset: span.start,
-                        },
-                    )
-                })
-            }
-            Self::Json => serde_json::from_str(contents).map_err(
-                |error: serde_json::Error| {
-                    if error.line() == 0 {
-                        ReadConfigError::CannotDeserialize
-                    } else {
-                        ReadConfigError::CannotDeserializeAtLine {
-                            line: error.line(),
-                            column: error.column(),
-                        }
-                    }
-                },
-            ),
-            Self::Yaml => serde_yaml::from_str(contents).map_err(
-                |error: serde_yaml::Error| {
-                    error.location().map_or(
-                        ReadConfigError::CannotDeserialize,
-                        |location| ReadConfigError::CannotDeserializeAtLine {
-                            line: location.line(),
-                            column: location.column(),
-                        },
-                    )
-                },
-            ),
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -213,6 +161,34 @@ key = "value"
             ReadConfigError::CannotDeserializeAtOffset { .. }
         ));
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_without_blocking() {
+        use std::{process::Command, sync::mpsc, time::Duration};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let path = dir.path().join("pipe.toml");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .expect("run mkfifo")
+                .success()
+        );
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(matches!(
+                read_config_file(&path),
+                Err(ReadConfigError::NotAConfigFile)
+            ));
+        });
+        assert!(
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .expect("FIFO read must not block")
+        );
     }
 
     #[cfg(unix)]

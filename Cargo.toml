@@ -2,6 +2,7 @@
 members = [
     "crates/anymount",
     "crates/anymount-cli",
+    "crates/anymount-test",
     "crates/anymount-tui",
 ]
 resolver = "3"
