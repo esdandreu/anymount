@@ -1,6 +1,5 @@
 mod config;
 mod config_repository;
-mod default_driver_config;
 mod dir_entry;
 mod driver;
 mod driver_config;
@@ -13,10 +12,9 @@ mod storage_connector;
 
 pub use config::Config;
 pub use config_repository::{ConfigLookupError, ConfigRepository};
-pub use default_driver_config::DefaultDriverConfig;
 pub use dir_entry::DirEntry;
 pub use driver::{Driver, MountError};
-pub use driver_config::DriverConfig;
+pub use driver_config::{DefaultDriverConfig, DriverConfig};
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
