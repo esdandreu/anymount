@@ -5,7 +5,8 @@ use super::mount_service::MountService;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
-    DefaultTerminal,
+    Terminal,
+    backend::Backend,
     buffer::Buffer,
     layout::Rect,
     widgets::{StatefulWidget, Widget},
@@ -54,16 +55,31 @@ where
     }
 
     /// Run the application's main loop.
-    pub async fn run(
+    pub async fn run<B: Backend>(
         mut self,
-        mut terminal: DefaultTerminal,
-    ) -> color_eyre::Result<()> {
-        while self.running {
-            terminal
-                .draw(|frame| frame.render_widget(&mut self, frame.area()))?;
-            self.handle_events().await?;
+        mut terminal: Terminal<B>,
+    ) -> color_eyre::Result<()>
+    where
+        B::Error: Send + Sync + 'static,
+    {
+        let result = async {
+            while self.running {
+                terminal.draw(|frame| {
+                    frame.render_widget(&mut self, frame.area())
+                })?;
+                self.handle_events().await?;
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+        drop(self.events);
+        let cleanup = self.service.shutdown().await;
+        match (result, cleanup) {
+            (Ok(()), result) | (result, Ok(())) => result,
+            (Err(error), Err(cleanup)) => Err(color_eyre::eyre::eyre!(
+                "{error:#}; cleanup also failed: {cleanup:#}"
+            )),
+        }
     }
 
     async fn handle_events(&mut self) -> color_eyre::Result<()> {
@@ -124,10 +140,17 @@ where
     fn tick(&self) {}
 
     async fn connect_selected(&mut self) -> color_eyre::Result<()> {
-        let Some(name) = self.selected_mount_name() else {
+        let Some(mount) = self
+            .mounts_list
+            .selected()
+            .and_then(|index| self.mounts.get(index))
+        else {
             return Ok(());
         };
-        self.service.connect(&name).await?;
+        if mount.is_connected {
+            return Ok(());
+        }
+        self.service.connect(&mount.name).await?;
         self.refresh().await
     }
 
@@ -228,6 +251,22 @@ mod tests {
         app.connect_selected()
             .await
             .expect("connect should succeed");
+
+        assert_eq!(app.service.connected, ["First"]);
+        assert!(app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn regression_repeated_connect_on_connected_mount_is_a_no_op() {
+        let mut app = App::new(MockMountService::new([mount("First")]))
+            .await
+            .expect("application should be created");
+        app.select_next();
+        app.events.send(crate::event::AppEvent::Connect);
+        app.events.send(crate::event::AppEvent::Connect);
+
+        app.handle_events().await.expect("first connect");
+        app.handle_events().await.expect("duplicate connect");
 
         assert_eq!(app.service.connected, ["First"]);
         assert!(app.mounts[0].is_connected);

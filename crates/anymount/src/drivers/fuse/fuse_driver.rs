@@ -63,7 +63,7 @@ impl Driver for FuseDriver {
         config
             .mount_options
             .push(fuser::MountOption::FSName(format!("anymount:{name}")));
-        let session = fuser::spawn_mount2(filesystem, &path, &config).map_err(
+        let session = fuser::spawn_mount(filesystem, &path, &config).map_err(
             |source| MountError::CannotMountAtPath {
                 path: path.clone(),
                 message: source.to_string(),

@@ -42,4 +42,8 @@ impl MountService for MockMountService {
         }
         Ok(())
     }
+
+    async fn shutdown(&mut self) -> color_eyre::Result<()> {
+        Ok(())
+    }
 }

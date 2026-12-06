@@ -9,11 +9,25 @@ use std::{
     pin::Pin,
     sync::mpsc,
     task::{Context, Poll},
+    thread::JoinHandle,
 };
 
 pub struct NativeStorage {
     requests: tokio::sync::mpsc::Sender<Request>,
+    // Close the request channel before joining its worker.
+    _worker: StorageWorker,
 }
+
+struct StorageWorker(Option<JoinHandle<()>>);
+
+impl Drop for StorageWorker {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 enum Request {
     ReadDir(
         StoragePath,
@@ -140,7 +154,7 @@ impl NativeStorage {
     {
         let (requests, mut receiver) = tokio::sync::mpsc::channel(16);
         let (started, ready) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("anymount-storage".to_owned())
             .spawn(move || {
                 let runtime =
@@ -221,7 +235,10 @@ impl NativeStorage {
             kind: "native",
             message: error.to_string(),
         })??;
-        Ok(Self { requests })
+        Ok(Self {
+            requests,
+            _worker: StorageWorker(Some(worker)),
+        })
     }
     pub fn read_dir(
         &self,
@@ -311,13 +328,48 @@ impl NativeStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::{MockStorage, TestDirEntry};
+    use crate::test_utils::mocks::{
+        GatedDropStorage, MockStorage, TestDirEntry,
+    };
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     use std::time::Duration;
     use std::time::SystemTime;
+
+    #[test]
+    fn drop_waits_for_worker_storage_destructor() {
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let worker_dropped = dropped.clone();
+        let storage = NativeStorage::from_factory(move || GatedDropStorage {
+            entered,
+            release: release_rx,
+            dropped: worker_dropped,
+        })
+        .expect("create worker");
+
+        let (finished, finished_rx) = mpsc::channel();
+        let drop_thread = std::thread::spawn(move || {
+            drop(storage);
+            let _ = finished.send(dropped.load(Ordering::SeqCst));
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker enters storage destructor");
+        let early = finished_rx.recv_timeout(Duration::from_millis(100));
+        release.send(()).expect("release storage destructor");
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(
+            finished_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("native storage drop finishes after worker cleanup")
+        );
+        drop_thread.join().expect("join drop thread");
+    }
 
     #[test]
     fn preserves_disconnected_errors() {
@@ -342,7 +394,10 @@ mod tests {
                 let _ = reply.send(Err(ReadFileAtError::Disconnected));
             }
         });
-        let storage = NativeStorage { requests };
+        let storage = NativeStorage {
+            requests,
+            _worker: StorageWorker(None),
+        };
         let mut writer = Vec::new();
         assert!(matches!(
             storage.read_file_at(StoragePath::root(), &mut writer, 0..1),
@@ -366,7 +421,10 @@ mod tests {
                     let _ = reply.send(Err(error));
                 }
             });
-            let storage = NativeStorage { requests };
+            let storage = NativeStorage {
+                requests,
+                _worker: StorageWorker(None),
+            };
             let mut writer = Vec::new();
             let result =
                 storage.read_file_at(StoragePath::root(), &mut writer, 0..1);
@@ -389,7 +447,10 @@ mod tests {
                 let _ = reply.send(Ok(vec![1, 2, 3]));
             }
         });
-        let storage = NativeStorage { requests };
+        let storage = NativeStorage {
+            requests,
+            _worker: StorageWorker(None),
+        };
         let mut writer = io::Cursor::new(vec![9, 9]);
         writer.set_position(1);
         storage
@@ -410,7 +471,10 @@ mod tests {
                 let _ = reply.send(Ok(vec![1, 2, 3]));
             }
         });
-        let storage = NativeStorage { requests };
+        let storage = NativeStorage {
+            requests,
+            _worker: StorageWorker(None),
+        };
         let mut buffer = [0; 2];
         let mut writer = io::Cursor::new(buffer.as_mut_slice());
         let error = storage
