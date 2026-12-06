@@ -113,26 +113,8 @@ external details around those layers.
 Storage implementations return directory entries through the domain `DirEntry`
 trait. Each storage implementation defines its own entry type.
 
-Load a saved config, then mount it. Listing and finding configs do not
-create connectors; each `mount` call creates one for that activation.
-
-```rust,no_run
-use anymount::{ConfigDir, ConfigRepository, mount};
-
-async fn open() -> Result<(), Box<dyn std::error::Error>> {
-    let repository = ConfigDir::default();
-    let config = repository.find("demo")?;
-    let handle = mount(&config).await?;
-    if !handle.is_connected() {
-        handle.connect().await?;
-    }
-    handle.disconnect().await?;
-    Ok(())
-}
-```
-
-To share live provider state across multiple storage handles, open them
-through the same `StorageConnector`.
+Mounting creates a `StorageConnector` from the saved config. Reuse the
+connector to share live provider state across storage handles.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at
