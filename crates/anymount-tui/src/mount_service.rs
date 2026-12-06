@@ -118,7 +118,6 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
 
 #[cfg(test)]
 mod tests {
-    use anymount::{ConfigRepository, LoadedConfig};
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -127,7 +126,7 @@ mod tests {
     use crate::{
         app::App,
         event::AppEvent,
-        test_utils::{Configs, GatedMount, MountState, MutableConfigs},
+        test_utils::{GatedMount, MockConfigRepository, MountState},
     };
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -145,20 +144,17 @@ mod tests {
         }
     }
 
-    struct EmptyConfigRepository;
-
-    // private test util: Exercises an empty configuration repository.
-    impl ConfigRepository for EmptyConfigRepository {
-        type Iter<'a> = std::iter::Empty<LoadedConfig>;
-
-        fn list(&self) -> Self::Iter<'_> {
-            std::iter::empty()
-        }
+    fn workspace_repository() -> MockConfigRepository {
+        MockConfigRepository::new(vec![(
+            "workspace".into(),
+            "/workspace".into(),
+        )])
     }
 
     #[tokio::test]
     async fn lists_an_empty_repository() {
-        let service = AnymountMountService::new(EmptyConfigRepository);
+        let service =
+            AnymountMountService::new(MockConfigRepository::default());
 
         assert!(
             service
@@ -171,7 +167,7 @@ mod tests {
 
     #[tokio::test]
     async fn listing_reflects_repository_changes() {
-        let repository = MutableConfigs::default();
+        let repository = MockConfigRepository::default();
         repository
             .0
             .borrow_mut()
@@ -195,7 +191,7 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_a_removed_configuration_fails() {
-        let repository = MutableConfigs::default();
+        let repository = MockConfigRepository::default();
         repository
             .0
             .borrow_mut()
@@ -212,7 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_uses_the_latest_configuration() {
-        let repository = MutableConfigs::default();
+        let repository = MockConfigRepository::default();
         repository
             .0
             .borrow_mut()
@@ -229,7 +225,8 @@ mod tests {
 
     #[tokio::test]
     async fn cannot_disconnect_mount_not_connected_by_session() {
-        let mut service = AnymountMountService::new(EmptyConfigRepository);
+        let mut service =
+            AnymountMountService::new(MockConfigRepository::default());
 
         let error = service
             .disconnect("missing")
@@ -246,7 +243,7 @@ mod tests {
     async fn regression_listing_and_duplicate_connect_preserve_the_owned_mount()
     {
         let state = MountState::default();
-        let repository = MutableConfigs::default();
+        let repository = MockConfigRepository::default();
         repository
             .0
             .borrow_mut()
@@ -291,7 +288,7 @@ mod tests {
         state.ready.set(true);
         state.fail.set(true);
         state.connected.set(true);
-        let repository = MutableConfigs::default();
+        let repository = MockConfigRepository::default();
         repository
             .0
             .borrow_mut()
@@ -324,7 +321,7 @@ mod tests {
     #[tokio::test]
     async fn regression_normal_exit_waits_for_owned_mount() {
         let state = MountState::default();
-        let mut service = AnymountMountService::new(Configs);
+        let mut service = AnymountMountService::new(workspace_repository());
         service
             .active_mounts
             .insert("workspace".to_owned(), owned(&state, "workspace"));
@@ -351,7 +348,7 @@ mod tests {
         let second = MountState::default();
         first.fail.set(true);
         first.ready.set(true);
-        let mut service = AnymountMountService::new(Configs);
+        let mut service = AnymountMountService::new(workspace_repository());
         service
             .active_mounts
             .insert("workspace".to_owned(), owned(&first, "workspace"));
