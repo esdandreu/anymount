@@ -5,13 +5,59 @@ pub use path::{InvalidStoragePath, StoragePath};
 #[doc(inline)]
 pub use write_file_session::{WriteFileError, WriteFileSession};
 
-use std::{ops::Range, pin::Pin};
+use std::{ops::Range, pin::Pin, sync::Arc};
 
 use futures::{Stream, io::AsyncWrite};
 
 use async_trait::async_trait;
 
-use super::DirEntry;
+use super::{AuthStorageError, DirEntry, StartedAuthorization};
+
+#[typetag::serde(tag = "type")]
+pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
+    /// Creates a connector for this saved configuration.
+    ///
+    /// The caller supplies the record's stable `identity`. Clone the returned
+    /// handle rather than creating another connector to share live state.
+    fn create_connector(&self, identity: String) -> Arc<dyn StorageConnector>;
+
+    fn kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
+    /// Starts authorization for this storage configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when authorization cannot be started.
+    fn start_authorization(
+        self: Box<Self>,
+    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
+        Err(AuthStorageError::NotImplemented { kind: self.kind() })
+    }
+}
+
+dyn_clone::clone_trait_object!(StorageConfig);
+
+/// Opens storage handles that share a record's live provider state.
+#[async_trait(?Send)]
+pub trait StorageConnector: Send + Sync {
+    /// Opens a storage connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a provider error if storage cannot be opened.
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectStorageError {
+    #[error("{kind} storage is not authenticated")]
+    NotAuthenticated { kind: &'static str },
+
+    #[error("failed to connect {kind} storage: {message}")]
+    Failed { kind: &'static str, message: String },
+}
 
 /// Maximum number of bytes a single range read may request.
 pub const MAX_READ_FILE_AT_RANGE_SIZE: usize = 65536;
@@ -205,7 +251,9 @@ impl From<std::io::Error> for ReadFileAtError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::test_utils::mocks::NoOpStorage;
+    use crate::test_utils::{
+        mocks::NoOpStorage, test_storage_config::TestStorageConfig,
+    };
 
     #[tokio::test(flavor = "current_thread")]
     async fn writes_are_unsupported_by_default() {
@@ -213,6 +261,74 @@ mod test {
         assert!(matches!(
             storage.start_write_file(StoragePath::root()).await,
             Err(StartWriteFileError::NotSupported)
+        ));
+    }
+
+    #[test]
+    fn authorization_is_not_implemented_by_default() {
+        let config = Box::new(TestStorageConfig {
+            endpoint: None,
+            bucket: "documents".to_owned(),
+            username: "user".to_owned(),
+            password: "secret".to_owned(),
+        });
+
+        assert!(matches!(
+            config.start_authorization(),
+            Err(AuthStorageError::NotImplemented { .. })
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deserializes_test_storage_config_from_toml() {
+        let config: Box<dyn StorageConfig> = toml::from_str(
+            r#"
+type = "test"
+endpoint = "https://storage.example.test"
+bucket = "documents"
+username = "user"
+password = "secret"
+"#,
+        )
+        .expect("deserialize storage config");
+
+        let serialized =
+            toml::to_string(&config).expect("serialize storage config");
+        let restored: Box<dyn StorageConfig> = toml::from_str(&serialized)
+            .expect("deserialize serialized storage config");
+        let cloned = restored.clone();
+        drop(restored);
+        assert_eq!(
+            toml::to_string(&cloned).expect("serialize cloned storage config"),
+            serialized
+        );
+        let connector = cloned.create_connector("fixture".to_owned());
+        let connection =
+            connector.connect().await.expect("connect test storage");
+        assert!(matches!(
+            connection.read_dir(StoragePath::root()).await,
+            Err(ReadDirError::NotSupported)
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn deserializes_test_storage_config_without_endpoint() {
+        let config: Box<dyn StorageConfig> = toml::from_str(
+            r#"
+type = "test"
+bucket = "documents"
+username = "user"
+password = "secret"
+"#,
+        )
+        .expect("deserialize storage config");
+
+        let connector = config.create_connector("fixture".to_owned());
+        let connection =
+            connector.connect().await.expect("connect test storage");
+        assert!(matches!(
+            connection.read_dir(StoragePath::root()).await,
+            Err(ReadDirError::NotSupported)
         ));
     }
 }
