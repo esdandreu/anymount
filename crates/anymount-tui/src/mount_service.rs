@@ -126,21 +126,23 @@ mod tests {
     use crate::{
         app::App,
         event::AppEvent,
-        test_utils::{GatedMount, MockConfigRepository, MountState},
+        test_utils::{MockConfigRepository, MockMount},
     };
+    use anymount::domain::Mount;
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::{AnymountMountService, MountService, OwnedMount};
 
-    fn owned(state: &MountState, name: &str) -> OwnedMount {
+    fn owned(mount: MockMount) -> OwnedMount {
+        let config = crate::app::MountConfig {
+            name: mount.name().to_owned(),
+            path: mount.root().to_path_buf(),
+            storage_type: "original".to_owned(),
+            is_connected: true,
+        };
         OwnedMount {
-            mount: Box::new(GatedMount(state.clone())),
-            config: crate::app::MountConfig {
-                name: name.to_owned(),
-                path: "/workspace".into(),
-                storage_type: "original".to_owned(),
-                is_connected: true,
-            },
+            mount: Box::new(mount),
+            config,
         }
     }
 
@@ -242,7 +244,7 @@ mod tests {
     #[tokio::test]
     async fn regression_listing_and_duplicate_connect_preserve_the_owned_mount()
     {
-        let state = MountState::default();
+        let (mount, state) = MockMount::new("workspace", "/workspace");
         let repository = MockConfigRepository::default();
         repository
             .0
@@ -253,7 +255,7 @@ mod tests {
         state.connected.set(true);
         service
             .active_mounts
-            .insert("workspace".to_owned(), owned(&state, "workspace"));
+            .insert("workspace".to_owned(), owned(mount));
         repository.0.borrow_mut()[0].1 = "/changed".into();
         let listed = service.list().await.expect("list");
         assert!(listed[0].is_connected);
@@ -284,9 +286,9 @@ mod tests {
 
     #[tokio::test]
     async fn failed_disconnect_keeps_owner_for_retry() {
-        let state = MountState::default();
-        state.ready.set(true);
-        state.fail.set(true);
+        let (mount, state) = MockMount::new("workspace", "/workspace");
+        state.allow_disconnect();
+        state.failure.set(Some("gated failure"));
         state.connected.set(true);
         let repository = MockConfigRepository::default();
         repository
@@ -296,14 +298,14 @@ mod tests {
         let mut service = AnymountMountService::new(repository.clone());
         service
             .active_mounts
-            .insert("workspace".to_owned(), owned(&state, "workspace"));
+            .insert("workspace".to_owned(), owned(mount));
         assert!(service.disconnect("workspace").await.is_err());
         let listed = service.list().await.expect("owned mount after failure");
         assert!(listed[0].is_connected);
         assert_eq!(listed[0].path, std::path::Path::new("/workspace"));
         assert_eq!(listed[0].storage_type, "original");
         assert_eq!(state.drops.get(), 0);
-        state.fail.set(false);
+        state.failure.set(None);
         service.disconnect("workspace").await.expect("retry");
         assert_eq!(state.disconnects.get(), 2);
         assert_eq!(state.drops.get(), 1);
@@ -320,11 +322,11 @@ mod tests {
 
     #[tokio::test]
     async fn regression_normal_exit_waits_for_owned_mount() {
-        let state = MountState::default();
+        let (mount, state) = MockMount::new("workspace", "/workspace");
         let mut service = AnymountMountService::new(workspace_repository());
         service
             .active_mounts
-            .insert("workspace".to_owned(), owned(&state, "workspace"));
+            .insert("workspace".to_owned(), owned(mount));
         let mut app = App::new(service).await.expect("app");
         let sender = app.events.sender();
         app.running = false;
@@ -335,7 +337,7 @@ mod tests {
         assert!(matches!(run.as_mut().poll(&mut cx), Poll::Pending));
         assert!(sender.send(crate::event::Event::Tick).is_err());
         assert_eq!(state.drops.get(), 0);
-        state.ready.set(true);
+        state.allow_disconnect();
         assert!(matches!(run.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         assert_eq!(state.disconnects.get(), 1);
         assert_eq!(state.drops.get(), 1);
@@ -344,17 +346,17 @@ mod tests {
     #[tokio::test]
     async fn regression_exit_waits_for_all_owners_and_reports_loop_and_cleanup_errors()
      {
-        let first = MountState::default();
-        let second = MountState::default();
-        first.fail.set(true);
-        first.ready.set(true);
+        let (workspace, first) = MockMount::new("workspace", "/workspace");
+        let (other, second) = MockMount::new("other", "/other");
+        first.failure.set(Some("gated failure"));
+        first.allow_disconnect();
         let mut service = AnymountMountService::new(workspace_repository());
         service
             .active_mounts
-            .insert("workspace".to_owned(), owned(&first, "workspace"));
+            .insert("workspace".to_owned(), owned(workspace));
         service
             .active_mounts
-            .insert("other".to_owned(), owned(&second, "other"));
+            .insert("other".to_owned(), owned(other));
         let mut app = App::new(service).await.expect("app");
         let sender = app.events.sender();
         app.mounts_list.select(Some(
@@ -371,8 +373,7 @@ mod tests {
         assert!(matches!(run.as_mut().poll(&mut cx), Poll::Pending));
         assert!(sender.send(crate::event::Event::Tick).is_err());
         assert_eq!(first.drops.get() + second.drops.get(), 0);
-        first.ready.set(true);
-        second.ready.set(true);
+        second.allow_disconnect();
         let result = match run.as_mut().poll(&mut cx) {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("cleanup should complete"),
