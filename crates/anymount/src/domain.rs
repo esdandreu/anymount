@@ -6,18 +6,17 @@ mod mount;
 mod started_authorization;
 mod storage;
 
-pub use config::Config;
+pub use config::{Config, MountConfig, StorageConfig};
 pub use config_repository::{ConfigLookupError, ConfigRepository};
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{
-    ConnectMountError, DisconnectMountError, Mount, MountConfig,
-    UnregisterMountError,
+    ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
 pub use started_authorization::{AuthStorageError, StartedAuthorization};
 pub use storage::{
     ConnectStorageError, DirStream, InvalidStoragePath,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageConfig, StorageConnector, StoragePath,
+    StartWriteFileError, Storage, StorageConnector, StoragePath,
     WriteFileError, WriteFileSession,
 };

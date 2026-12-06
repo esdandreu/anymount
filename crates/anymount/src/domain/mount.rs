@@ -2,8 +2,6 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-use super::StorageConfig;
-
 #[async_trait(?Send)]
 pub trait Mount {
     fn name(&self) -> &str;
@@ -17,12 +15,6 @@ pub trait Mount {
     async fn disconnect(&self) -> Result<(), DisconnectMountError>;
 
     async fn unregister(&self) -> Result<(), UnregisterMountError>;
-}
-
-pub struct MountConfig {
-    pub name: String,
-    pub path: PathBuf,
-    pub storage: Box<dyn StorageConfig>,
 }
 
 /// A mount could not be connected to its storage.
