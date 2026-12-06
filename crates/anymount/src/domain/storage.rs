@@ -251,9 +251,7 @@ impl From<std::io::Error> for ReadFileAtError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::test_utils::{
-        mocks::NoOpStorage, test_storage_config::TestStorageConfig,
-    };
+    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpStorage};
 
     #[tokio::test(flavor = "current_thread")]
     async fn writes_are_unsupported_by_default() {
@@ -266,12 +264,7 @@ mod test {
 
     #[test]
     fn authorization_is_not_implemented_by_default() {
-        let config = Box::new(TestStorageConfig {
-            endpoint: None,
-            bucket: "documents".to_owned(),
-            username: "user".to_owned(),
-            password: "secret".to_owned(),
-        });
+        let config = Box::new(EmptyStorageConfig);
 
         assert!(matches!(
             config.start_authorization(),
@@ -280,15 +273,9 @@ mod test {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn deserializes_test_storage_config_from_toml() {
+    async fn storage_config_round_trip_preserves_connector_settings() {
         let config: Box<dyn StorageConfig> = toml::from_str(
-            r#"
-type = "test"
-endpoint = "https://storage.example.test"
-bucket = "documents"
-username = "user"
-password = "secret"
-"#,
+            "type = \"cannot-connect\"\nerror_message = \"configured failure\"",
         )
         .expect("deserialize storage config");
 
@@ -303,32 +290,9 @@ password = "secret"
             serialized
         );
         let connector = cloned.create_connector("fixture".to_owned());
-        let connection =
-            connector.connect().await.expect("connect test storage");
         assert!(matches!(
-            connection.read_dir(StoragePath::root()).await,
-            Err(ReadDirError::NotSupported)
-        ));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn deserializes_test_storage_config_without_endpoint() {
-        let config: Box<dyn StorageConfig> = toml::from_str(
-            r#"
-type = "test"
-bucket = "documents"
-username = "user"
-password = "secret"
-"#,
-        )
-        .expect("deserialize storage config");
-
-        let connector = config.create_connector("fixture".to_owned());
-        let connection =
-            connector.connect().await.expect("connect test storage");
-        assert!(matches!(
-            connection.read_dir(StoragePath::root()).await,
-            Err(ReadDirError::NotSupported)
+            connector.connect().await,
+            Err(ConnectStorageError::Failed { message, .. }) if message == "configured failure"
         ));
     }
 }

@@ -1,6 +1,10 @@
+#[cfg(test)]
 mod create_sparse_file;
+mod mock_config_repository;
 
+#[cfg(test)]
 pub mod mocks;
-pub mod test_storage_config;
 
+#[cfg(test)]
 pub use create_sparse_file::create_sparse_file;
+pub use mock_config_repository::MockConfigRepository;

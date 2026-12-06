@@ -32,16 +32,34 @@ pub struct ConfigLookupError {
 #[cfg(test)]
 mod tests {
     use super::ConfigRepository;
-    use crate::test_utils::mocks::TestConfigRepository;
+    use crate::{
+        domain::{Config, MountConfig},
+        test_utils::{MockConfigRepository, mocks::EmptyStorageConfig},
+    };
+
+    fn repository<'a>(paths: &'a [&'a str]) -> impl ConfigRepository + 'a {
+        MockConfigRepository(move || {
+            paths
+                .iter()
+                .map(|path| Config {
+                    mount: MountConfig {
+                        name: "demo".to_owned(),
+                        path: (*path).into(),
+                        storage: Box::new(EmptyStorageConfig),
+                    },
+                    driver: None,
+                })
+                .collect::<Vec<_>>()
+        })
+    }
 
     #[test]
     fn find_rejects_multiple_valid_records_with_the_same_name() {
-        let repository =
-            TestConfigRepository(vec![("demo", "/first"), ("demo", "/second")]);
-        assert!(repository.find("demo").is_err());
-        assert!(repository.find("missing").is_err());
+        let ambiguous = repository(&["/first", "/second"]);
+        assert!(ambiguous.find("demo").is_err());
+        assert!(ambiguous.find("missing").is_err());
 
-        let repository = TestConfigRepository(vec![("demo", "/first")]);
+        let repository = repository(&["/first"]);
         assert_eq!(
             repository.find("demo").unwrap().mount.path,
             std::path::Path::new("/first")
