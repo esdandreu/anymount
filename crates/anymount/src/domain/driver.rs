@@ -2,17 +2,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 
-use super::storage::ConnectStorageError;
-use super::{Mount, MountConfig, StorageConnector};
-
-#[typetag::serde(tag = "type")]
-pub trait DriverConfig: Send + Sync {
-    fn init(&self) -> Box<dyn Driver>;
-
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
-}
+use super::{ConnectStorageError, Mount, MountConfig, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -44,18 +34,6 @@ pub enum MountError {
     #[error("failed to mount at {path}: {message}")]
     CannotMountAtPath { path: PathBuf, message: String },
 }
-
-/// Driver config with a priority value to determine which is the default driver
-/// configuration. The driver configuration with the highest priority will be
-/// used by default when the mount does not specify any driver. Users of this
-/// library can override the default driver by submitting a their own drivers
-/// with a higher priority.
-pub struct DefaultDriverConfig {
-    pub priority: i32,
-    pub config: &'static dyn DriverConfig,
-}
-
-inventory::collect!(DefaultDriverConfig);
 
 #[cfg(test)]
 mod tests {
