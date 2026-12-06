@@ -4,7 +4,6 @@ mod default_driver_config;
 mod dir_entry;
 mod driver;
 mod driver_config;
-mod loaded_config;
 mod mount;
 mod mount_config;
 mod started_authorization;
@@ -18,7 +17,6 @@ pub use default_driver_config::DefaultDriverConfig;
 pub use dir_entry::DirEntry;
 pub use driver::{Driver, MountError};
 pub use driver_config::DriverConfig;
-pub use loaded_config::LoadedConfig;
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };

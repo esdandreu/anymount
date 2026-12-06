@@ -1,7 +1,7 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use anymount::{
-    Config, ConfigRepository, LoadedConfig,
+    Config, ConfigRepository,
     domain::{ConfigLookupError, MountConfig},
     storages::OneDriveConfig,
 };
@@ -19,7 +19,7 @@ impl MockConfigRepository {
 }
 
 impl ConfigRepository for MockConfigRepository {
-    type Iter<'a> = std::vec::IntoIter<LoadedConfig>;
+    type Iter<'a> = std::vec::IntoIter<Config>;
 
     fn list(&self) -> Self::Iter<'_> {
         self.0
@@ -30,24 +30,23 @@ impl ConfigRepository for MockConfigRepository {
             .into_iter()
     }
 
-    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+    fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
         let not_found = || ConfigLookupError {
             name: name.to_owned(),
         };
-        let mut matches = self
-            .list()
-            .filter(|record| record.config().mount.name == name);
-        let record = matches.next().ok_or_else(not_found)?;
+        let mut matches =
+            self.list().filter(|config| config.mount.name == name);
+        let config = matches.next().ok_or_else(not_found)?;
         if matches.next().is_some() {
             return Err(not_found());
         }
-        *self.1.borrow_mut() = Some(record.config().mount.path.clone());
-        Ok(record)
+        *self.1.borrow_mut() = Some(config.mount.path.clone());
+        Ok(config)
     }
 }
 
-fn config(name: &str, path: PathBuf) -> LoadedConfig {
-    LoadedConfig::new(Config {
+fn config(name: &str, path: PathBuf) -> Config {
+    Config {
         mount: MountConfig {
             name: name.to_owned(),
             path,
@@ -61,5 +60,5 @@ fn config(name: &str, path: PathBuf) -> LoadedConfig {
             }),
         },
         driver: None,
-    })
+    }
 }

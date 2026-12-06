@@ -1,24 +1,23 @@
-use super::LoadedConfig;
+use super::Config;
 
 pub trait ConfigRepository {
-    type Iter<'a>: Iterator<Item = LoadedConfig>
+    type Iter<'a>: Iterator<Item = Config>
     where
         Self: 'a;
 
     fn list(&self) -> Self::Iter<'_>;
 
     /// Finds a mount configuration by name in this repository.
-    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
-        let mut matches = self
-            .list()
-            .filter(|record| record.config().mount.name == name);
-        let record = matches.next();
+    fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
+        let mut matches =
+            self.list().filter(|config| config.mount.name == name);
+        let config = matches.next();
         if matches.next().is_some() {
             return Err(ConfigLookupError {
                 name: name.to_owned(),
             });
         }
-        record.ok_or_else(|| ConfigLookupError {
+        config.ok_or_else(|| ConfigLookupError {
             name: name.to_owned(),
         })
     }
@@ -44,7 +43,7 @@ mod tests {
 
         let repository = TestConfigRepository(vec![("demo", "/first")]);
         assert_eq!(
-            repository.find("demo").unwrap().config().mount.path,
+            repository.find("demo").unwrap().mount.path,
             std::path::Path::new("/first")
         );
     }

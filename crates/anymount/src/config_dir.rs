@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::domain::{ConfigRepository, LoadedConfig};
+use crate::domain::{Config, ConfigRepository};
 
 mod config_format;
 mod read_config;
@@ -92,11 +92,11 @@ impl ConfigRepository for ConfigDir {
 pub struct ConfigFileIter(std::vec::IntoIter<PathBuf>);
 
 impl Iterator for ConfigFileIter {
-    type Item = LoadedConfig;
+    type Item = Config;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.0.find_map(|path| match read_config(&path) {
-            Ok(config) => Some(LoadedConfig::new(config)),
+            Ok(config) => Some(config),
             Err(ReadConfigError::NotAConfigFile) => None,
             Err(error) => {
                 tracing::warn!(
@@ -132,9 +132,9 @@ error_message = "toml test"
         .expect("write toml config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let record = mounts.into_iter().next().expect("read config");
-        assert_eq!(record.config().mount.name, "demo");
-        match record.connector().connect().await {
+        let mount = mounts.into_iter().next().expect("read config").mount;
+        assert_eq!(mount.name, "demo");
+        match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -160,9 +160,9 @@ error_message = "toml test"
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let record = mounts.into_iter().next().expect("read config");
-        assert_eq!(record.config().mount.name, "demo");
-        match record.connector().connect().await {
+        let mount = mounts.into_iter().next().expect("read config").mount;
+        assert_eq!(mount.name, "demo");
+        match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -187,9 +187,9 @@ storage:
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let record = mounts.into_iter().next().expect("read config");
-        assert_eq!(record.config().mount.name, "demo");
-        match record.connector().connect().await {
+        let mount = mounts.into_iter().next().expect("read config").mount;
+        assert_eq!(mount.name, "demo");
+        match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -212,7 +212,7 @@ storage:
         let repository = ConfigDir::new(dir.path().to_path_buf());
         let names = repository
             .list()
-            .map(|record| record.config().mount.name.clone())
+            .map(|config| config.mount.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["alpha", "middle", "zebra"]);
     }
@@ -241,7 +241,7 @@ storage:
         assert!(repository.find("other").is_ok());
         let names = repository
             .list()
-            .map(|record| record.config().mount.name.clone())
+            .map(|config| config.mount.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["other"]);
         assert!(logs_contain("ambiguous configuration name"));

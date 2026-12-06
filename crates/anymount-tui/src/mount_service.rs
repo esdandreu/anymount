@@ -35,8 +35,7 @@ impl<R> AnymountMountService<R> {
 impl<R: ConfigRepository> MountService for AnymountMountService<R> {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
         let mut mounts = Vec::new();
-        for record in self.repository.list() {
-            let config = &record.config().mount;
+        for config in self.repository.list().map(|config| config.mount) {
             if let Some(owned) = self.active_mounts.get(&config.name) {
                 if !mounts
                     .iter()
@@ -48,8 +47,8 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
                 }
             } else {
                 mounts.push(MountConfig {
-                    name: config.name.clone(),
-                    path: config.path.clone(),
+                    name: config.name,
+                    path: config.path,
                     storage_type: config.storage.kind().to_owned(),
                     is_connected: false,
                 });
@@ -72,12 +71,12 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
                 "mount '{name}' is already owned by this TUI session"
             ));
         }
-        let record = self.repository.find(name)?;
-        let mount = mount(&record).await?;
-        let config = &record.config().mount;
+        let config = self.repository.find(name)?;
+        let mount = mount(&config).await?;
+        let config = config.mount;
         let config = MountConfig {
-            name: config.name.clone(),
-            path: config.path.clone(),
+            name: config.name,
+            path: config.path,
             storage_type: config.storage.kind().to_owned(),
             is_connected: true,
         };

@@ -14,10 +14,9 @@ use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
 use crate::domain::{
     ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
-    ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
-    StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
-    WriteFileSession,
+    Driver, DriverConfig, Mount, MountError, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StorageConfig, StorageConnector, StoragePath,
+    UnregisterMountError, WriteFileError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{
@@ -225,12 +224,13 @@ impl std::fmt::Debug for BrowserDriver {
 impl Driver for BrowserDriver {
     async fn mount(
         &self,
-        config: &MountConfig,
+        name: &str,
+        path: &Path,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError> {
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
-                path: config.path.clone(),
+                path: path.to_path_buf(),
                 message: error.to_string(),
             }
         })?;
@@ -242,8 +242,8 @@ impl Driver for BrowserDriver {
             .map(|storage| storage.handle.clone());
         let storage = Rc::from(storage);
         Ok(Box::new(self.register(
-            config.name.clone(),
-            config.path.clone(),
+            name.to_owned(),
+            path.to_path_buf(),
             storage,
             handle,
         )))
@@ -687,11 +687,9 @@ fn js_message(error: &JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use crate::domain::{
-        Config, LoadedConfig, MountConfig, Storage, StorageConfig,
-    };
+    use crate::domain::{Config, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
         get_default_driver_config,
@@ -765,8 +763,7 @@ mod tests {
                 storage,
             },
         };
-        let record = LoadedConfig::new(config);
-        let mount = crate::mount(&record).await.expect("mount workspace");
+        let mount = crate::mount(&config).await.expect("mount workspace");
         assert_eq!(
             Reflect::get(&handle, &JsValue::from_str("picks"))
                 .expect("picker count")
@@ -799,11 +796,6 @@ mod tests {
         use crate::domain::Driver;
 
         let driver = BrowserDriver::default();
-        let config = MountConfig {
-            name: "workspace".into(),
-            path: PathBuf::from("workspace"),
-            storage: Box::new(super::BrowserStorageConfig),
-        };
         let rejecting: Box<dyn StorageConfig> = serde_json::from_str(
             r#"{"type":"cannot-connect","error_message":"connector rejected"}"#,
         )
@@ -829,7 +821,11 @@ mod tests {
         )
         .expect("install picker");
         let result = driver
-            .mount(&config, rejecting.create_connector("workspace".into()))
+            .mount(
+                "workspace",
+                Path::new("workspace"),
+                rejecting.create_connector("workspace".into()),
+            )
             .await;
         assert!(
             matches!(result, Err(error) if error.to_string().contains("connector rejected"))
@@ -853,13 +849,11 @@ mod tests {
         use crate::test_utils::mocks::EmptyStorageConfig;
 
         let driver = BrowserDriver::default();
-        let config = MountConfig {
-            name: "other".into(),
-            path: PathBuf::from("other"),
-            storage: Box::new(EmptyStorageConfig),
-        };
-        let connector = config.storage.create_connector("other".to_owned());
-        let mount = driver.mount(&config, connector).await.expect("mount");
+        let connector = EmptyStorageConfig.create_connector("other".to_owned());
+        let mount = driver
+            .mount("other", Path::new("other"), connector)
+            .await
+            .expect("mount");
         assert!(mount.is_connected());
         mount.disconnect().await.expect("disconnect");
         assert!(!mount.is_connected());

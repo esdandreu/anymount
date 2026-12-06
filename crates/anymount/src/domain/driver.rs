@@ -1,8 +1,11 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 
-use super::{ConnectStorageError, Mount, MountConfig, StorageConnector};
+use super::{ConnectStorageError, Mount, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -11,7 +14,8 @@ pub trait Driver {
     /// configuration.
     async fn mount(
         &self,
-        config: &MountConfig,
+        name: &str,
+        path: &Path,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError>;
 
@@ -37,22 +41,16 @@ pub enum MountError {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
+    use crate::domain::StorageConfig;
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriver, NoOpMount};
 
     #[tokio::test]
     async fn driver_and_mount_work_through_trait_objects() {
         let driver: Box<dyn Driver> = Box::new(NoOpDriver::default());
-        let config = MountConfig {
-            name: "local".to_owned(),
-            path: PathBuf::from("/"),
-            storage: Box::new(EmptyStorageConfig),
-        };
-        let connector = config.storage.create_connector("local".to_owned());
+        let connector = EmptyStorageConfig.create_connector("local".to_owned());
         let mount = driver
-            .mount(&config, connector)
+            .mount("local", Path::new("/"), connector)
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("connect should succeed");
@@ -67,9 +65,11 @@ mod tests {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|config, _| config.name == "test")
+            .withf(|name, path, _| {
+                name == "test" && path == Path::new("/tmp/test")
+            })
             .times(1)
-            .returning(|_, _| {
+            .returning(|_, _, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -79,14 +79,9 @@ mod tests {
             .times(1)
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
-        let config = MountConfig {
-            name: "test".to_owned(),
-            path: PathBuf::from("/tmp/test"),
-            storage: Box::new(EmptyStorageConfig),
-        };
-        let connector = config.storage.create_connector("test".to_owned());
+        let connector = EmptyStorageConfig.create_connector("test".to_owned());
         let mount = driver
-            .mount(&config, connector)
+            .mount("test", Path::new("/tmp/test"), connector)
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");
