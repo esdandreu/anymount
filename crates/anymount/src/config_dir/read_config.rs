@@ -31,9 +31,7 @@ fn read_config_file(path: &Path) -> Result<ConfigFileContent, ReadConfigError> {
     let mut contents = String::new();
     file.read_to_string(&mut contents)
         .map_err(|source| ReadConfigError::CannotReadFile { source })?;
-    format
-        .deserialize(&contents)
-        .map_err(|message| ReadConfigError::CannotDeserialize { message })
+    format.deserialize(&contents)
 }
 
 fn open_config_file(path: &Path) -> Result<File, ReadConfigError> {
@@ -88,15 +86,44 @@ impl ConfigFormat {
         }
     }
 
-    fn deserialize(&self, contents: &str) -> Result<ConfigFileContent, String> {
+    fn deserialize(
+        &self,
+        contents: &str,
+    ) -> Result<ConfigFileContent, ReadConfigError> {
         match self {
             Self::Toml => {
-                toml::from_str(contents).map_err(|error| error.to_string())
+                toml::from_str(contents).map_err(|error: toml::de::Error| {
+                    error.span().map_or(
+                        ReadConfigError::CannotDeserialize,
+                        |span| ReadConfigError::CannotDeserializeAtOffset {
+                            offset: span.start,
+                        },
+                    )
+                })
             }
-            Self::Json => serde_json::from_str(contents)
-                .map_err(|error| error.to_string()),
-            Self::Yaml => serde_yaml::from_str(contents)
-                .map_err(|error| error.to_string()),
+            Self::Json => serde_json::from_str(contents).map_err(
+                |error: serde_json::Error| {
+                    if error.line() == 0 {
+                        ReadConfigError::CannotDeserialize
+                    } else {
+                        ReadConfigError::CannotDeserializeAtLine {
+                            line: error.line(),
+                            column: error.column(),
+                        }
+                    }
+                },
+            ),
+            Self::Yaml => serde_yaml::from_str(contents).map_err(
+                |error: serde_yaml::Error| {
+                    error.location().map_or(
+                        ReadConfigError::CannotDeserialize,
+                        |location| ReadConfigError::CannotDeserializeAtLine {
+                            line: location.line(),
+                            column: location.column(),
+                        },
+                    )
+                },
+            ),
         }
     }
 }
@@ -119,8 +146,18 @@ pub enum ReadConfigError {
         directory_owner: u32,
     },
 
-    #[error("failed to deserialize configuration: {message}")]
-    CannotDeserialize { message: String },
+    #[error("failed to deserialize configuration: invalid configuration")]
+    CannotDeserialize,
+
+    #[error(
+        "failed to deserialize configuration: invalid configuration at byte {offset}"
+    )]
+    CannotDeserializeAtOffset { offset: usize },
+
+    #[error(
+        "failed to deserialize configuration: invalid configuration at line {line}, column {column}"
+    )]
+    CannotDeserializeAtLine { line: usize, column: usize },
 }
 
 #[cfg(test)]
@@ -157,14 +194,25 @@ key = "value"
         )
         .expect("write config");
 
-        match read_config_file(&path) {
-            Err(ReadConfigError::CannotDeserialize { message }) => {
-                assert!(message.starts_with("TOML parse error"));
-                assert!(message.contains("unknown variant"));
-            }
-            Err(other) => panic!("expected deserialize error, got {other:?}"),
-            Ok(_) => panic!("expected failure"),
-        }
+        assert!(matches!(
+            read_config_file(&path),
+            Err(ReadConfigError::CannotDeserialize
+                | ReadConfigError::CannotDeserializeAtOffset { .. })
+        ));
+    }
+
+    #[test]
+    fn parse_errors_do_not_expose_configuration_secrets() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.toml");
+        std::fs::write(&path, "access_token = sentinel-secret")
+            .expect("write invalid configuration");
+        let error = read_config(&path).err().expect("invalid configuration");
+        assert!(matches!(
+            error,
+            ReadConfigError::CannotDeserializeAtOffset { .. }
+        ));
+        assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
     }
 
     #[cfg(unix)]
