@@ -399,6 +399,129 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
+    fn native_connections_share_refresh() {
+        use crate::storages::onedrive::{OneDriveConfig, OneDriveConnector};
+        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+        let provider: OneDriveConfig =
+            serde_json::from_value(serde_json::json!({
+                "root": "/", "endpoint": "https://graph.microsoft.com/v1.0",
+                "access_token": "old-access", "refresh_token": "old-refresh",
+                "expires_at": 1
+            }))
+            .expect("provider config");
+        let protocol = FakeOAuthRuntime::new(1000);
+        protocol.push_json(
+            200,
+            serde_json::json!({
+                "access_token": "new-access", "refresh_token": "new-refresh",
+                "token_type": "Bearer", "expires_in": 3600
+            }),
+        );
+        protocol.push_json(200, serde_json::json!({"value": []}));
+        protocol.push_json(200, serde_json::json!({"value": []}));
+        let connector = OneDriveConnector::with_runtime(
+            provider,
+            "drive".to_owned(),
+            protocol.runtime(),
+        )
+        .expect("session");
+        let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let first = NativeStorage::open(Arc::clone(&owner))
+            .expect("first native mount connection");
+        let second =
+            NativeStorage::open(owner).expect("second native mount connection");
+        assert_eq!(
+            first
+                .read_dir(StoragePath::root())
+                .expect("first read")
+                .count(),
+            0
+        );
+        drop(first);
+        assert_eq!(
+            second
+                .read_dir(StoragePath::root())
+                .expect("second read")
+                .count(),
+            0
+        );
+        assert_eq!(
+            protocol
+                .requests()
+                .iter()
+                .filter(|request| request.method == "POST")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn shutdown_waits_for_renewal_after_read_is_cancelled() {
+        use crate::storages::onedrive::OneDriveConnector;
+        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+        use std::time::Instant;
+
+        let provider = serde_json::from_value(serde_json::json!({
+            "root": "/", "endpoint": "https://graph.microsoft.com/v1.0",
+            "access_token": "old-access", "refresh_token": "old-refresh",
+            "expires_at": 1
+        }))
+        .expect("provider config");
+        let protocol = FakeOAuthRuntime::new(1000);
+        let response = protocol.defer_response();
+        let owner = OneDriveConnector::with_runtime(
+            provider,
+            "drive".to_owned(),
+            protocol.runtime(),
+        )
+        .expect("connector");
+        let storage =
+            NativeStorage::open(Arc::new(owner.clone())).expect("open worker");
+        let (reply, mut read) = futures::channel::mpsc::channel(1);
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        storage
+            .requests
+            .blocking_send(Request::ReadRange(
+                StoragePath::root(),
+                0..1,
+                reply,
+                cancelled,
+            ))
+            .expect("request read");
+        let start = Instant::now();
+        while protocol.requests().is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "renewal started"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(cancel);
+        assert!(futures::executor::block_on(read.next()).is_none());
+        let (finished, done) = mpsc::channel();
+        let shutdown = std::thread::spawn(move || {
+            drop(storage);
+            let _ = finished.send(());
+        });
+        let early = done.recv_timeout(Duration::from_millis(100));
+        let token = serde_json::json!({
+            "access_token": "new-access", "refresh_token": "new-refresh",
+            "token_type": "Bearer", "expires_in": 3600
+        });
+        let sent = response.send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&token).expect("token response"))
+                .expect("response"),
+        );
+        shutdown.join().expect("join shutdown");
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        sent.expect("renewal not cancelled by shutdown");
+        assert!(owner.credential_snapshot(0).is_some());
+    }
+
+    #[test]
     fn drop_waits_for_worker_storage_destructor() {
         let (entered, entered_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
@@ -429,6 +552,53 @@ mod tests {
                 .expect("native storage drop finishes after worker cleanup")
         );
         drop_thread.join().expect("join drop thread");
+    }
+
+    #[test]
+    fn reads_large_range_with_one_provider_request() {
+        use crate::storages::onedrive::{OneDriveConfig, OneDriveConnector};
+        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+
+        let provider: OneDriveConfig =
+            serde_json::from_value(serde_json::json!({
+                "root": "/", "endpoint": "https://graph.microsoft.com/v1.0",
+                "access_token": "access", "refresh_token": "refresh",
+                "expires_at": 100000
+            }))
+            .expect("provider config");
+        let protocol = FakeOAuthRuntime::new(1000);
+        protocol.push_json(
+            200,
+            serde_json::json!({
+                "@microsoft.graph.downloadUrl": "https://download.example/file"
+            }),
+        );
+        let bytes = vec![7; 131_073];
+        protocol.push_body(200, bytes.clone());
+        let connector = OneDriveConnector::with_runtime(
+            provider,
+            "drive".to_owned(),
+            protocol.runtime(),
+        )
+        .expect("session");
+        let storage =
+            NativeStorage::open(Arc::new(connector)).expect("connection");
+        let mut output = Vec::new();
+        storage
+            .read_file_at(
+                StoragePath::root(),
+                &mut output,
+                0..bytes.len() as u64,
+            )
+            .expect("read range");
+        assert_eq!(output, bytes);
+        let requests = protocol.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests[1].headers.iter().any(
+                |(name, value)| name == "range" && value == "bytes=0-65535"
+            )
+        );
     }
 
     #[test]

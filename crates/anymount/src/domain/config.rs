@@ -4,12 +4,11 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use super::{
-    AuthStorageError, AuthorizationError, CredentialUpdate, DriverConfig,
-    StartedAuthorization, StorageConnector,
-};
 #[cfg(any(not(target_arch = "wasm32"), test))]
 use super::{Authorization, ConnectStorageError, Storage};
+use super::{
+    AuthorizationError, CredentialUpdate, DriverConfig, StorageConnector,
+};
 use crate::drivers::oauth::{RuntimeBounds, SAVED_MOUNT_REQUIRES_OWNERSHIP};
 
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -58,17 +57,6 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
-    }
-
-    /// Starts authorization for this storage configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when authorization cannot be started.
-    fn start_authorization(
-        self: Box<Self>,
-    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
-        Err(AuthStorageError::NotImplemented { kind: self.kind() })
     }
 }
 
