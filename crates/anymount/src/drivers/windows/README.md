@@ -7,6 +7,12 @@
   supplies callbacks for placeholder enumeration, hydration, and other file
   events.
 
+Anymount pins [esdandreu/cloud-filter-rs](https://github.com/esdandreu/cloud-filter-rs)
+for retryable disconnect and safe callback teardown. The crate keeps callback
+state alive until Windows confirms disconnect and waits for pending directory
+I/O before releasing its buffers. Terminal watcher errors are logged without
+blocking credential saves.
+
 ## States
 
 - **Unmounted:** No sync root with this identity is registered.
