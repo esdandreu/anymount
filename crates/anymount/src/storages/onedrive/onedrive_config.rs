@@ -10,8 +10,8 @@ use super::authorization::OneDriveAuthorization;
 use super::token_source::{self, OneDriveTokenSource, jwt_expires_at};
 use super::{DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, OneDriveStorage, UreqHttpGet};
 use crate::domain::{
-    AuthStorageError, ConnectStorageError, StartedAuthorization, Storage,
-    StorageConfig, StorageConnector,
+    AuthStorageError, AuthorizationError, ConnectStorageError,
+    StartedAuthorization, Storage, StorageConfig, StorageConnector,
 };
 
 #[derive(Debug, Error)]
@@ -120,8 +120,11 @@ impl OneDriveConfig {
 
 #[typetag::serde(name = "onedrive")]
 impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(OneDriveConnector::new(self.clone()))
+    fn create_connector(
+        &self,
+        _identity: String,
+    ) -> std::result::Result<Arc<dyn StorageConnector>, AuthorizationError> {
+        Ok(Arc::new(OneDriveConnector::new(self.clone())))
     }
 
     fn start_authorization(
@@ -202,7 +205,9 @@ endpoint = "https://graph.microsoft.com/v1.0"
         )
         .expect("deserialize OneDrive config");
 
-        let connector = config.create_connector("workspace".to_owned());
+        let connector = config
+            .create_connector("workspace".to_owned())
+            .expect("create OneDrive connector");
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::NotAuthenticated { kind: "onedrive" })

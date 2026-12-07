@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 anymount = { path = "../anymount" }
+async-trait = "0.1"

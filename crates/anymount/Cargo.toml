@@ -32,6 +32,7 @@ oauth2 = { version = "5", default-features = false, features = ["ureq"] }
 ureq = "2.11"
 url = "2"
 serde_yaml = "0.9"
+tempfile = "3"
 toml = "0.8"
 dirs = "6"
 chrono = "0.4"
@@ -77,6 +78,7 @@ cloud-filter = { git = "https://github.com/esdandreu/cloud-filter-rs" }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_CloudFilters",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

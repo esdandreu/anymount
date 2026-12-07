@@ -4,6 +4,8 @@ use crate::domain::AuthorizationError;
 use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
+pub const SAVED_MOUNT_REQUIRES_OWNERSHIP: bool = !cfg!(target_arch = "wasm32");
+
 // A stalled token exchange must release all callers sharing that renewal.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const BUFFERED_RESPONSE_LIMIT: usize = 8 * 1024 * 1024;

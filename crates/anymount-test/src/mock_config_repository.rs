@@ -1,58 +1,33 @@
-use anymount::{Config, ConfigRepository};
+use anymount::{
+    ConfigMetadata, ConfigRepository, LoadedConfig,
+    domain::{ConfigLookupError, ConfigRecordId, SaveCredentialsError},
+    drivers::oauth::RuntimeBounds,
+};
 
 #[derive(Debug)]
-pub struct MockConfigRepository<F>(pub F);
+pub struct MockConfigRepository<L, F>(pub L, pub F);
 
-impl<F, I> ConfigRepository for MockConfigRepository<F>
+#[async_trait::async_trait(?Send)]
+impl<L, F, I> ConfigRepository for MockConfigRepository<L, F>
 where
-    F: Fn() -> I,
-    I: IntoIterator<Item = Config>,
+    L: Fn() -> I + RuntimeBounds,
+    F: Fn(&str) -> Result<LoadedConfig, ConfigLookupError> + RuntimeBounds,
+    I: IntoIterator<Item = ConfigMetadata>,
+    I::IntoIter: 'static,
 {
-    type Iter<'a>
-        = I::IntoIter
-    where
-        Self: 'a;
-
-    fn list(&self) -> Self::Iter<'_> {
-        (self.0)().into_iter()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use anymount::{domain::MountConfig, storages::OneDriveConfig};
-
-    use super::{Config, ConfigRepository, MockConfigRepository};
-
-    fn config(path: &str) -> Config {
-        Config {
-            mount: MountConfig {
-                name: "demo".to_owned(),
-                path: path.into(),
-                storage: Box::new(OneDriveConfig {
-                    root: "/".into(),
-                    endpoint: String::new(),
-                    access_token: None,
-                    refresh_token: None,
-                    client_id: None,
-                    token_expiry_buffer_secs: None,
-                }),
-            },
-            driver: None,
-        }
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+        Box::new((self.0)().into_iter())
     }
 
-    #[test]
-    fn find_rejects_multiple_valid_records_with_the_same_name() {
-        let ambiguous =
-            MockConfigRepository(|| [config("/first"), config("/second")]);
-        assert!(ambiguous.find("demo").is_err());
-        assert!(ambiguous.find("missing").is_err());
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+        (self.1)(name)
+    }
 
-        let repository = MockConfigRepository(|| [config("/first")]);
-        assert_eq!(
-            repository.find("demo").unwrap().mount.path,
-            std::path::Path::new("/first")
-        );
+    async fn save_credentials(
+        &self,
+        _: &ConfigRecordId,
+        _: u64,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
+        Err(SaveCredentialsError)
     }
 }
