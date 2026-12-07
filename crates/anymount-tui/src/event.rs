@@ -41,6 +41,7 @@ pub enum AppEvent {
     Connect,
     /// Disconnect the selected mount.
     Disconnect,
+    RetryRenewal,
     /// Edit the selected mount.
     Edit,
     /// Quit the application.

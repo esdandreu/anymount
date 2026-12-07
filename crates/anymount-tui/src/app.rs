@@ -12,7 +12,7 @@ use ratatui::{
     backend::Backend,
     buffer::Buffer,
     layout::Rect,
-    widgets::{StatefulWidget, Widget},
+    widgets::{Paragraph, StatefulWidget, Widget},
 };
 
 use super::widgets::{MountItem, MountsList, MountsListState};
@@ -40,6 +40,7 @@ pub struct App<S> {
     pub mounts_list: MountsListState,
     service: S,
     last_refresh: Instant,
+    error: Option<String>,
 }
 
 impl<S> App<S>
@@ -56,6 +57,7 @@ where
             mounts_list: MountsListState::default(),
             service,
             last_refresh: Instant::now(),
+            error: None,
         })
     }
 
@@ -103,8 +105,27 @@ where
                 AppEvent::SelectPrevious => self.select_previous(),
                 AppEvent::SelectNext => self.select_next(),
                 AppEvent::Quit => self.quit(),
-                AppEvent::Connect => self.connect_selected().await?,
-                AppEvent::Disconnect => self.disconnect_selected().await?,
+                AppEvent::Connect => {
+                    self.error = self
+                        .connect_selected()
+                        .await
+                        .err()
+                        .map(|error| format!("{error:#}"));
+                }
+                AppEvent::Disconnect => {
+                    self.error = self
+                        .disconnect_selected()
+                        .await
+                        .err()
+                        .map(|error| format!("{error:#}"));
+                }
+                AppEvent::RetryRenewal => {
+                    if let Some(name) = self.selected_mount_name() {
+                        self.error = (!self.service.retry_renewal(&name)).then(|| {
+                            format!("No temporary credential failure to retry for '{name}'.")
+                        });
+                    }
+                }
                 AppEvent::Edit => {}
             },
         }
@@ -133,6 +154,7 @@ where
             }
             KeyCode::Right => self.events.send(AppEvent::Connect),
             KeyCode::Left => self.events.send(AppEvent::Disconnect),
+            KeyCode::Char('r') => self.events.send(AppEvent::RetryRenewal),
             _ => {}
         }
         Ok(())
@@ -226,7 +248,23 @@ impl<S> Widget for &mut App<S> {
         let widget = MountsList {
             mounts: mounts.as_slice(),
         };
-        StatefulWidget::render(&widget, area, buf, &mut self.mounts_list);
+        let list_area = if self.error.is_some() {
+            Rect {
+                height: area.height.saturating_sub(1),
+                ..area
+            }
+        } else {
+            area
+        };
+        StatefulWidget::render(&widget, list_area, buf, &mut self.mounts_list);
+        if let Some(error) = &self.error {
+            let error_area = Rect {
+                y: area.y + area.height.saturating_sub(1),
+                height: area.height.min(1),
+                ..area
+            };
+            Paragraph::new(error.as_str()).render(error_area, buf);
+        }
     }
 }
 
@@ -347,6 +385,51 @@ mod tests {
 
         assert_eq!(app.service.disconnected, ["First"]);
         assert!(!app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn failed_disconnect_is_shown_and_can_be_retried() {
+        let mut connected = mount("First");
+        connected.is_connected = true;
+        let mut service = MockMountService::new([connected]);
+        service.fail_disconnect = true;
+        let mut app = App::new(service).await.expect("application");
+        app.select_next();
+        app.events.send(crate::event::AppEvent::Disconnect);
+        app.handle_events().await.expect("handle failure");
+        assert!(app.running);
+        assert_eq!(app.error.as_deref(), Some("disconnect failed"));
+        assert!(app.mounts[0].is_connected);
+        app.service.fail_disconnect = false;
+        app.events.send(crate::event::AppEvent::Disconnect);
+        app.handle_events().await.expect("retry");
+        assert!(app.error.is_none());
+        assert!(!app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn reports_both_loop_and_cleanup_errors() {
+        let mut app = App::new(MockMountService::new([mount("First")]))
+            .await
+            .expect("application");
+        app.service.fail_list = true;
+        app.service.fail_shutdown = true;
+        app.last_refresh =
+            std::time::Instant::now() - std::time::Duration::from_secs(2);
+        app.events
+            .sender()
+            .send(crate::event::Event::Tick)
+            .expect("tick");
+        let terminal =
+            Terminal::new(TestBackend::new(80, 20)).expect("terminal");
+        let error = app
+            .run(terminal)
+            .await
+            .expect_err("loop and cleanup fail")
+            .to_string();
+        assert!(error.contains("list failed"));
+        assert!(error.contains("shutdown failed"));
+        assert!(error.contains("cleanup also failed"));
     }
 
     #[tokio::test]

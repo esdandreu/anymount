@@ -11,6 +11,7 @@ pub trait MountService {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>>;
     async fn connect(&mut self, name: &str) -> color_eyre::Result<()>;
     async fn disconnect(&mut self, name: &str) -> color_eyre::Result<()>;
+    fn retry_renewal(&self, name: &str) -> bool;
     async fn shutdown(&mut self) -> color_eyre::Result<()>;
 }
 
@@ -36,6 +37,14 @@ impl OwnedConnection {
             Self::Connected(mount) => mount.is_connected(),
             #[cfg(test)]
             Self::Fake(mount) => mount.is_connected(),
+        }
+    }
+
+    fn retry_renewal(&self) -> bool {
+        match self {
+            Self::Connected(mount) => mount.retry_renewal(),
+            #[cfg(test)]
+            Self::Fake(_) => false,
         }
     }
 
@@ -117,6 +126,12 @@ impl MountService for AnymountMountService {
         mount.mount.disconnect().await?;
         self.active_mounts.remove(name);
         Ok(())
+    }
+
+    fn retry_renewal(&self, name: &str) -> bool {
+        self.active_mounts
+            .get(name)
+            .is_some_and(|owned| owned.mount.retry_renewal())
     }
 
     async fn shutdown(&mut self) -> color_eyre::Result<()> {
@@ -474,7 +489,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_exit_waits_for_all_and_reports_both_errors() {
+    async fn regression_exit_retries_failed_owner_and_waits_for_all_owners() {
         let (workspace, first) = MockMount::new("workspace", "/workspace");
         let (other, second) = MockMount::new("other", "/other");
         first.failure.set(Some("gated failure"));
@@ -495,6 +510,7 @@ mod tests {
                 .unwrap(),
         ));
         app.events.send(AppEvent::Disconnect);
+        app.events.send(AppEvent::Quit);
         let terminal =
             Terminal::new(TestBackend::new(80, 20)).expect("terminal");
         let mut run = std::pin::pin!(app.run(terminal));
@@ -507,10 +523,7 @@ mod tests {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("cleanup should complete"),
         };
-        let error = result
-            .expect_err("loop and cleanup should fail")
-            .to_string();
-        assert!(error.contains("cleanup also failed"));
+        let error = result.expect_err("cleanup should fail").to_string();
         assert!(error.contains("gated failure"));
         assert_eq!(first.disconnects.get(), 2);
         assert_eq!(second.disconnects.get(), 1);

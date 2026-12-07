@@ -197,7 +197,7 @@ impl MountsList<'_> {
     fn render_footer(&self, area: Rect, buf: &mut Buffer) {
         let left_span = Span::raw("j↑ select ↓k");
         let center_span = Span::raw("⇐ disconnect connect ⇒");
-        let right_span = Span::raw("info ↵");
+        let right_span = Span::raw("r retry");
         let [left_area, center_area, right_area] = Layout::horizontal([
             Constraint::Length(left_span.width() as u16),
             Constraint::Length(center_span.width() as u16),

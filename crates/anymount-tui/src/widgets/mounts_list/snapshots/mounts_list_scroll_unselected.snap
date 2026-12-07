@@ -11,5 +11,5 @@ expression: terminal.backend()
 "├────────────────────────────────────────────────────────────────────────────┤│█"
 "│ ○  Fourth              /mnt/fourth                      local              ││║"
 "└────────────────────────────────────────────────────────────────────────────┘│▼"
-"       j↑ select ↓k             ⇐ disconnect connect ⇒             info ↵       "
+"       j↑ select ↓k             ⇐ disconnect connect ⇒             r retry      "
 "                                                                                "
