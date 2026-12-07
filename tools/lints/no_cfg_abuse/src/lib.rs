@@ -147,7 +147,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/storages/local.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
             }
-            "crates/anymount/src/config_dir/read_config.rs" => {
+            "crates/anymount/src/config_dir/config_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix"))
             }
             _ => false,
@@ -218,7 +218,7 @@ fn accepts_only_explicit_exceptions() {
     );
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/config_dir/read_config.rs"),
+            Path::new("crates/anymount/src/config_dir/config_file.rs"),
             "#[cfg(unix)] fn unix() {} #[cfg(windows)] fn windows() {}"
         )
         .unwrap(),
