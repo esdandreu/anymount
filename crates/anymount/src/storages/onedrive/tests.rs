@@ -98,7 +98,9 @@ endpoint = "https://graph.microsoft.com/v1.0"
     )
     .expect("deserialize OneDrive config");
 
-    let connector = config.create_connector("workspace".to_owned());
+    let connector = config
+        .create_connector("workspace".to_owned())
+        .expect("create OneDrive connector");
     assert!(matches!(
         connector.connect().await,
         Err(ConnectStorageError::NotAuthenticated { kind: "onedrive" })

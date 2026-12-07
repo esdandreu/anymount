@@ -163,7 +163,9 @@ impl NativeStorage {
     pub fn open(
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move |runtime| runtime.block_on(connector.connect()))
+        Self::start(move |runtime| {
+            (runtime.block_on(connector.connect()), Some(connector))
+        })
     }
 
     #[cfg(test)]
@@ -173,17 +175,17 @@ impl NativeStorage {
     >(
         factory: F,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move |_| Ok(Box::new(factory())))
+        Self::start(move |_| (Ok(Box::new(factory())), None))
     }
 
     fn start<F>(factory: F) -> Result<Self, ConnectStorageError>
     where
         F: FnOnce(
                 &tokio::runtime::Runtime,
-            ) -> Result<
-                Box<dyn crate::domain::Storage>,
-                ConnectStorageError,
-            > + Send
+            ) -> (
+                Result<Box<dyn crate::domain::Storage>, ConnectStorageError>,
+                Option<Arc<dyn StorageConnector>>,
+            ) + Send
             + 'static,
     {
         let (requests, mut receiver) = tokio::sync::mpsc::channel(16);
@@ -207,13 +209,15 @@ impl NativeStorage {
                             return;
                         }
                     };
-                let storage = match factory(&runtime) {
+                let (storage, connector) = factory(&runtime);
+                let storage = match storage {
                     Ok(storage) => {
                         let _ = started.send(Ok(()));
                         storage
                     }
                     Err(error) => {
                         let _ = started.send(Err(error));
+                        settle_renewal(&runtime, connector.as_deref());
                         return;
                     }
                 };
@@ -263,6 +267,8 @@ impl NativeStorage {
                         }
                     }
                 });
+                drop(local);
+                settle_renewal(&runtime, connector.as_deref());
             })
             .map_err(|error| ConnectStorageError::Failed {
                 kind: "native",
@@ -371,6 +377,14 @@ impl NativeStorage {
     }
 }
 
+fn settle_renewal(
+    runtime: &tokio::runtime::Runtime,
+    connector: Option<&dyn StorageConnector>,
+) {
+    if let Some(auth) = connector.and_then(StorageConnector::authorization) {
+        runtime.block_on(auth.settle_renewal());
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,7 +710,8 @@ mod tests {
             "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
         )
         .expect("test config");
-        let connector = config.create_connector("test".into());
+        let connector =
+            config.create_connector("test".into()).expect("connector");
         let result = NativeStorage::open(connector);
         assert!(matches!(
             result,

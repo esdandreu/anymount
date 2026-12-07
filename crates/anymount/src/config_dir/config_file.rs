@@ -1,67 +1,88 @@
+mod patch;
+
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::config_format::ConfigFormat;
 use crate::domain::DriverConfig;
 use crate::domain::{Config, MountConfig, StorageConfig};
 
-pub fn read_config(path: &Path) -> Result<Config, ReadConfigError> {
-    let name = path
-        .file_stem()
-        .and_then(|file_stem| file_stem.to_str())
-        .ok_or(ReadConfigError::NotAConfigFile)?
-        .to_owned();
-    let content = read_config_file(path)?;
-    Ok(Config {
-        mount: MountConfig {
-            name,
-            path: content.path,
-            storage: content.storage,
-        },
-        driver: content.driver,
-    })
+use super::config_format::ConfigFormat;
+
+#[derive(Debug)]
+pub struct ConfigFile {
+    pub entry: PathBuf,
+    pub target: PathBuf,
+    format: ConfigFormat,
 }
 
-fn read_config_file(path: &Path) -> Result<ConfigFileContent, ReadConfigError> {
-    let format =
-        ConfigFormat::from_path(path).ok_or(ReadConfigError::NotAConfigFile)?;
-    let mut file = open_config_file(path)?;
-    let mut contents = String::new();
-    file.read_to_string(&mut contents)
-        .map_err(|source| ReadConfigError::CannotReadFile { source })?;
-    format.deserialize(&contents)
+impl ConfigFile {
+    pub fn resolve(entry: PathBuf) -> Option<Self> {
+        let format = ConfigFormat::from_path(&entry)?;
+        let target = entry
+            .canonicalize()
+            .map_err(ReadConfigError::from)
+            .inspect_err(|error| error.warn(&entry))
+            .ok()?;
+        Some(Self {
+            entry,
+            target,
+            format,
+        })
+    }
+
+    pub fn read(&self) -> Result<Config, ReadConfigError> {
+        let name = self
+            .entry
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or(ReadConfigError::NotAConfigFile)?;
+        let directory =
+            self.entry.parent().ok_or(ReadConfigError::NotAConfigFile)?;
+        let contents = self.contents(&[directory])?;
+        let content: ConfigFileContent = self.format.deserialize(&contents)?;
+        Ok(Config {
+            mount: MountConfig {
+                name: name.to_owned(),
+                path: content.path,
+                storage: content.storage,
+            },
+            driver: content.driver,
+        })
+    }
+
+    fn contents(&self, owners: &[&Path]) -> Result<String, ReadConfigError> {
+        let mut contents = String::new();
+        open_config_file(&self.target, owners)?
+            .read_to_string(&mut contents)?;
+        Ok(contents)
+    }
 }
 
-fn open_config_file(path: &Path) -> Result<File, ReadConfigError> {
+fn open_config_file(
+    path: &Path,
+    _owner_directories: &[&Path],
+) -> Result<File, ReadConfigError> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     options.custom_flags(libc::O_NONBLOCK);
-    let file = options
-        .open(path)
-        .map_err(|source| ReadConfigError::CannotReadFile { source })?;
+    let file = options.open(path)?;
 
-    let metadata = file
-        .metadata()
-        .map_err(|source| ReadConfigError::CannotReadFile { source })?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(ReadConfigError::NotAConfigFile);
     }
 
     #[cfg(unix)]
-    {
-        let directory_metadata = path
-            .parent()
-            .ok_or(ReadConfigError::NotAConfigFile)?
-            .metadata()
-            .map_err(|source| ReadConfigError::CannotReadFile { source })?;
-        if metadata.uid() != directory_metadata.uid() {
+    for directory in _owner_directories {
+        let directory_owner = directory.metadata()?.uid();
+        if metadata.uid() != directory_owner {
             return Err(ReadConfigError::OwnerMismatch {
                 file_owner: metadata.uid(),
-                directory_owner: directory_metadata.uid(),
+                directory_owner,
             });
         }
     }
@@ -69,7 +90,7 @@ fn open_config_file(path: &Path) -> Result<File, ReadConfigError> {
     Ok(file)
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 struct ConfigFileContent {
     path: PathBuf,
     storage: Box<dyn StorageConfig>,
@@ -82,7 +103,10 @@ pub enum ReadConfigError {
     NotAConfigFile,
 
     #[error("failed to read file: {source}")]
-    CannotReadFile { source: std::io::Error },
+    CannotReadFile {
+        #[from]
+        source: std::io::Error,
+    },
 
     #[cfg(unix)]
     #[error(
@@ -106,11 +130,27 @@ pub enum ReadConfigError {
         "failed to deserialize configuration: invalid configuration at line {line}, column {column}"
     )]
     CannotDeserializeAtLine { line: usize, column: usize },
+
+    #[error("failed to initialize storage connector")]
+    CannotInitializeConnector,
+}
+
+impl ReadConfigError {
+    pub fn warn(&self, path: &Path) {
+        if !matches!(self, Self::NotAConfigFile) {
+            tracing::warn!(error = %self, path = %path.display(), "failed to read config");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::{
+        ConfigDir,
+        domain::{ConfigRepository, CredentialUpdate},
+    };
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
@@ -121,10 +161,7 @@ mod tests {
         let path = dir.path().join("demo.txt");
         std::fs::write(&path, "not a config").expect("write config");
 
-        assert!(matches!(
-            read_config_file(&path),
-            Err(ReadConfigError::NotAConfigFile)
-        ));
+        assert!(ConfigFile::resolve(path).is_none());
     }
 
     #[test]
@@ -142,25 +179,12 @@ key = "value"
         )
         .expect("write config");
 
+        let file = ConfigFile::resolve(path).expect("resolve config");
         assert!(matches!(
-            read_config_file(&path),
+            file.read(),
             Err(ReadConfigError::CannotDeserialize
                 | ReadConfigError::CannotDeserializeAtOffset { .. })
         ));
-    }
-
-    #[test]
-    fn parse_errors_do_not_expose_configuration_secrets() {
-        let directory = TempDir::new().expect("temporary directory");
-        let path = directory.path().join("drive.toml");
-        std::fs::write(&path, "access_token = sentinel-secret")
-            .expect("write invalid configuration");
-        let error = read_config(&path).err().expect("invalid configuration");
-        assert!(matches!(
-            error,
-            ReadConfigError::CannotDeserializeAtOffset { .. }
-        ));
-        assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
     }
 
     #[cfg(unix)]
@@ -179,8 +203,9 @@ key = "value"
         );
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
+            let file = ConfigFile::resolve(path).expect("resolve fifo");
             let _ = sender.send(matches!(
-                read_config_file(&path),
+                file.read(),
                 Err(ReadConfigError::NotAConfigFile)
             ));
         });
@@ -209,7 +234,7 @@ error_message = "writable"
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))
             .expect("set writable permissions");
 
-        assert!(read_config_file(&path).is_ok());
+        assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
     }
 
     #[cfg(unix)]
@@ -232,6 +257,145 @@ error_message = "symlink"
         .expect("write config");
         symlink(&target, &link).expect("create symlink");
 
-        assert!(read_config_file(&link).is_ok());
+        assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
+    }
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn saves_symlinked_toml_with_extensionless_target() {
+        let directory = TempDir::new().expect("temporary directory");
+        let target = directory.path().join("credentials");
+        let link = directory.path().join("drive.toml");
+        std::fs::write(
+            &target,
+            "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n",
+        )
+        .expect("write config");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("drive").expect("load record");
+        let storage: crate::storages::onedrive::OneDriveConfig = serde_json::from_value(
+            serde_json::json!({"root":"/", "endpoint":"https://graph.microsoft.com/v1.0", "access_token":"replacement-access", "refresh_token":"replacement-refresh"})
+        ).expect("config");
+        repository
+            .save_update(
+                record.record_id().map(AsRef::as_ref).expect("record ID"),
+                CredentialUpdate {
+                    generation: 1,
+                    config: Box::new(storage),
+                    storage_type: "onedrive",
+                    fields: &[&["access_token"], &["refresh_token"]],
+                },
+            )
+            .await
+            .expect("save credentials");
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("link metadata")
+                .file_type()
+                .is_symlink()
+        );
+        let actual: toml::Value = toml::from_str(
+            &std::fs::read_to_string(&target).expect("read target"),
+        )
+        .expect("toml format retained");
+        assert_eq!(
+            actual["storage"]["refresh_token"].as_str(),
+            Some("replacement-refresh")
+        );
+        assert!(repository.find("drive").is_err());
+
+        let other = directory.path().join("other-credentials");
+        let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\n";
+        std::fs::write(&other, original).expect("write other record");
+        std::fs::remove_file(&link).expect("remove link");
+        std::os::unix::fs::symlink(&other, &link).expect("retarget link");
+        let storage: crate::storages::onedrive::OneDriveConfig = serde_json::from_value(
+            serde_json::json!({"root":"/", "endpoint":"https://graph.microsoft.com/v1.0"})
+        ).expect("config without a refresh token");
+        let update = CredentialUpdate {
+            generation: 2,
+            config: Box::new(storage),
+            storage_type: "onedrive",
+            fields: &[&["refresh_token"]],
+        };
+        assert!(
+            repository
+                .save_update(
+                    record.record_id().map(AsRef::as_ref).expect("record ID"),
+                    update
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(other).expect("read other"),
+            original
+        );
+        let retained: toml::Value = toml::from_str(
+            &std::fs::read_to_string(target).expect("read original target"),
+        )
+        .expect("toml");
+        assert_eq!(
+            retained["storage"]["refresh_token"].as_str(),
+            Some("replacement-refresh")
+        );
+        assert!(repository.find("drive").is_ok());
+    }
+    #[test]
+    fn parse_errors_do_not_expose_configuration_secrets() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.toml");
+        std::fs::write(&path, "access_token = sentinel-secret")
+            .expect("write invalid configuration");
+        let file = ConfigFile::resolve(path).expect("resolve config");
+        let error = file.read().err().expect("parse failure");
+        assert!(matches!(
+            error,
+            ReadConfigError::CannotDeserializeAtOffset { .. }
+        ));
+        assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
+    }
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn saved_credentials_have_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("demo.json");
+        std::fs::write(
+            &path,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+        )
+        .expect("write config");
+        let storage = serde_json::from_value::<
+            crate::storages::onedrive::OneDriveConfig,
+        >(serde_json::json!({
+            "access_token": "replacement-access",
+            "root": "documents",
+            "endpoint": "https://graph.microsoft.com/v1.0"
+        }))
+        .expect("configuration");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("demo").expect("load record");
+        repository
+            .save_update(
+                record.record_id().map(AsRef::as_ref).expect("record ID"),
+                CredentialUpdate {
+                    generation: 1,
+                    config: Box::new(storage),
+                    storage_type: "onedrive",
+                    fields: &[&["access_token"]],
+                },
+            )
+            .await
+            .expect("save credentials");
+        assert_eq!(
+            std::fs::metadata(path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 }

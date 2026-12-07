@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 
 use super::config_file::ReadConfigError;
 
+#[derive(Clone, Copy, Debug)]
 pub enum ConfigFormat {
     Toml,
     Json,

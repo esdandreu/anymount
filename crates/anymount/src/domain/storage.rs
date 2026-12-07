@@ -5,22 +5,26 @@ pub use path::{InvalidStoragePath, StoragePath};
 #[doc(inline)]
 pub use write_file_session::{WriteFileError, WriteFileSession};
 
-use std::{ops::Range, pin::Pin};
-
-use futures::{Stream, io::AsyncWrite};
+use std::{ops::Range, pin::Pin, sync::Arc};
 
 use async_trait::async_trait;
+use futures::{Stream, io::AsyncWrite};
 
-use super::DirEntry;
+use super::{Authorization, AuthorizationError, DirEntry};
+use crate::drivers::oauth::RuntimeBounds;
 
-/// Opens storage handles that share a record's live provider state.
+/// Creates storage handles that share one record's live provider state.
 #[async_trait(?Send)]
-pub trait StorageConnector: Send + Sync {
-    /// Opens a storage connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns a provider error if storage cannot be opened.
+pub trait StorageConnector: RuntimeBounds {
+    /// Retains an ownership guard for detached work belonging to this session.
+    fn retain_ownership(&self, _guard: Arc<dyn RuntimeBounds>) {}
+
+    /// Exposes sign-in before a connection exists, if the provider supports it.
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        None
+    }
+
+    /// Connects without starting sign-in or saving configuration.
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError>;
 }
 
@@ -116,6 +120,8 @@ impl<T: Storage + ?Sized> Storage for Box<T> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadDirError {
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
     #[error("invalid storage path")]
     InvalidPath(#[from] InvalidStoragePath),
 
@@ -156,6 +162,8 @@ impl From<std::io::Error> for ReadDirError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadFileAtError {
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
     #[error("invalid storage path")]
     InvalidPath(#[from] InvalidStoragePath),
 
@@ -225,7 +233,8 @@ impl From<std::io::Error> for ReadFileAtError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::test_utils::mocks::NoOpStorage;
+    use crate::domain::StorageConfig;
+    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpStorage};
 
     #[tokio::test(flavor = "current_thread")]
     async fn writes_are_unsupported_by_default() {
@@ -234,5 +243,13 @@ mod test {
             storage.start_write_file(StoragePath::root()).await,
             Err(StartWriteFileError::NotSupported)
         ));
+    }
+
+    #[test]
+    fn connector_has_no_authorization_by_default() {
+        let connector = EmptyStorageConfig
+            .create_connector("fixture".to_owned())
+            .expect("create connector");
+        assert!(connector.authorization().is_none());
     }
 }

@@ -16,8 +16,8 @@ use token_source::{OneDriveTokenSource, jwt_expires_at};
 
 use crate::domain::{AuthStorageError, StartedAuthorization};
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError, Storage,
-    StorageConfig, StorageConnector, StoragePath,
+    AuthorizationError, ConnectStorageError, DirEntry, ReadDirError,
+    ReadFileAtError, Storage, StorageConfig, StorageConnector, StoragePath,
 };
 
 /// Default buffer (seconds) before token expiry to trigger refresh when not set in config.
@@ -308,8 +308,12 @@ impl OneDriveConfig {
 
 #[typetag::serde(name = "onedrive")]
 impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(OneDriveConnector::new(self.clone()))
+    fn create_connector(
+        &self,
+        _identity: String,
+    ) -> std::result::Result<Arc<dyn StorageConnector>, AuthorizationError>
+    {
+        Ok(Arc::new(OneDriveConnector::new(self.clone())))
     }
 
     fn start_authorization(

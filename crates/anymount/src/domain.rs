@@ -7,12 +7,18 @@ mod mount;
 mod started_authorization;
 mod storage;
 
+#[doc(inline)]
 pub use authorization::{
     Authorization, AuthorizationError, CredentialUpdate, DeviceAuthorization,
     RedirectAuthorization,
 };
-pub use config::{Config, MountConfig, StorageConfig};
-pub use config_repository::{ConfigLookupError, ConfigRepository};
+pub use config::{
+    Config, ConfigMetadata, ConfigRecordId, LoadedConfig, MountConfig,
+    StorageConfig,
+};
+pub use config_repository::{
+    ConfigLookupError, ConfigRepository, SaveCredentialsError,
+};
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{
