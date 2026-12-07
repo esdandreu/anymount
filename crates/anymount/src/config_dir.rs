@@ -309,9 +309,28 @@ impl ConfigRepository for ConfigDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::ConnectStorageError;
+    use crate::domain::{ConnectStorageError, StorageConnector, StoragePath};
+    use crate::storages::onedrive::{OneDriveConfig, OneDriveConnector};
+    use crate::test_utils::fakeoauth::FakeOAuthRuntime;
     use tempfile::TempDir;
     use tracing_test::traced_test;
+
+    fn provider_config() -> OneDriveConfig {
+        serde_json::from_value(serde_json::json!({
+            "root": "/",
+            "endpoint": "https://graph.microsoft.com/v1.0",
+            "access_token": "old-access",
+            "refresh_token": "old-refresh",
+            "expires_at": 1
+        }))
+        .expect("provider configuration")
+    }
+
+    fn write_record(directory: &tempfile::TempDir) {
+        std::fs::write(directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","label":"keep","storage":{"type":"onedrive"}}"#)
+            .expect("write configuration");
+    }
 
     #[tokio::test]
     async fn oauth_mount_requires_repository_ownership() {
@@ -408,11 +427,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn listing_is_metadata_and_connector_retains_the_record_lock() {
         let directory = tempfile::TempDir::new().expect("temporary directory");
-        std::fs::write(
-            directory.path().join("drive.json"),
-            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
-        )
-        .expect("write configuration");
+        write_record(&directory);
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let metadata = repository.list().next().expect("metadata");
         assert_eq!(metadata.name, "drive");
@@ -428,6 +443,169 @@ mod tests {
         ));
         drop(connector);
         assert!(repository.find("drive").is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn connections_share_refresh_but_not_independent_record_owners() {
+        let directory = tempfile::TempDir::new().expect("temporary directory");
+        write_record(&directory);
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("drive").expect("load record");
+        let runtime = FakeOAuthRuntime::new(1000);
+        runtime.push_json(
+            200,
+            serde_json::json!({
+                "access_token": "new-access", "refresh_token": "new-refresh",
+                "token_type": "Bearer", "expires_in": 3600
+            }),
+        );
+        runtime.push_json(200, serde_json::json!({"value": []}));
+        runtime.push_json(200, serde_json::json!({"value": []}));
+        let connector = OneDriveConnector::with_runtime(
+            provider_config(),
+            directory
+                .path()
+                .join("drive.json")
+                .canonicalize()
+                .expect("path")
+                .to_string_lossy()
+                .into_owned(),
+            runtime.runtime(),
+        )
+        .expect("session");
+        let independent = OneDriveConnector::with_runtime(
+            provider_config(),
+            "independent-copy".to_owned(),
+            runtime.runtime(),
+        )
+        .expect("independent session");
+        let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let record = record.with_test_connector(
+            Box::new(crate::test_utils::mocks::NoOpDriverConfig),
+            Arc::clone(&owner),
+        );
+        let other = Arc::clone(&owner);
+        let first = owner.connect().await.expect("first connection");
+        let second = other.connect().await.expect("second connection");
+        let (first, second) = tokio::join!(
+            first.read_dir(StoragePath::root()),
+            second.read_dir(StoragePath::root()),
+        );
+        assert!(first.is_ok());
+        assert!(second.is_ok());
+        assert_eq!(
+            runtime
+                .requests()
+                .iter()
+                .filter(|request| request.method == "POST")
+                .count(),
+            1
+        );
+        runtime.push_json(200, serde_json::json!({
+            "access_token": "unrelated-access", "refresh_token": "unrelated-refresh",
+            "token_type": "Bearer", "expires_in": 3600
+        }));
+        independent
+            .request_credentials(None)
+            .await
+            .expect("independent refresh");
+        let authorization = other.authorization().expect("authorization");
+        let update = authorization
+            .credential_snapshot(0)
+            .expect("refresh update");
+        let generation = update.generation;
+        repository
+            .save_credentials(
+                record.record_id().expect("record ID").as_ref(),
+                0,
+            )
+            .await
+            .expect("save newest credentials");
+        assert!(authorization.credential_snapshot(generation).is_none());
+        assert_eq!(
+            independent
+                .credential_snapshot(0)
+                .expect("independent update")
+                .generation,
+            generation
+        );
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("drive.json"))
+                .expect("saved config"),
+        )
+        .expect("json");
+        assert_eq!(saved["storage"]["refresh_token"], "new-refresh");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn save_failure_retains_live_credentials_and_retry_needs_no_exchange()
+    {
+        let directory = tempfile::TempDir::new().expect("temporary directory");
+        write_record(&directory);
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("drive").expect("load record");
+        let runtime = FakeOAuthRuntime::new(1000);
+        runtime.push_json(
+            200,
+            serde_json::json!({
+                "access_token": "new-access", "refresh_token": "new-refresh",
+                "token_type": "Bearer", "expires_in": 3600
+            }),
+        );
+        runtime.push_json(200, serde_json::json!({"value": []}));
+        runtime.push_json(200, serde_json::json!({"value": []}));
+        let connector = OneDriveConnector::with_runtime(
+            provider_config(),
+            directory
+                .path()
+                .join("drive.json")
+                .canonicalize()
+                .expect("path")
+                .to_string_lossy()
+                .into_owned(),
+            runtime.runtime(),
+        )
+        .expect("session");
+        let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let record = record.with_test_connector(
+            Box::new(crate::test_utils::mocks::NoOpDriverConfig),
+            Arc::clone(&owner),
+        );
+        let record_id = record.record_id().expect("record ID").as_ref();
+        let authorization = owner.authorization().expect("authorization");
+        let storage = owner.connect().await.expect("connection");
+        std::fs::write(directory.path().join("drive.json"), "not json")
+            .expect("break saving");
+        let _ = storage
+            .read_dir(StoragePath::root())
+            .await
+            .expect("refresh works");
+        let snapshot = authorization
+            .credential_snapshot(0)
+            .expect("refresh update");
+        let generation = snapshot.generation;
+        assert!(repository.save_credentials(record_id, 0).await.is_err());
+        let _ = storage
+            .read_dir(StoragePath::root())
+            .await
+            .expect("live credentials still work");
+        write_record(&directory);
+        let snapshot = authorization
+            .credential_snapshot(0)
+            .expect("retained update");
+        assert_eq!(snapshot.generation, generation);
+        repository
+            .save_credentials(record_id, 0)
+            .await
+            .expect("retry saves existing snapshot");
+        let saved: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(directory.path().join("drive.json"))
+                .expect("read config"),
+        )
+        .expect("json");
+        assert_eq!(saved["storage"]["refresh_token"], "new-refresh");
+        assert_eq!(saved["label"], "keep");
+        assert_eq!(runtime.requests().len(), 3);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -512,6 +690,33 @@ storage:
             }
             Err(error) => panic!("unexpected connection error: {error}"),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retains_a_host_session_for_a_named_onedrive_record() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.json");
+        let original = r#"{
+            "path": "/mnt/drive",
+            "storage": {
+                "type": "onedrive",
+                "root": "/documents",
+                "endpoint": "https://graph.microsoft.com/v1.0",
+                "access_token": "opaque-access-only"
+            }
+        }"#;
+        std::fs::write(&path, original).expect("write named record");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let config = repository.find("drive").expect("load named record");
+        let connector = config.connector();
+        let _first = connector.connect().await.expect("first connection");
+        let _second = connector.connect().await.expect("second connection");
+        let authorization = connector.authorization().expect("authorization");
+        assert!(authorization.credential_snapshot(0).is_none());
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read original"),
+            original
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -622,6 +827,24 @@ storage:
         assert_eq!(second.list().count(), 1);
         drop(id);
         assert!(second.find("drive").is_ok());
+    }
+
+    #[test]
+    fn invalid_provider_binding_has_a_redacted_diagnostic() {
+        let directory = TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"onedrive","endpoint":"https://sentinel-secret.example/v1.0"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let error = repository.find("drive").expect_err("invalid binding");
+        assert!(matches!(error, ConfigLookupError::Invalid));
+        assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
+        assert!(matches!(
+            repository.find("missing"),
+            Err(ConfigLookupError::NotFound { .. })
+        ));
     }
 
     #[cfg(unix)]

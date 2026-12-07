@@ -1,8 +1,7 @@
 use std::{fmt, path::PathBuf, sync::Arc};
 
 use super::{
-    AuthStorageError, AuthorizationError, CredentialUpdate, DriverConfig,
-    StartedAuthorization, StorageConnector,
+    AuthorizationError, CredentialUpdate, DriverConfig, StorageConnector,
 };
 use crate::drivers::oauth::SAVED_MOUNT_REQUIRES_OWNERSHIP;
 
@@ -34,17 +33,6 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
-    }
-
-    /// Starts authorization for this storage configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when authorization cannot be started.
-    fn start_authorization(
-        self: Box<Self>,
-    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
-        Err(AuthStorageError::NotImplemented { kind: self.kind() })
     }
 }
 
