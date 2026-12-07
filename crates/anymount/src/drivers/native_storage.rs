@@ -2,7 +2,7 @@ use crate::domain::{
     ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
     StorageConnector, StoragePath,
 };
-use futures::{StreamExt, io::AsyncWrite};
+use futures::{Sink, SinkExt, StreamExt, io::AsyncWrite};
 use std::{
     io::{self, Write},
     ops::Range,
@@ -44,10 +44,15 @@ enum Request {
     ),
     ReadRange(
         StoragePath,
-        u64,
-        usize,
-        mpsc::Sender<Result<Vec<u8>, ReadFileAtError>>,
+        Range<u64>,
+        futures::channel::mpsc::Sender<RangeResponse>,
+        tokio::sync::oneshot::Receiver<()>,
     ),
+}
+
+enum RangeResponse {
+    Data(Vec<u8>),
+    Done(Result<u64, ReadFileAtError>),
 }
 struct NativeDir {
     requests: tokio::sync::mpsc::UnboundedSender<
@@ -93,22 +98,50 @@ impl Iterator for NativeDir {
 }
 
 struct ChunkWriter {
-    bytes: Vec<u8>,
-    limit: usize,
+    sender: futures::channel::mpsc::Sender<RangeResponse>,
+    remaining: u64,
+    written: u64,
 }
 impl AsyncWrite for ChunkWriter {
     fn poll_write(
         mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if bytes.len() > self.limit - self.bytes.len() {
+        if bytes.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        if self.remaining == 0 {
             return Poll::Ready(Err(io::Error::other(
                 "provider wrote outside requested range",
             )));
         }
-        self.bytes.extend_from_slice(bytes);
-        Poll::Ready(Ok(bytes.len()))
+        match Pin::new(&mut self.sender).poll_ready(cx) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(_)) => {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "native callback stopped",
+                )));
+            }
+            Poll::Pending => return Poll::Pending,
+        }
+        let length = bytes
+            .len()
+            .min(65536)
+            .min(self.remaining.min(usize::MAX as u64) as usize);
+        if Pin::new(&mut self.sender)
+            .start_send(RangeResponse::Data(bytes[..length].to_vec()))
+            .is_err()
+        {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "native callback stopped",
+            )));
+        }
+        self.remaining -= length as u64;
+        self.written += length as u64;
+        Poll::Ready(Ok(length))
     }
 
     fn poll_flush(
@@ -125,6 +158,7 @@ impl AsyncWrite for ChunkWriter {
         Poll::Ready(Ok(()))
     }
 }
+
 impl NativeStorage {
     pub fn open(
         connector: Arc<dyn StorageConnector>,
@@ -183,7 +217,8 @@ impl NativeStorage {
                         return;
                     }
                 };
-                runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
+                let local = tokio::task::LocalSet::new();
+                local.block_on(&runtime, async move {
                     while let Some(request) = receiver.recv().await {
                         match request {
                             Request::ReadDir(path, reply) => {
@@ -205,27 +240,29 @@ impl NativeStorage {
                                     Err(error) => { let _ = reply.send(Err(error)); }
                                 }
                             }
-                            Request::ReadRange(path, offset, length, reply) => {
-                                let mut writer = ChunkWriter { bytes: Vec::new(), limit: length };
-                                let result = storage
-                                    .read_file_at(
-                                        path,
-                                        &mut writer,
-                                        offset..offset + length as u64,
-                                    )
-                                    .await;
-                                let _ = reply.send(result.and_then(|count| {
-                                    if count != writer.bytes.len() as u64 {
+                            Request::ReadRange(path, range, sender, mut cancelled) => {
+                                let mut writer = ChunkWriter {
+                                    sender,
+                                    remaining: range.end - range.start,
+                                    written: 0,
+                                };
+                                let result = tokio::select! {
+                                    result = storage.read_file_at(path, &mut writer, range) => result,
+                                    _ = &mut cancelled => continue,
+                                };
+                                let result = result.and_then(|count| {
+                                    if count != writer.written {
                                         return Err(ReadFileAtError::Unknown {
                                             message: "provider reported incorrect byte count".into(),
                                         });
                                     }
-                                    Ok(writer.bytes)
-                                }));
+                                    Ok(count)
+                                });
+                                let _ = writer.sender.send(RangeResponse::Done(result)).await;
                             }
                         }
                     }
-                }));
+                });
             })
             .map_err(|error| ConnectStorageError::Failed {
                 kind: "native",
@@ -292,39 +329,48 @@ impl NativeStorage {
         if range.start > range.end {
             return Err(ReadFileAtError::RangeNotSatisfiable);
         }
-        let mut offset = range.start;
-        while offset < range.end {
-            let length = (range.end - offset).min(65536) as usize;
-            let (reply, response) = mpsc::channel();
-            self.requests
-                .blocking_send(Request::ReadRange(
-                    path.clone(),
-                    offset,
-                    length,
-                    reply,
-                ))
-                .map_err(|error| ReadFileAtError::Unavailable {
-                    message: error.to_string(),
-                })?;
-            let bytes = response.recv().map_err(|error| {
-                ReadFileAtError::Unavailable {
-                    message: error.to_string(),
-                }
-            })??;
-            if bytes.len() > length {
-                return Err(ReadFileAtError::Unknown {
-                    message: "provider returned too much data".into(),
-                });
-            }
-            if bytes.is_empty() {
-                return Err(ReadFileAtError::RangeNotSatisfiable);
-            }
-            writer.write_all(&bytes).map_err(ReadFileAtError::Write)?;
-            offset += bytes.len() as u64;
+        if range.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let length = range.end - range.start;
+        let (reply, mut response) = futures::channel::mpsc::channel(1);
+        let (_cancel, cancelled) = tokio::sync::oneshot::channel();
+        self.requests
+            .blocking_send(Request::ReadRange(path, range, reply, cancelled))
+            .map_err(|error| ReadFileAtError::Unavailable {
+                message: error.to_string(),
+            })?;
+        let mut written = 0u64;
+        loop {
+            match futures::executor::block_on(response.next()) {
+                Some(RangeResponse::Data(bytes)) => {
+                    writer.write_all(&bytes).map_err(ReadFileAtError::Write)?;
+                    written += bytes.len() as u64;
+                }
+                Some(RangeResponse::Done(result)) => {
+                    let count = result?;
+                    if count != written {
+                        return Err(ReadFileAtError::Unknown {
+                            message: "provider reported incorrect byte count"
+                                .into(),
+                        });
+                    }
+                    return if count == length {
+                        Ok(())
+                    } else {
+                        Err(ReadFileAtError::RangeNotSatisfiable)
+                    };
+                }
+                None => {
+                    return Err(ReadFileAtError::Unavailable {
+                        message: "range worker stopped".into(),
+                    });
+                }
+            }
+        }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,6 +418,40 @@ mod tests {
     }
 
     #[test]
+    fn chunk_writer_applies_backpressure_and_detects_cancellation() {
+        let (sender, mut receiver) = futures::channel::mpsc::channel(1);
+        let mut writer = ChunkWriter {
+            sender,
+            remaining: 3 * 65536,
+            written: 0,
+        };
+        let waker = futures::task::noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let bytes = vec![1; 3 * 65536];
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write(&mut context, &bytes),
+            Poll::Ready(Ok(65536))
+        ));
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write(&mut context, &bytes[65536..]),
+            Poll::Ready(Ok(65536))
+        ));
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write(&mut context, &bytes[131072..]),
+            Poll::Pending
+        ));
+        assert!(matches!(
+            futures::executor::block_on(receiver.next()),
+            Some(RangeResponse::Data(chunk)) if chunk.len() == 65536
+        ));
+        drop(receiver);
+        assert!(matches!(
+            Pin::new(&mut writer).poll_write(&mut context, &bytes[131072..]),
+            Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::BrokenPipe
+        ));
+    }
+
+    #[test]
     fn preserves_disconnected_errors() {
         let storage = NativeStorage::from_factory(|| {
             let mut storage = MockStorage::new();
@@ -388,10 +468,12 @@ mod tests {
 
         let (requests, mut receiver) = tokio::sync::mpsc::channel(1);
         let worker = std::thread::spawn(move || {
-            if let Some(Request::ReadRange(_, _, _, reply)) =
+            if let Some(Request::ReadRange(_, _, mut reply, _)) =
                 receiver.blocking_recv()
             {
-                let _ = reply.send(Err(ReadFileAtError::Disconnected));
+                let _ = futures::executor::block_on(reply.send(
+                    RangeResponse::Done(Err(ReadFileAtError::Disconnected)),
+                ));
             }
         });
         let storage = NativeStorage {
@@ -415,10 +497,19 @@ mod tests {
             let expected = std::mem::discriminant(&error);
             let (requests, mut receiver) = tokio::sync::mpsc::channel(1);
             let worker = std::thread::spawn(move || {
-                if let Some(Request::ReadRange(_, _, _, reply)) =
+                if let Some(Request::ReadRange(_, _, mut reply, _)) =
                     receiver.blocking_recv()
                 {
-                    let _ = reply.send(Err(error));
+                    futures::executor::block_on(async {
+                        reply
+                            .send(RangeResponse::Data(vec![42]))
+                            .await
+                            .expect("send data");
+                        reply
+                            .send(RangeResponse::Done(Err(error)))
+                            .await
+                            .expect("send error");
+                    });
                 }
             });
             let storage = NativeStorage {
@@ -432,6 +523,7 @@ mod tests {
                 std::mem::discriminant(&result.expect_err("read error")),
                 expected
             );
+            assert_eq!(writer, [42]);
             worker.join().expect("join worker");
         }
     }
@@ -440,11 +532,20 @@ mod tests {
     fn callback_writes_ranges_at_the_current_sink_position() {
         let (requests, mut receiver) = tokio::sync::mpsc::channel(1);
         let worker = std::thread::spawn(move || {
-            if let Some(Request::ReadRange(_, offset, length, reply)) =
+            if let Some(Request::ReadRange(_, range, mut reply, _)) =
                 receiver.blocking_recv()
             {
-                assert_eq!((offset, length), (10, 3));
-                let _ = reply.send(Ok(vec![1, 2, 3]));
+                assert_eq!(range, 10..13);
+                futures::executor::block_on(async {
+                    reply
+                        .send(RangeResponse::Data(vec![1, 2, 3]))
+                        .await
+                        .expect("send data");
+                    reply
+                        .send(RangeResponse::Done(Ok(3)))
+                        .await
+                        .expect("send result");
+                });
             }
         });
         let storage = NativeStorage {
@@ -465,10 +566,12 @@ mod tests {
     fn callback_reports_write_zero_after_a_partial_write() {
         let (requests, mut receiver) = tokio::sync::mpsc::channel(1);
         let worker = std::thread::spawn(move || {
-            if let Some(Request::ReadRange(_, _, _, reply)) =
+            if let Some(Request::ReadRange(_, _, mut reply, _)) =
                 receiver.blocking_recv()
             {
-                let _ = reply.send(Ok(vec![1, 2, 3]));
+                let _ = futures::executor::block_on(
+                    reply.send(RangeResponse::Data(vec![1, 2, 3])),
+                );
             }
         });
         let storage = NativeStorage {
@@ -589,15 +692,15 @@ mod tests {
 
     #[test]
     fn reports_initialization_failure() {
-        let result = NativeStorage::start(|_| {
-            Err(ConnectStorageError::Failed {
-                kind: "test",
-                message: "unavailable".into(),
-            })
-        });
+        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
+            "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
+        )
+        .expect("test config");
+        let connector = config.create_connector("test".into());
+        let result = NativeStorage::open(connector);
         assert!(matches!(
             result,
-            Err(ConnectStorageError::Failed { kind: "test", .. })
+            Err(ConnectStorageError::Failed { message, .. }) if message == "unavailable"
         ));
     }
 }
