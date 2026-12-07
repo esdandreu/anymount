@@ -15,11 +15,15 @@ typetag = "0.2.22"
 thiserror = "1.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+oauth2 = { version = "5", default-features = false }
+gloo-timers = { version = "0.3", features = ["futures"] }
+web-sys = { version = "0.3", features = ["Window", "Request", "RequestInit", "RequestMode", "RequestRedirect", "RequestCredentials", "Headers", "Response", "ReadableStream", "ReadableStreamDefaultReader"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 cap-std = "4.0.2"
 bytes = "1.9"
 parking_lot = "0.12"
