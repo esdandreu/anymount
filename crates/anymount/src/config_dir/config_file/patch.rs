@@ -19,6 +19,7 @@ use crate::domain::{CredentialUpdate, SaveCredentialsError};
 impl ConfigFile {
     pub fn patch(
         &self,
+        baseline: &mut String,
         update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
         let fields = StorageFields {
@@ -27,11 +28,12 @@ impl ConfigFile {
                 .map_err(|_| SaveCredentialsError)?,
             paths: update.fields,
         };
-        self.write_storage(fields)
+        self.write_storage(baseline, fields)
     }
 
     fn write_storage(
         &self,
+        baseline: &mut String,
         fields: StorageFields,
     ) -> Result<(), SaveCredentialsError> {
         // A replaced alias must be loaded again before saving to it.
@@ -50,9 +52,11 @@ impl ConfigFile {
         } else {
             &[repository, directory]
         };
-        let contents =
-            self.contents(owners).map_err(|_| SaveCredentialsError)?;
-        let replacement = replace_storage(self.format, &contents, fields)?;
+        let contents = self
+            .contents(owners, true)
+            .map_err(|_| SaveCredentialsError)?;
+        let replacement =
+            replace_storage(self.format, baseline, &contents, fields)?;
         #[cfg(unix)]
         let mut temporary = tempfile::NamedTempFile::new_in(directory)
             .map_err(|_| SaveCredentialsError)?;
@@ -69,12 +73,52 @@ impl ConfigFile {
         #[cfg(unix)]
         let parent =
             std::fs::File::open(directory).map_err(|_| SaveCredentialsError)?;
+        if self.entry.canonicalize().ok().as_ref() != Some(&self.target)
+            || self
+                .contents(owners, true)
+                .map_err(|_| SaveCredentialsError)?
+                != contents
+        {
+            return Err(SaveCredentialsError);
+        }
         temporary
             .persist(&self.target)
             .map_err(|_| SaveCredentialsError)?;
+        *baseline = replacement;
         #[cfg(unix)]
         sync_directory(&parent).map_err(|_| SaveCredentialsError)?;
         Ok(())
+    }
+
+    #[cfg(unix)]
+    pub fn has_single_link(
+        _: &std::fs::File,
+        metadata: &std::fs::Metadata,
+    ) -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(metadata.nlink() == 1)
+    }
+
+    #[cfg(windows)]
+    pub fn has_single_link(
+        file: &std::fs::File,
+        _: &std::fs::Metadata,
+    ) -> std::io::Result<bool> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+
+        let mut information = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The file handle is live and the output points to writable storage.
+        unsafe {
+            GetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                &mut information,
+            )
+        }
+        .map_err(std::io::Error::other)?;
+        Ok(information.nNumberOfLinks == 1)
     }
 }
 
@@ -267,6 +311,7 @@ struct StorageFields {
 
 fn replace_storage(
     format: ConfigFormat,
+    baseline: &str,
     contents: &str,
     fields: StorageFields,
 ) -> Result<String, SaveCredentialsError> {
@@ -275,6 +320,14 @@ fn replace_storage(
             let mut document: serde_json::Value =
                 serde_json::from_str(contents)
                     .map_err(|_| SaveCredentialsError)?;
+            let previous: serde_json::Value = serde_json::from_str(baseline)
+                .map_err(|_| SaveCredentialsError)?;
+            compare_credentials(
+                &previous,
+                &document,
+                fields.paths,
+                |node, key| node.get(key),
+            )?;
             StorageNode::Json(
                 document.get_mut("storage").ok_or(SaveCredentialsError)?,
             )
@@ -285,6 +338,14 @@ fn replace_storage(
         ConfigFormat::Toml => {
             let mut document: toml::Value =
                 toml::from_str(contents).map_err(|_| SaveCredentialsError)?;
+            let previous: toml::Value =
+                toml::from_str(baseline).map_err(|_| SaveCredentialsError)?;
+            compare_credentials(
+                &previous,
+                &document,
+                fields.paths,
+                |node, key| node.get(key),
+            )?;
             StorageNode::Toml(
                 document.get_mut("storage").ok_or(SaveCredentialsError)?,
             )
@@ -295,6 +356,14 @@ fn replace_storage(
             let mut document: serde_yaml::Value =
                 serde_yaml::from_str(contents)
                     .map_err(|_| SaveCredentialsError)?;
+            let previous: serde_yaml::Value = serde_yaml::from_str(baseline)
+                .map_err(|_| SaveCredentialsError)?;
+            compare_credentials(
+                &previous,
+                &document,
+                fields.paths,
+                |node, key| node.get(key),
+            )?;
             StorageNode::Yaml(
                 document.get_mut("storage").ok_or(SaveCredentialsError)?,
             )
@@ -302,6 +371,24 @@ fn replace_storage(
             serde_yaml::to_string(&document).map_err(|_| SaveCredentialsError)
         }
     }
+}
+
+fn compare_credentials<T: PartialEq>(
+    baseline: &T,
+    current: &T,
+    paths: &[&[&str]],
+    get: impl for<'a> Fn(&'a T, &str) -> Option<&'a T>,
+) -> Result<(), SaveCredentialsError> {
+    let baseline = get(baseline, "storage").ok_or(SaveCredentialsError)?;
+    let current = get(current, "storage").ok_or(SaveCredentialsError)?;
+    for path in paths {
+        let value =
+            |node| path.iter().try_fold(node, |node, key| get(node, key));
+        if value(baseline) != value(current) {
+            return Err(SaveCredentialsError);
+        }
+    }
+    Ok(())
 }
 
 enum StorageNode<'a> {
@@ -673,6 +760,7 @@ mod tests {
         let original = serde_json::json!({
             "path": "/mnt/demo",
             "label": "untouched",
+            "large_integer": serde_json::from_str::<serde_json::Value>("18446744073709551617").expect("large integer"),
             "driver": {"type": "host-extension", "cache": {"size": 9}},
             "storage": {"type": "onedrive", "access_token": "old",
                 "root": "keep-root", "endpoint": "https://graph.microsoft.com/v1.0", "client_id": "obsolete",
@@ -681,10 +769,6 @@ mod tests {
         });
         let mut readable = original.clone();
         readable.as_object_mut().expect("object").remove("driver");
-        readable["storage"]
-            .as_object_mut()
-            .expect("storage")
-            .remove("binding");
         std::fs::write(&path, serde_json::to_vec(&readable).expect("encode"))
             .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
@@ -703,6 +787,7 @@ mod tests {
         assert_eq!(actual["path"], original["path"]);
         assert_eq!(actual["driver"], original["driver"]);
         assert_eq!(actual["label"], original["label"]);
+        assert_eq!(actual["large_integer"].to_string(), "18446744073709551617");
         assert_eq!(actual["storage"]["future"]["keep"], true);
         assert_eq!(actual["storage"]["root"], "keep-root");
         assert_eq!(actual["storage"]["binding"]["client_id"], "old");
@@ -713,6 +798,69 @@ mod tests {
         );
         assert!(actual["storage"].get("client_id").is_none());
         assert_eq!(actual["storage"]["refresh_token"], "replacement-refresh");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn save_rejects_replaced_credentials_after_an_earlier_commit() {
+        let directory = TempDir::new().expect("directory");
+        let path = directory.path().join("demo.json");
+        let config = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","refresh_token":"original"}}"#;
+        std::fs::write(&path, config).expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("demo").expect("load");
+        let id = record.record_id().expect("record ID").as_ref();
+        repository
+            .save_update(id, renewed_config(1, "first-renewal"))
+            .await
+            .expect("first credential save");
+        repository
+            .save_update(id, renewed_config(2, "second-renewal"))
+            .await
+            .expect("committed snapshot is the new baseline");
+        let replacement = config.replace("original", "different-account");
+        std::fs::write(&path, &replacement).expect("edit credentials");
+        assert!(
+            repository
+                .save_update(id, renewed_config(3, "stale-owner"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).expect("config retained"),
+            replacement
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hard_links_cannot_be_loaded_or_saved_as_owned_records() {
+        let directory = TempDir::new().expect("directory");
+        let original = directory.path().join("demo.json");
+        let alias = directory.path().join("alias.json");
+        let config = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","refresh_token":"original"}}"#;
+        std::fs::write(&original, config).expect("write config");
+        std::fs::hard_link(&original, &alias).expect("hard link");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        assert!(repository.find("demo").is_err());
+        assert!(repository.find("alias").is_err());
+
+        std::fs::remove_file(&alias).expect("unlink alias");
+        let record = repository.find("demo").expect("load single link");
+        let id = record.record_id().expect("record ID").as_ref();
+        std::fs::hard_link(&original, &alias).expect("hard link after load");
+        assert!(
+            repository
+                .save_update(id, renewed_config(1, "uncommitted"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(original).expect("original remains"),
+            config
+        );
+        assert_eq!(
+            std::fs::read_to_string(alias).expect("alias remains"),
+            config
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -833,7 +981,7 @@ mod tests {
         let id = record.record_id().expect("record ID").as_ref();
         let active = repository.record(id).expect("active record");
         let new_save = {
-            let writer = active.committed.lock().expect("hold writes");
+            let writer = active.saved.lock().expect("hold writes");
             let mut old_save = Box::pin(
                 repository.save_update(id, renewed_config(1, "older-access")),
             );

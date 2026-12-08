@@ -24,11 +24,15 @@ pub struct ConfigOwnership {
     _file: File,
 }
 
-#[derive(Debug)]
 struct Record {
     id: Weak<ConfigRecordId>,
     file: ConfigFile,
-    committed: Mutex<Option<u64>>,
+    saved: Mutex<SavedRecord>,
+}
+
+struct SavedRecord {
+    contents: String,
+    generation: Option<u64>,
 }
 
 impl Record {
@@ -36,14 +40,13 @@ impl Record {
         &self,
         update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
-        let mut committed =
-            self.committed.lock().map_err(|_| SaveCredentialsError)?;
+        let mut saved = self.saved.lock().map_err(|_| SaveCredentialsError)?;
         let generation = update.generation;
-        if committed.is_some_and(|last| last >= generation) {
+        if saved.generation.is_some_and(|last| last >= generation) {
             return Ok(());
         }
-        self.file.patch(update)?;
-        *committed = Some(generation);
+        self.file.patch(&mut saved.contents, update)?;
+        saved.generation = Some(generation);
         Ok(())
     }
 }
@@ -51,10 +54,18 @@ impl Record {
 /// Reads named configurations and preserves their format when saving credentials.
 ///
 /// Clones accept the same loaded record IDs. Saves run on Tokio's blocking pool.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConfigDir {
     path: PathBuf,
     records: Arc<Mutex<Vec<Arc<Record>>>>,
+}
+
+impl std::fmt::Debug for ConfigDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigDir")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConfigDir {
@@ -114,8 +125,8 @@ impl ConfigDir {
         if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
             return Err(ConfigLookupError::Invalid);
         }
-        let config = file
-            .read()
+        let (config, contents) = file
+            .load(true)
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
@@ -130,7 +141,10 @@ impl ConfigDir {
             .push(Arc::new(Record {
                 id: Arc::downgrade(id),
                 file,
-                committed: Mutex::new(None),
+                saved: Mutex::new(SavedRecord {
+                    contents,
+                    generation: None,
+                }),
             }));
         Ok(loaded)
     }
@@ -305,6 +319,42 @@ mod tests {
                 Arc::clone(record.connector()),
             );
         assert!(owned.mount().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn disconnected_handle_retains_ownership_until_unregister() {
+        use crate::connected_mount::ConnectedMount;
+        use crate::domain::StorageConfig;
+        use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
+
+        let directory = TempDir::new().expect("directory");
+        std::fs::write(
+            directory.path().join("workspace.json"),
+            r#"{"path":"workspace","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository
+            .find("workspace")
+            .expect("load record")
+            .with_test_connector(
+                Box::new(NoOpDriverConfig),
+                EmptyStorageConfig
+                    .create_connector("workspace".into())
+                    .expect("connector"),
+            );
+        let mut mount =
+            ConnectedMount::connect(&record, Arc::new(repository.clone()))
+                .await
+                .expect("mount");
+        drop(record);
+        mount.disconnect().await.expect("disconnect");
+        assert!(matches!(
+            repository.find("workspace"),
+            Err(ConfigLookupError::Busy)
+        ));
+        mount.unregister().await.expect("unregister");
+        assert!(repository.find("workspace").is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -4,7 +4,10 @@ use crate::domain::{
     AuthorizationError, ConfigMetadata, ConfigRecordId, ConfigRepository,
     SaveCredentialsError,
 };
-use crate::drivers::oauth::{OAuthRuntime, OAuthRuntimePort, RuntimeFuture};
+use crate::drivers::oauth::{
+    DownloadBody, DownloadResponse, OAuthRuntime, OAuthRuntimePort,
+    RuntimeFuture,
+};
 use futures::channel::oneshot;
 use std::{
     collections::VecDeque,
@@ -126,6 +129,18 @@ impl OAuthRuntimePort for FakeOAuthRuntime {
                     receiver.await.map_err(|_| AuthorizationError::Temporary)
                 }
             }
+        })
+    }
+    fn download(
+        &self,
+        request: oauth2::HttpRequest,
+    ) -> RuntimeFuture<Result<DownloadResponse, AuthorizationError>> {
+        let response = self.request(request);
+        Box::pin(async move {
+            let (parts, bytes) = response.await?.into_parts();
+            let body: DownloadBody =
+                Box::pin(futures::stream::once(async move { Ok(bytes) }));
+            Ok(oauth2::http::Response::from_parts(parts, body))
         })
     }
     fn sleep(&self, duration: Duration) -> RuntimeFuture<()> {
