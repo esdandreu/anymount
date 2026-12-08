@@ -132,6 +132,10 @@ returns the newest changed credentials without consuming them. Hosts can retry
 failed saves without refreshing again. The repository serializes in-flight
 writes, even if the original caller stops waiting.
 
+Browser hosts use `OneDriveBrowserApi` and its `savePending` callback. See the
+[browser driver contract](crates/anymount/src/drivers/browser/README.md) for
+the public client registration, redirect, and storage requirements.
+
 Access and refresh tokens remain secret-bearing fields in local configuration.
 Copying a configuration copies its credentials; sharing or exporting it can
 expose access to the account.

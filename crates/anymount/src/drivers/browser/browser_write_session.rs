@@ -224,6 +224,7 @@ impl WriteFileSession for BrowserWriteSession<'_> {
 pub struct WorkspaceWriteSession<'a> {
     inner: Box<dyn WriteFileSession + 'a>,
     connected: Rc<Cell<bool>>,
+    local: bool,
     failure: Option<WriteFileError>,
     sealed: bool,
     finished: bool,
@@ -233,10 +234,12 @@ impl<'a> WorkspaceWriteSession<'a> {
     pub fn new(
         inner: Box<dyn WriteFileSession + 'a>,
         connected: Rc<Cell<bool>>,
+        local: bool,
     ) -> Self {
         Self {
             inner,
             connected,
+            local,
             failure: None,
             sealed: false,
             finished: false,
@@ -259,7 +262,7 @@ impl<'a> WorkspaceWriteSession<'a> {
         result: Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         if let Poll::Ready(Err(error)) = &result {
-            if error.kind() == io::ErrorKind::PermissionDenied {
+            if self.local && error.kind() == io::ErrorKind::PermissionDenied {
                 self.connected.set(false);
             }
             self.failure = Some(WriteFileError::from(error));
@@ -328,7 +331,7 @@ impl WriteFileSession for WorkspaceWriteSession<'_> {
             .await
         };
         if let Err(error) = &result {
-            if matches!(error, WriteFileError::PermissionDenied) {
+            if self.local && matches!(error, WriteFileError::PermissionDenied) {
                 self.connected.set(false);
             }
             self.failure = Some(error.clone());
@@ -341,7 +344,8 @@ impl WriteFileSession for WorkspaceWriteSession<'_> {
     async fn abort(&mut self) -> Result<(), WriteFileError> {
         self.sealed = true;
         let result = self.inner.abort().await;
-        if matches!(result, Err(WriteFileError::PermissionDenied)) {
+        if self.local && matches!(result, Err(WriteFileError::PermissionDenied))
+        {
             self.connected.set(false);
         }
         result
