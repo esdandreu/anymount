@@ -62,12 +62,21 @@ impl SyncFilter for Callbacks {
             }
         };
         let range = info.required_file_range();
-        let mut writer = FetchDataWriter::new(ticket, range.clone());
+        let mut writer =
+            FetchDataWriter::new(range.clone(), |bytes, offset| {
+                CfWriteAt::write_at(&ticket, bytes, offset)
+                    .map_err(|error| io::Error::other(error.to_string()))
+            });
         crate::domain::StoragePath::try_from(relative)
             .map_err(|_| cloud_filter::error::CloudErrorKind::Unsuccessful)
             .and_then(|path| {
                 self.storage
-                    .read_file_at(path, &mut writer, range.clone())
+                    .read_file_at(path, &mut writer, range)
+                    .and_then(|()| {
+                        writer
+                            .flush()
+                            .map_err(crate::domain::ReadFileAtError::Write)
+                    })
                     .map_err(|e| {
                         self.emit_telemetry(format!(
                             "read_file_at failed: {}",
@@ -309,22 +318,53 @@ mod tests {
         );
         assert!(matches!(result, Err(ReadDirError::Disconnected)));
     }
+
+    #[test]
+    fn final_transfer_waits_for_explicit_flush() {
+        for length in [1, CF_TRANSFER_CHUNK] {
+            let mut transferred = Vec::new();
+            {
+                let mut writer = FetchDataWriter::new(
+                    0..length as u64,
+                    |bytes: &[u8], offset| {
+                        transferred.push((offset, bytes.len()));
+                        Ok(())
+                    },
+                );
+                writer.write_all(&vec![1; length]).expect("buffer");
+            }
+            assert!(
+                transferred.is_empty(),
+                "drop must not submit the last block"
+            );
+            let mut writer = FetchDataWriter::new(
+                0..length as u64,
+                |bytes: &[u8], offset| {
+                    transferred.push((offset, bytes.len()));
+                    Ok(())
+                },
+            );
+            writer.write_all(&vec![1; length]).expect("buffer");
+            writer.flush().expect("commit");
+            assert_eq!(transferred, [(0, length)]);
+        }
+    }
 }
 
 // Cloud Filter transfers use 4 KiB blocks except for the final range tail.
 const CF_TRANSFER_CHUNK: usize = 4096;
 
-struct FetchDataWriter {
-    ticket: ticket::FetchData,
+struct FetchDataWriter<F> {
+    transfer: F,
     range_end: u64,
     buffer: Vec<u8>,
     next_offset: u64,
 }
 
-impl FetchDataWriter {
-    fn new(ticket: ticket::FetchData, range: std::ops::Range<u64>) -> Self {
+impl<F: FnMut(&[u8], u64) -> io::Result<()>> FetchDataWriter<F> {
+    fn new(range: std::ops::Range<u64>, transfer: F) -> Self {
         Self {
-            ticket,
+            transfer,
             range_end: range.end,
             buffer: Vec::with_capacity(CF_TRANSFER_CHUNK),
             next_offset: range.start,
@@ -333,8 +373,7 @@ impl FetchDataWriter {
 
     fn transfer_buffer(&mut self) -> io::Result<()> {
         if !self.buffer.is_empty() {
-            CfWriteAt::write_at(&self.ticket, &self.buffer, self.next_offset)
-                .map_err(|error| io::Error::other(error.to_string()))?;
+            (self.transfer)(&self.buffer, self.next_offset)?;
             self.next_offset += self.buffer.len() as u64;
             self.buffer.clear();
         }
@@ -342,7 +381,7 @@ impl FetchDataWriter {
     }
 }
 
-impl Write for FetchDataWriter {
+impl<F: FnMut(&[u8], u64) -> io::Result<()>> Write for FetchDataWriter<F> {
     fn write(&mut self, mut bytes: &[u8]) -> io::Result<usize> {
         let accepted_end = self.next_offset + self.buffer.len() as u64;
         if bytes.len() as u64 > self.range_end - accepted_end {
@@ -357,7 +396,7 @@ impl Write for FetchDataWriter {
             self.buffer.extend_from_slice(&bytes[..take]);
             bytes = &bytes[take..];
             if self.buffer.len() == CF_TRANSFER_CHUNK
-                || self.next_offset + self.buffer.len() as u64 == self.range_end
+                && self.range_end > self.next_offset + self.buffer.len() as u64
             {
                 self.transfer_buffer()?;
             }
