@@ -74,6 +74,8 @@ impl ConnectedMount {
 
     /// Stops native requests and drains pending credential saves.
     ///
+    /// The record remains owned while this handle can unregister the mount.
+    ///
     /// # Errors
     ///
     /// Returns a disconnect or credential save error. The operation can be retried.
@@ -100,6 +102,7 @@ impl ConnectedMount {
         }
         self.disconnected = true;
         self.finish().await?;
+        self.record_id.take();
         Ok(())
     }
 
@@ -108,7 +111,6 @@ impl ConnectedMount {
             watch.finish().await?;
             self.watch.take();
         }
-        self.record_id.take();
         Ok(())
     }
 }

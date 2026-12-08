@@ -1,8 +1,10 @@
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
+    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError, Storage,
     StorageConnector, StoragePath,
 };
-use futures::{Sink, SinkExt, StreamExt, io::AsyncWrite};
+use futures::{
+    Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
+};
 use std::{
     io::{self, Write},
     ops::Range,
@@ -48,6 +50,66 @@ enum Request {
         futures::channel::mpsc::Sender<RangeResponse>,
         tokio::sync::oneshot::Receiver<()>,
     ),
+}
+
+async fn handle_request(storage: &dyn Storage, request: Request) {
+    match request {
+        Request::ReadDir(path, reply) => match storage.read_dir(path).await {
+            Ok(mut entries) => {
+                let (next, mut requests) = tokio::sync::mpsc::unbounded_channel::<
+                    mpsc::Sender<
+                        Option<Result<Box<dyn DirEntry>, ReadDirError>>,
+                    >,
+                >();
+                if reply.send(Ok(next)).is_ok() {
+                    tokio::task::spawn_local(async move {
+                        while let Some(reply) = requests.recv().await {
+                            let item = entries.next().await.map(|result| {
+                                result.and_then(|entry| {
+                                    if entry.size().is_none()
+                                        || entry.accessed().is_none()
+                                    {
+                                        Err(ReadDirError::NotSupported)
+                                    } else {
+                                        Ok(entry)
+                                    }
+                                })
+                            });
+                            let done = !matches!(item, Some(Ok(_)));
+                            if reply.send(item).is_err() || done {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        },
+        Request::ReadRange(path, range, sender, cancelled) => {
+            let mut writer = ChunkWriter {
+                sender,
+                remaining: range.end - range.start,
+                written: 0,
+            };
+            let result = tokio::select! {
+                biased;
+                _ = cancelled => return,
+                result = storage.read_file_at(path, &mut writer, range) => result,
+            };
+            let result = result.and_then(|count| {
+                if count != writer.written {
+                    return Err(ReadFileAtError::Unknown {
+                        message: "provider reported incorrect byte count"
+                            .into(),
+                    });
+                }
+                Ok(count)
+            });
+            let _ = writer.sender.send(RangeResponse::Done(result)).await;
+        }
+    }
 }
 
 enum RangeResponse {
@@ -223,49 +285,18 @@ impl NativeStorage {
                 };
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&runtime, async move {
-                    while let Some(request) = receiver.recv().await {
-                        match request {
-                            Request::ReadDir(path, reply) => {
-                                match storage.read_dir(path).await {
-                                    Ok(mut entries) => {
-                                        let (next, mut requests) = tokio::sync::mpsc::unbounded_channel::<mpsc::Sender<Option<Result<Box<dyn DirEntry>, ReadDirError>>>>();
-                                        if reply.send(Ok(next)).is_ok() {
-                                            tokio::task::spawn_local(async move {
-                                                while let Some(reply) = requests.recv().await {
-                                                    let item = entries.next().await.map(|result| result.and_then(|entry| {
-                                                        if entry.size().is_none() || entry.accessed().is_none() { Err(ReadDirError::NotSupported) } else { Ok(entry) }
-                                                    }));
-                                                    let done = !matches!(item, Some(Ok(_)));
-                                                    if reply.send(item).is_err() || done { break; }
-                                                }
-                                            });
-                                        }
-                                    }
-                                    Err(error) => { let _ = reply.send(Err(error)); }
-                                }
-                            }
-                            Request::ReadRange(path, range, sender, mut cancelled) => {
-                                let mut writer = ChunkWriter {
-                                    sender,
-                                    remaining: range.end - range.start,
-                                    written: 0,
-                                };
-                                let result = tokio::select! {
-                                    result = storage.read_file_at(path, &mut writer, range) => result,
-                                    _ = &mut cancelled => continue,
-                                };
-                                let result = result.and_then(|count| {
-                                    if count != writer.written {
-                                        return Err(ReadFileAtError::Unknown {
-                                            message: "provider reported incorrect byte count".into(),
-                                        });
-                                    }
-                                    Ok(count)
-                                });
-                                let _ = writer.sender.send(RangeResponse::Done(result)).await;
+                    const MAX_ACTIVE_REQUESTS: usize = 4;
+                    let mut active = FuturesUnordered::new();
+                    loop {
+                        tokio::select! {
+                            _ = active.next(), if !active.is_empty() => {}
+                            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
+                                let Some(request) = request else { break };
+                                active.push(handle_request(storage.as_ref(), request));
                             }
                         }
                     }
+                    while active.next().await.is_some() {}
                 });
                 drop(local);
                 settle_renewal(&runtime, connector.as_deref());
@@ -389,7 +420,7 @@ fn settle_renewal(
 mod tests {
     use super::*;
     use crate::test_utils::mocks::{
-        GatedDropStorage, MockStorage, TestDirEntry,
+        GatedDropStorage, GatedReadStorage, MockStorage, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -748,20 +779,13 @@ mod tests {
 
     #[test]
     fn callback_reports_write_zero_after_a_partial_write() {
-        let (requests, mut receiver) = tokio::sync::mpsc::channel(1);
-        let worker = std::thread::spawn(move || {
-            if let Some(Request::ReadRange(_, _, mut reply, _)) =
-                receiver.blocking_recv()
-            {
-                let _ = futures::executor::block_on(
-                    reply.send(RangeResponse::Data(vec![1, 2, 3])),
-                );
-            }
-        });
-        let storage = NativeStorage {
-            requests,
-            _worker: StorageWorker(None),
-        };
+        let (reader, finished) = mpsc::channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let signal = Arc::clone(&release);
+        let storage = NativeStorage::from_factory(move || {
+            GatedReadStorage::new(reader, signal)
+        })
+        .expect("create worker");
         let mut buffer = [0; 2];
         let mut writer = io::Cursor::new(buffer.as_mut_slice());
         let error = storage
@@ -772,7 +796,47 @@ mod tests {
         };
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
         assert_eq!(buffer, [1, 2]);
-        worker.join().expect("join worker");
+        let cancelled = finished.recv_timeout(Duration::from_secs(2));
+        release.notify_one();
+        assert!(matches!(
+            cancelled,
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn pending_range_does_not_hold_up_directory_requests() {
+        let (reader, _finished) = mpsc::channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let signal = Arc::clone(&release);
+        let storage = NativeStorage::from_factory(move || {
+            GatedReadStorage::new(reader, signal)
+        })
+        .expect("create worker");
+        let (send_range, mut range) = futures::channel::mpsc::channel(1);
+        let (_cancel, cancelled) = tokio::sync::oneshot::channel();
+        storage
+            .requests
+            .blocking_send(Request::ReadRange(
+                StoragePath::root(),
+                0..3,
+                send_range,
+                cancelled,
+            ))
+            .expect("start range");
+        assert!(matches!(
+            futures::executor::block_on(range.next()),
+            Some(RangeResponse::Data(bytes)) if bytes == [1, 2, 3]
+        ));
+
+        let (send_dir, directory) = mpsc::channel();
+        storage
+            .requests
+            .blocking_send(Request::ReadDir(StoragePath::root(), send_dir))
+            .expect("start directory");
+        let result = directory.recv_timeout(Duration::from_secs(2));
+        release.notify_one();
+        assert!(matches!(result, Ok(Ok(_))));
     }
 
     #[test]

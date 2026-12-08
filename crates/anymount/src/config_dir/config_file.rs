@@ -34,6 +34,13 @@ impl ConfigFile {
     }
 
     pub fn read(&self) -> Result<Config, ReadConfigError> {
+        self.load(false).map(|(config, _)| config)
+    }
+
+    pub fn load(
+        &self,
+        single_link: bool,
+    ) -> Result<(Config, String), ReadConfigError> {
         let name = self
             .entry
             .file_stem()
@@ -41,21 +48,28 @@ impl ConfigFile {
             .ok_or(ReadConfigError::NotAConfigFile)?;
         let directory =
             self.entry.parent().ok_or(ReadConfigError::NotAConfigFile)?;
-        let contents = self.contents(&[directory])?;
+        let contents = self.contents(&[directory], single_link)?;
         let content: ConfigFileContent = self.format.deserialize(&contents)?;
-        Ok(Config {
-            mount: MountConfig {
-                name: name.to_owned(),
-                path: content.path,
-                storage: content.storage,
+        Ok((
+            Config {
+                mount: MountConfig {
+                    name: name.to_owned(),
+                    path: content.path,
+                    storage: content.storage,
+                },
+                driver: content.driver,
             },
-            driver: content.driver,
-        })
+            contents,
+        ))
     }
 
-    fn contents(&self, owners: &[&Path]) -> Result<String, ReadConfigError> {
+    fn contents(
+        &self,
+        owners: &[&Path],
+        single_link: bool,
+    ) -> Result<String, ReadConfigError> {
         let mut contents = String::new();
-        open_config_file(&self.target, owners)?
+        open_config_file(&self.target, owners, single_link)?
             .read_to_string(&mut contents)?;
         Ok(contents)
     }
@@ -64,6 +78,7 @@ impl ConfigFile {
 fn open_config_file(
     path: &Path,
     _owner_directories: &[&Path],
+    single_link: bool,
 ) -> Result<File, ReadConfigError> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -74,6 +89,10 @@ fn open_config_file(
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(ReadConfigError::NotAConfigFile);
+    }
+
+    if single_link && !ConfigFile::has_single_link(&file, &metadata)? {
+        return Err(ReadConfigError::MultipleLinks);
     }
 
     #[cfg(unix)]
@@ -101,6 +120,9 @@ struct ConfigFileContent {
 pub enum ReadConfigError {
     #[error("not a configuration file")]
     NotAConfigFile,
+
+    #[error("configuration is hard linked")]
+    MultipleLinks,
 
     #[error("failed to read file: {source}")]
     CannotReadFile {

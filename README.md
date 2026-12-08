@@ -116,15 +116,16 @@ trait. Each storage implementation defines its own entry type.
 `StorageConfig` holds saved data. `create_connector` creates an independent
 `StorageConnector`; share that handle across connections to share credentials.
 `ConfigDir` returns a `LoadedConfig` with the saved configuration and its live
-connector. Each loaded file has an ID scoped to its repository.
+connector. Each loaded file has an ID scoped to its repository and owns an
+exclusive lock. Hard-linked configuration files cannot be opened for ownership.
 `Driver::mount` takes mount data and the connector, not the repository.
 
 OAuth interaction is asynchronous and host-owned through `domain::Authorization`.
 OneDrive uses one portable implementation for native and browser requests.
 Storage reads never open a browser or save configuration. The TUI uses `connected_mount::ConnectedMount` to watch credential generations and save
 through `ConfigRepository::save_credentials`. Disconnect, unregister, and host
-exit stop native requests before draining pending saves. Only provider-designated
-paths change, leaving unknown fields and siblings untouched.
+exit stop native requests before draining pending saves. Saves reject conflicting
+credential changes and do not touch unrelated fields.
 Usable in-memory credentials do not wait for saves. `credential_snapshot`
 returns the newest changed credentials without consuming them. Hosts can retry
 failed saves without refreshing again. The repository serializes in-flight
@@ -151,9 +152,10 @@ fresh sign-in when rotated credentials were not saved.
 
 OneDrive downloads obtain the provider's preauthenticated metadata URL
 instead of following authenticated `/content` redirects. These URLs are secrets;
-download requests never carry bearer credentials. Authorization, configuration,
-and error debug output redact tokens, codes, callback queries, and raw responses.
-Device codes are displayed intentionally only as sign-in instructions.
+download requests never carry bearer credentials. Partial responses must expose a
+valid `Content-Range` header; a cross-origin download that hides it cannot be read.
+Authorization and error debug output redact tokens, codes, callback queries, and
+raw responses. Device codes are displayed intentionally as sign-in instructions.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at
