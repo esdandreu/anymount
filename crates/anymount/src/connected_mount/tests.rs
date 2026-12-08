@@ -1,6 +1,8 @@
 use super::*;
 use crate::ConfigDir;
-use crate::domain::{SaveCredentialsError, Storage, StoragePath};
+use crate::domain::{
+    ConfigLookupError, SaveCredentialsError, Storage, StoragePath,
+};
 use crate::storages::onedrive::OneDriveConnector;
 use crate::test_utils::{
     fakeoauth::{FakeOAuthRuntime, ObservedConfigRepository},
@@ -295,10 +297,14 @@ async fn disconnect_waits_for_abandoned_rotation_and_keeps_registration() {
     let saved: Value =
         serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
     assert_eq!(saved["storage"]["refresh_token"], "rotated");
-    assert!(repository.find("drive").is_ok());
+    assert!(matches!(
+        repository.find("drive"),
+        Err(ConfigLookupError::Busy)
+    ));
     assert!(host.mount.is_some());
     host.unregister().await.expect("unregister");
     assert!(host.mount.is_none());
+    assert!(repository.find("drive").is_ok());
 }
 
 #[tokio::test]

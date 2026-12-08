@@ -512,6 +512,7 @@ impl StorageNode<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storages::onedrive::ANYMOUNT_AZURE_APP_CLIENT_ID;
     use crate::{ConfigDir, ConfigRepository};
     use tempfile::TempDir;
 
@@ -531,7 +532,7 @@ mod tests {
             },
             CredentialField {
                 path: &["binding", "client_id"],
-                value: Some(crate::storages::onedrive::ANYMOUNT_AZURE_APP_CLIENT_ID.into()),
+                value: Some(ANYMOUNT_AZURE_APP_CLIENT_ID.into()),
             },
             CredentialField {
                 path: &["client_id"],
@@ -787,7 +788,10 @@ mod tests {
             "driver": {"type": "host-extension", "cache": {"size": 9}},
             "storage": {"type": "onedrive", "access_token": "old",
                 "root": "keep-root", "client_id": "obsolete",
-                "binding": {"client_id": "old", "legacy": "remove", "future": "keep-binding-field"},
+                "binding": {"provider":"onedrive", "client_id":"obsolete",
+                    "authority":"https://login.microsoftonline.com/common/oauth2/v2.0",
+                    "resource":"https://graph.microsoft.com/v1.0", "legacy":"remove",
+                    "future":"keep-binding-field"},
                 "future": {"keep": true}}
         });
         let mut readable = original.clone();
@@ -813,7 +817,10 @@ mod tests {
         assert_eq!(actual["large_integer"].to_string(), "18446744073709551617");
         assert_eq!(actual["storage"]["future"]["keep"], true);
         assert_eq!(actual["storage"]["root"], "keep-root");
-        assert_eq!(actual["storage"]["binding"]["client_id"], "new");
+        assert_eq!(
+            actual["storage"]["binding"]["client_id"],
+            ANYMOUNT_AZURE_APP_CLIENT_ID
+        );
         assert!(actual["storage"]["binding"].get("legacy").is_none());
         assert_eq!(
             actual["storage"]["binding"]["future"],
@@ -1069,8 +1076,7 @@ mod tests {
             .expect("duplicate name");
         assert!(first_repo.find("demo").is_err());
         let mut update = renewed_config(2, "right-file");
-        update.fields =
-            &[&["access_token"], &["refresh_token"], &["expires_at"]];
+        update.fields.retain(|field| matches!(field.path, ["access_token"] | ["refresh_token"] | ["expires_at"]));
         first_repo
             .clone()
             .save_update(id, update)
