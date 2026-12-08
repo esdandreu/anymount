@@ -405,6 +405,36 @@ impl OneDriveConnector {
     ) -> Result<RedirectAuthorization, AuthorizationError> {
         let redirect = url::Url::parse(redirect_uri)
             .map_err(|_| AuthorizationError::Setup)?;
+        self.begin_redirect_inner(redirect, false)
+    }
+
+    /// Begins a redirect bound to a host-verified HTTP(S) origin.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid redirects and redirects outside the current origin.
+    pub async fn begin_redirect_same_origin(
+        &self,
+        redirect_uri: &str,
+        origin: &str,
+    ) -> Result<RedirectAuthorization, AuthorizationError> {
+        let redirect = url::Url::parse(redirect_uri)
+            .map_err(|_| AuthorizationError::Setup)?;
+        let origin =
+            url::Url::parse(origin).map_err(|_| AuthorizationError::Setup)?;
+        if !matches!(redirect.scheme(), "http" | "https")
+            || redirect.origin() != origin.origin()
+        {
+            return Err(AuthorizationError::Setup);
+        }
+        self.begin_redirect_inner(redirect, true)
+    }
+
+    fn begin_redirect_inner(
+        &self,
+        redirect: url::Url,
+        same_origin: bool,
+    ) -> Result<RedirectAuthorization, AuthorizationError> {
         if redirect.query().is_some()
             || redirect.fragment().is_some()
             || !redirect.username().is_empty()
@@ -415,10 +445,11 @@ impl OneDriveConnector {
         if redirect.scheme() != "https"
             && redirect.scheme() != "anymount"
             && !(redirect.scheme() == "http"
-                && matches!(
-                    redirect.host_str(),
-                    Some("localhost" | "127.0.0.1" | "[::1]")
-                ))
+                && (same_origin
+                    || matches!(
+                        redirect.host_str(),
+                        Some("localhost" | "127.0.0.1" | "[::1]")
+                    )))
         {
             return Err(AuthorizationError::Setup);
         }
@@ -620,6 +651,19 @@ impl OneDriveConnector {
     }
 
     pub async fn poll_device(&self) -> Result<(), AuthorizationError> {
+        self.poll_device_guarded(|| Ok(()), || Ok(())).await
+    }
+
+    /// Checks host ownership before each exchange and before saving the grant.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the authorization stops or the host rejects ownership.
+    pub async fn poll_device_guarded(
+        &self,
+        check: impl Fn() -> Result<(), AuthorizationError>,
+        before_install: impl FnOnce() -> Result<(), AuthorizationError>,
+    ) -> Result<(), AuthorizationError> {
         let (device_code, expires_at, receiver, interval, epoch, client_id) = {
             let mut state = self.0.state.lock().expect("session state");
             let Some(Attempt::Device {
@@ -664,6 +708,7 @@ impl OneDriveConnector {
                 if self.0.runtime.now() >= expires_at {
                     return Err(AuthorizationError::Expired);
                 }
+                check()?;
                 guard.next_interval = None;
                 let result = self
                     .exchange_device_token(device_code.secret(), client_id)
@@ -693,11 +738,18 @@ impl OneDriveConnector {
             Either::Left(_) => return Err(AuthorizationError::Cancelled),
             Either::Right((result, _)) => result,
         };
+        {
+            let mut state = self.0.state.lock().expect("session state");
+            if state.epoch != epoch {
+                return Err(AuthorizationError::Cancelled);
+            }
+            state.attempt = None;
+        }
+        before_install()?;
         let mut state = self.0.state.lock().expect("session state");
         if state.epoch != epoch {
             return Err(AuthorizationError::Cancelled);
         }
-        state.attempt = None;
         install(&mut state, result?, false, self.0.runtime.now());
         Ok(())
     }
@@ -761,7 +813,8 @@ impl OneDriveConnector {
             false
         }
     }
-    async fn settle_renewal(&self) {
+    /// Waits for any active credential renewal to finish.
+    pub async fn settle_renewal(&self) {
         let flight = self
             .0
             .state

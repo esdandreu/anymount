@@ -6,6 +6,7 @@ use crate::domain::{
     Driver, Mount, MountError, StartWriteFileError, Storage, StoragePath,
     WriteFileError,
 };
+use crate::drivers::browser::OneDriveBrowserApi;
 use futures::io::AsyncWriteExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -25,6 +26,27 @@ impl BrowserDriverApi {
         Self {
             driver: BrowserDriver::default(),
         }
+    }
+
+    /// Mounts a workspace sharing the host's existing OneDrive authorization.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SignInRequiredError` when the connector has no credentials.
+    pub fn mount_onedrive(
+        &self,
+        name: String,
+        path: String,
+        authorization: &OneDriveBrowserApi,
+    ) -> Result<(), JsValue> {
+        let storage = authorization.connector().connect().map_err(|_| {
+            let error = js_sys::Error::new("sign-in is required");
+            error.set_name("SignInRequiredError");
+            JsValue::from(error)
+        })?;
+        self.driver
+            .register(name, PathBuf::from(path), Rc::new(storage), None);
+        Ok(())
     }
 
     /// Selects a directory and registers it as a browser workspace.
@@ -158,9 +180,15 @@ impl BrowserDriverApi {
         name: String,
         file_name: String,
     ) -> Result<String, JsValue> {
-        let path = StoragePath::try_from(PathBuf::from(file_name))
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
         let storage = self.workspace(&name)?;
+        let path = if storage.handle.is_some() {
+            StoragePath::try_from(PathBuf::from(file_name))
+                .map_err(|error| JsValue::from_str(&error.to_string()))?
+        } else {
+            crate::drivers::browser::one_drive_browser_api::storage_path(
+                &file_name,
+            )?
+        };
         let mut writer = Vec::new();
         let mut offset = 0;
         loop {
@@ -168,7 +196,13 @@ impl BrowserDriverApi {
             let count = storage
                 .read_file_at(path.clone(), &mut writer, offset..end)
                 .await
-                .map_err(|error| JsValue::from_str(&error.to_string()))?;
+                .map_err(|error| {
+                    if storage.handle.is_some() {
+                        JsValue::from_str(&error.to_string())
+                    } else {
+                        crate::drivers::browser::one_drive_browser_api::read_file_error(error)
+                    }
+                })?;
             offset += count;
             if count < 65536 {
                 break;
@@ -192,20 +226,20 @@ impl BrowserDriverApi {
         let path = StoragePath::try_from(PathBuf::from(file_name))
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         let workspace = self.workspace(&name)?;
-        let mut session = workspace
+        let mut connector = workspace
             .start_write_file(path)
             .await
             .map_err(start_write_file_js_error)?;
         let result = async {
-            session
+            connector
                 .write_all(value.as_bytes())
                 .await
                 .map_err(WriteFileError::from)?;
-            session.finish().await
+            connector.finish().await
         }
         .await;
         if result.is_err() {
-            let _ = session.abort().await;
+            let _ = connector.abort().await;
         }
         result.map_err(write_js_error)
     }
@@ -287,6 +321,30 @@ mod tests {
     use super::*;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    async fn local_read_errors_remain_strings_and_disconnect_on_denial() {
+        let handle = js_sys::Function::new_no_args(
+            "return { queryPermission: async () => 'granted', getFileHandle: async () => { throw new DOMException('denied', 'NotAllowedError'); } }",
+        ).call0(&JsValue::NULL).expect("handle");
+        let api = BrowserDriverApi::new();
+        assert!(
+            api.restore_workspace("local".into(), "local".into(), handle)
+                .await
+                .expect("restore")
+        );
+        let error = api
+            .read_text("local".into(), "../outside".into())
+            .await
+            .expect_err("invalid path");
+        assert!(error.as_string().is_some());
+        let error = api
+            .read_text("local".into(), "denied".into())
+            .await
+            .expect_err("denied");
+        assert_eq!(error.as_string().as_deref(), Some("permission denied"));
+        assert!(!api.is_connected("local".into()).expect("status"));
+    }
 
     #[wasm_bindgen_test]
     fn operation_errors_preserve_names_and_messages() {
