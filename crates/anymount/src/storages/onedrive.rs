@@ -191,7 +191,7 @@ impl OneDriveStorage {
     ) -> Result<oauth2::HttpResponse, AuthorizationError> {
         let credential = self.connector.request_credentials(None).await?;
         let response = self
-            .get(url, Some(credential.token.as_ref()), None, None)
+            .get_graph_metadata(url, credential.token.as_ref())
             .await?;
         if response.status() != 401 {
             return Ok(response);
@@ -201,7 +201,7 @@ impl OneDriveStorage {
             .request_credentials(Some(credential.generation))
             .await?;
         let response = self
-            .get(url, Some(credential.token.as_ref()), None, None)
+            .get_graph_metadata(url, credential.token.as_ref())
             .await?;
         if response.status() == 401 {
             self.connector.reject_credentials(credential.generation);
@@ -209,26 +209,15 @@ impl OneDriveStorage {
         }
         Ok(response)
     }
-    async fn get(
+    async fn get_graph_metadata(
         &self,
         url: &str,
-        bearer: Option<&str>,
-        range: Option<&str>,
-        prefix_limit: Option<usize>,
+        token: &str,
     ) -> Result<oauth2::HttpResponse, AuthorizationError> {
-        let mut builder =
-            oauth2::http::Request::builder().uri(url).method("GET");
-        if let Some(token) = bearer {
-            builder =
-                builder.header("Authorization", format!("Bearer {token}"));
-        }
-        if let Some(range) = range {
-            builder = builder.header("Range", range);
-        }
-        if let Some(limit) = prefix_limit {
-            builder = builder.extension(limit);
-        }
-        let request = builder
+        let request = oauth2::http::Request::builder()
+            .uri(url)
+            .method("GET")
+            .header("Authorization", format!("Bearer {token}"))
             .body(Vec::new())
             .map_err(|_| AuthorizationError::Setup)?;
         self.connector.runtime().request(request).await
@@ -527,18 +516,8 @@ impl Storage for OneDriveStorage {
                     message: "server ignored range request".into(),
                 });
             }
-            let partial = if status == 206 {
-                content_range(response.headers())?
-                    .map(|value| {
-                        partial_range(value, offset, end)
-                            .ok_or_else(invalid_content_range)
-                    })
-                    .transpose()?
-            } else {
-                None
-            };
-            let mut body = response.into_body();
             if status == 200 {
+                let mut body = response.into_body();
                 let mut remaining = range.end;
                 while remaining > 0 {
                     let Some(chunk) = body.next().await else {
@@ -561,9 +540,14 @@ impl Storage for OneDriveStorage {
                 }
                 break;
             }
-            let limit =
-                partial.map_or(end - offset, |(length, _)| length) as usize;
-            let mut bytes = Vec::new();
+            let value = content_range(response.headers())?.ok_or_else(|| ReadFileAtError::Unknown {
+                message: "OneDrive partial response is missing an exposed Content-Range header".into(),
+            })?;
+            let (length, total) = partial_range(value, offset, end)
+                .ok_or_else(invalid_content_range)?;
+            let limit = length as usize;
+            let mut body = response.into_body();
+            let mut bytes = Vec::with_capacity(limit);
             while let Some(chunk) = body.next().await {
                 let chunk = chunk?;
                 if chunk.len() > limit - bytes.len() {
@@ -573,18 +557,15 @@ impl Storage for OneDriveStorage {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            if partial.is_some() && bytes.len() != limit {
+            if bytes.len() != limit {
                 return Err(invalid_content_range());
-            }
-            if bytes.is_empty() {
-                break;
             }
             writer
                 .write_all(&bytes)
                 .await
                 .map_err(ReadFileAtError::Write)?;
             offset += bytes.len() as u64;
-            if partial.is_some_and(|(_, total)| total == Some(offset)) {
+            if total == Some(offset) {
                 break;
             }
         }

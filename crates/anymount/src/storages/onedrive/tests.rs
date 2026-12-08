@@ -920,7 +920,7 @@ async fn browser_compatible_downloads_use_metadata_and_never_forward_bearer_toke
     let owner = connector(&fake);
     let storage = owner.connect().expect("connect");
     fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/secret?ticket=secret-ticket"}));
-    fake.push_body(206, b"abc".to_vec());
+    ranged_response(&fake, 206, "bytes 4-6/7", b"abc");
     let mut writer = BytesWriter::default();
     assert_eq!(
         storage
@@ -998,7 +998,7 @@ async fn expired_download_url_can_be_replaced() {
         200,
         json!({"@microsoft.graph.downloadUrl":"https://download.example/new"}),
     );
-    fake.push_body(206, b"abc".to_vec());
+    ranged_response(&fake, 206, "bytes 0-2/3", b"abc");
     let mut writer = FakeWriter::new();
     assert_eq!(
         storage
@@ -1041,7 +1041,7 @@ async fn range_resumes_short_partials_and_stops_at_confirmed_eof() {
     let storage = connector(&fake).connect().expect("connect");
     download_metadata(&fake);
     ranged_response(&fake, 206, "bytes 2-3/7", b"cd");
-    fake.push_body(206, b"e".to_vec());
+    ranged_response(&fake, 206, "bytes 4-4/7", b"e");
     ranged_response(&fake, 206, "bytes 5-6/7", b"fg");
     let mut writer = FakeWriter::new();
     assert_eq!(
@@ -1069,25 +1069,26 @@ async fn range_resumes_short_partials_and_stops_at_confirmed_eof() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn range_stops_when_empty_or_at_an_unsatisfied_range_beyond_eof() {
-    for empty in [true, false] {
+async fn range_stops_at_eof_and_rejects_a_partial_without_range_evidence() {
+    for missing_range in [true, false] {
         let fake = FakeOAuthRuntime::new(1000);
         let storage = connector(&fake).connect().expect("connect");
         download_metadata(&fake);
         ranged_response(&fake, 206, "bytes 2-3/*", b"cd");
-        if empty {
-            fake.push_body(206, Vec::new());
+        if missing_range {
+            fake.push_body(206, b"ef".to_vec());
         } else {
             ranged_response(&fake, 416, "bytes */4", b"diagnostic");
         }
         let mut writer = FakeWriter::new();
-        assert_eq!(
-            storage
-                .read_file_at(StoragePath::root(), &mut writer, 2..9)
-                .await
-                .expect("range"),
-            2
-        );
+        let result = storage
+            .read_file_at(StoragePath::root(), &mut writer, 2..6)
+            .await;
+        if missing_range {
+            assert!(result.is_err());
+        } else {
+            assert_eq!(result.expect("range"), 2);
+        }
         assert_eq!(writer.flat_bytes(), b"cd");
         assert_eq!(fake.requests().len(), 3);
     }
@@ -1167,7 +1168,7 @@ async fn range_reads_honor_pending_partial_writes_and_current_position() {
         200,
         json!({"@microsoft.graph.downloadUrl":"https://download.example/file"}),
     );
-    fake.push_body(206, b"2345".to_vec());
+    ranged_response(&fake, 206, "bytes 2-5/6", b"2345");
     let mut writer = FakeWriter::new();
     writer.bytes.extend_from_slice(b"prefix:");
     writer.max_write = 1;
@@ -1192,7 +1193,7 @@ async fn range_reads_forward_sink_io_errors_and_zero_writes() {
         let fake = FakeOAuthRuntime::new(1000);
         let storage = connector(&fake).connect().expect("connection");
         fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/file"}));
-        fake.push_body(206, b"2345".to_vec());
+        ranged_response(&fake, 206, "bytes 2-5/6", b"2345");
         let mut writer = FakeWriter::new();
         writer.pending = true;
         writer.max_write = 1;
