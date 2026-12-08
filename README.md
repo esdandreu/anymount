@@ -116,9 +116,10 @@ trait. Each storage implementation defines its own entry type.
 `StorageConfig` holds saved data. `create_connector` creates an independent
 `StorageConnector`; share that handle across connections to share credentials.
 `ConfigDir` lists metadata and opens named configurations under an exclusive
-record lock. The TUI saves credential updates through `ConfigRepository` and
-drains them after native requests stop. Saves preserve unrelated fields, but
-rewriting a YAML or TOML document removes comments.
+record lock; hard-linked configurations cannot be opened for ownership. The TUI
+saves credential updates through `ConfigRepository` and drains them after
+native requests stop. Saves reject conflicting changes to credential fields and
+preserve unrelated fields, but rewriting a YAML or TOML document removes comments.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at
