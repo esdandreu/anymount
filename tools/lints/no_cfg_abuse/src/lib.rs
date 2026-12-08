@@ -283,7 +283,7 @@ fn accepts_only_explicit_exceptions() {
     );
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/config_dir/config_file.rs"),
+            Path::new("crates/anymount/src/config_dir/read_config.rs"),
             "#[cfg(unix)] fn unix() {} #[cfg(windows)] fn windows() {}"
         )
         .unwrap(),
