@@ -109,7 +109,10 @@ impl Mount for WindowsMount {
     }
 
     fn is_connected(&self) -> bool {
-        self.connection.lock().is_some()
+        self.connection
+            .lock()
+            .as_ref()
+            .is_some_and(Connection::is_connected)
     }
 
     async fn connect(&self) -> std::result::Result<(), ConnectMountError> {
