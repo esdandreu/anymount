@@ -429,7 +429,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 [[package]]
 name = "cloud-filter"
 version = "0.0.6"
-source = "git+https://github.com/esdandreu/cloud-filter-rs?rev=05fd104b6579b49a55c583b0d158281fde8f36c8#05fd104b6579b49a55c583b0d158281fde8f36c8"
+source = "git+https://github.com/esdandreu/cloud-filter-rs?rev=23d8f4f5d410cef1fe07757345891775d6a25fff#23d8f4f5d410cef1fe07757345891775d6a25fff"
 dependencies = [
  "flagset",
  "log",

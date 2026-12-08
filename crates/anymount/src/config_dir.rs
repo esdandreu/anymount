@@ -2,11 +2,11 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::domain::{Config, ConfigRepository};
 
-mod config_file;
 mod config_format;
+mod read_config;
 
-use config_file::{ReadConfigError, read_config};
 use config_format::ConfigFormat;
+use read_config::{ReadConfigError, read_config};
 
 /// A configuration repository that reads configuration from files within a
 /// folder. The name of the file determines the name of the configuration.
