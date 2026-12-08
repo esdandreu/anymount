@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::app::MountConfig;
 use anymount::ConfigRepository;
 use anymount::connected_mount::ConnectedMount;
+use anymount::domain::AuthorizationError;
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -37,6 +38,17 @@ impl OwnedConnection {
             Self::Connected(mount) => mount.is_connected(),
             #[cfg(test)]
             Self::Fake(mount) => mount.is_connected(),
+        }
+    }
+
+    fn sign_in_required(&self) -> bool {
+        match self {
+            Self::Connected(mount) => {
+                mount.authorization_error()
+                    == Some(AuthorizationError::SignInRequired)
+            }
+            #[cfg(test)]
+            Self::Fake(_) => false,
         }
     }
 
@@ -79,11 +91,13 @@ impl MountService for AnymountMountService {
                 path: config.path,
                 storage_type: config.storage_type,
                 is_connected: false,
+                sign_in_required: false,
             })
             .collect();
         mounts.extend(self.active_mounts.values().map(|owned| {
             let mut row = owned.config.clone();
             row.is_connected = owned.mount.is_connected();
+            row.sign_in_required = owned.mount.sign_in_required();
             row
         }));
         mounts.sort_by(|a, b| a.name.cmp(&b.name));
@@ -106,6 +120,7 @@ impl MountService for AnymountMountService {
             path: config.path,
             storage_type: config.storage_type,
             is_connected: true,
+            sign_in_required: false,
         };
         self.active_mounts.insert(
             name.to_owned(),
@@ -139,7 +154,7 @@ impl MountService for AnymountMountService {
         let names: Vec<_> = self.active_mounts.keys().cloned().collect();
         for name in names {
             if let Err(error) = self.disconnect(&name).await {
-                errors.push(format!("{name}: {error}"));
+                errors.push(format!("{name}: {error:#}"));
             }
         }
         if errors.is_empty() {
@@ -164,7 +179,11 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    use crate::{app::App, event::AppEvent, test_utils::MockMount};
+    use crate::{
+        app::App,
+        event::{AppEvent, Event},
+        test_utils::MockMount,
+    };
     use anymount::{
         Config, ConfigMetadata, ConfigRepository, LoadedConfig, MountError,
         connected_mount::ConnectError,
@@ -184,6 +203,7 @@ mod tests {
             path: mount.root().to_path_buf(),
             storage_type: "original".to_owned(),
             is_connected: true,
+            sign_in_required: false,
         };
         OwnedMount {
             mount: OwnedConnection::Fake(Box::new(mount)),
@@ -474,22 +494,23 @@ mod tests {
             .insert("workspace".to_owned(), owned(mount));
         let mut app = App::new(service).await.expect("app");
         let sender = app.events.sender();
-        app.running = false;
+        app.events.send(AppEvent::Quit);
         let terminal =
             Terminal::new(TestBackend::new(80, 20)).expect("terminal");
         let mut run = std::pin::pin!(app.run(terminal));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(run.as_mut().poll(&mut cx), Poll::Pending));
-        assert!(sender.send(crate::event::Event::Tick).is_err());
+        assert!(!sender.is_closed());
         assert_eq!(state.drops.get(), 0);
         state.allow_disconnect();
         assert!(matches!(run.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+        assert!(sender.is_closed());
         assert_eq!(state.disconnects.get(), 1);
         assert_eq!(state.drops.get(), 1);
     }
 
     #[tokio::test]
-    async fn regression_exit_retries_failed_owner_and_waits_for_all_owners() {
+    async fn regression_failed_quit_keeps_owner_for_explicit_retry() {
         let (workspace, first) = MockMount::new("workspace", "/workspace");
         let (other, second) = MockMount::new("other", "/other");
         first.failure.set(Some("gated failure"));
@@ -503,29 +524,28 @@ mod tests {
             .insert("other".to_owned(), owned(other));
         let mut app = App::new(service).await.expect("app");
         let sender = app.events.sender();
-        app.mounts_list.select(Some(
-            app.mounts
-                .iter()
-                .position(|row| row.name == "workspace")
-                .unwrap(),
-        ));
-        app.events.send(AppEvent::Disconnect);
         app.events.send(AppEvent::Quit);
         let terminal =
             Terminal::new(TestBackend::new(80, 20)).expect("terminal");
         let mut run = std::pin::pin!(app.run(terminal));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(run.as_mut().poll(&mut cx), Poll::Pending));
-        assert!(sender.send(crate::event::Event::Tick).is_err());
+        assert!(!sender.is_closed());
         assert_eq!(first.drops.get() + second.drops.get(), 0);
         second.allow_disconnect();
-        let result = match run.as_mut().poll(&mut cx) {
-            Poll::Ready(result) => result,
-            Poll::Pending => panic!("cleanup should complete"),
-        };
-        let error = result.expect_err("cleanup should fail").to_string();
-        assert!(error.contains("gated failure"));
+        assert!(matches!(run.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(first.disconnects.get(), 1);
+        assert_eq!(first.drops.get(), 0);
+        assert_eq!(second.disconnects.get(), 1);
+        assert_eq!(second.drops.get(), 1);
+
+        first.failure.set(None);
+        sender
+            .send(Ok(Event::App(AppEvent::Quit)))
+            .expect("retry quit");
+        assert!(matches!(run.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
         assert_eq!(first.disconnects.get(), 2);
         assert_eq!(second.disconnects.get(), 1);
+        assert_eq!(first.drops.get(), 1);
     }
 }

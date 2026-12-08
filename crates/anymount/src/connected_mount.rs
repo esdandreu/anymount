@@ -1,9 +1,9 @@
 //! Hosts native mounts and persists changes to their shared credentials.
 
 use crate::domain::{
-    Authorization, ConfigRecordId, ConfigRepository, ConnectMountError,
-    DisconnectMountError, LoadedConfig, Mount, SaveCredentialsError,
-    StorageConnector, UnregisterMountError,
+    Authorization, AuthorizationError, ConfigRecordId, ConfigRepository,
+    ConnectMountError, DisconnectMountError, LoadedConfig, Mount,
+    SaveCredentialsError, StorageConnector, UnregisterMountError,
 };
 use std::{io, sync::Arc, thread, time::Duration};
 use tokio::sync::{mpsc, oneshot};
@@ -28,7 +28,8 @@ impl ConnectedMount {
         repository: Arc<dyn ConfigRepository>,
     ) -> Result<Self, ConnectError> {
         record.ensure_mount_ownership()?;
-        let (mount, watch) =
+        let driver = record.create_driver().map_err(crate::MountError::from)?;
+        let (connector, watch) =
             match (record.record_id(), record.connector().authorization()) {
                 (Some(id), Some(_)) => {
                     let (guard, callbacks_stopped) = oneshot::channel::<()>();
@@ -39,13 +40,16 @@ impl ConnectedMount {
                         callbacks_stopped,
                     )?;
                     (
-                        crate::config_dir::mount_with_guard(record, guard)
-                            .await?,
+                        crate::config_dir::connector_with_guard(record, guard),
                         Some(watch),
                     )
                 }
-                _ => (crate::mount(record).await?, None),
+                _ => (Arc::clone(record.connector()), None),
             };
+        let mount = driver
+            .mount(&record.metadata(), connector)
+            .await
+            .map_err(crate::MountError::from)?;
         if !mount.is_connected() {
             mount.connect().await?;
         }
@@ -64,6 +68,15 @@ impl ConnectedMount {
                 .mount
                 .as_ref()
                 .is_some_and(|mount| mount.is_connected())
+    }
+
+    /// Reports the latest credential renewal failure without starting a request.
+    pub fn authorization_error(&self) -> Option<AuthorizationError> {
+        self.watch
+            .as_ref()?
+            .connector
+            .authorization()?
+            .renewal_error()
     }
 
     /// Allows the next request to retry a temporary credential renewal failure.

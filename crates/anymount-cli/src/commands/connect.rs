@@ -1,4 +1,6 @@
 use anymount::connected_mount::{ConnectedMount, disconnect_all};
+use anymount::domain::AuthorizationError;
+use anymount::drivers::native_signal::NativeSignal;
 use anymount::{ConfigDir, ConfigRepository};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::eyre;
@@ -7,9 +9,12 @@ use std::{
     io::{self, BufRead, IsTerminal},
     sync::Arc,
     thread,
+    time::Duration,
 };
 
-/// Connects configured mounts until the user presses Ctrl-C.
+use super::diagnostic;
+
+/// Connects configured mounts until the process receives a shutdown signal.
 #[derive(Args, Debug, Clone)]
 pub struct ConnectCommand {
     /// Connect all configured drivers.
@@ -32,6 +37,7 @@ impl ConnectCommand {
         &self,
         config_dir: Option<std::path::PathBuf>,
     ) -> color_eyre::Result<()> {
+        let mut signals = NativeSignal::new()?;
         let repository: Arc<dyn ConfigRepository> = Arc::new(
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new),
         );
@@ -40,16 +46,29 @@ impl ConnectCommand {
             return Err(eyre!("no configured mounts"));
         }
         let mut mounts = Vec::with_capacity(configurations.len());
-        let interrupt = tokio::signal::ctrl_c();
-        tokio::pin!(interrupt);
+        let mut announced = vec![false; configurations.len()];
+        let mut status = tokio::time::interval(Duration::from_secs(1));
+        status.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let result: color_eyre::Result<()> = async {
+            let interrupt = signals.recv();
+            tokio::pin!(interrupt);
             for name in &configurations {
                 let record = repository.find(name)?;
-                let (mount, signal) = start_or_interrupt(
-                    ConnectedMount::connect(&record, Arc::clone(&repository)),
-                    &mut interrupt,
-                )
-                .await?;
+                let start = async {
+                    let connection =
+                        ConnectedMount::connect(&record, Arc::clone(&repository));
+                    tokio::pin!(connection);
+                    loop {
+                        tokio::select! {
+                            result = &mut connection => break result,
+                            _ = status.tick(), if !mounts.is_empty() => {
+                                report_sign_in_required(&configurations, &mounts, &mut announced);
+                            }
+                        }
+                    }
+                };
+                let (mount, signal) =
+                    start_or_interrupt(start, &mut interrupt).await?;
                 if let Some(mount) = mount {
                     mounts.push(mount);
                 }
@@ -57,31 +76,42 @@ impl ConnectCommand {
                     signal?;
                     return Ok(());
                 }
-                eprintln!("Connected '{}'. Press Ctrl-C to disconnect.", name);
+                diagnostic(format_args!(
+                    "Connected '{name}'. Press Ctrl-C to disconnect."
+                ));
             }
             let mut retries = renewal_requests()?;
             loop {
                 tokio::select! {
                     signal = &mut interrupt => break Ok(signal?),
+                    _ = status.tick() => {
+                        report_sign_in_required(&configurations, &mounts, &mut announced);
+                    }
                     Some(()) = retries.recv() => {
                         let count = mounts.iter().filter(|mount| mount.retry_renewal()).count();
                         if count == 0 {
-                            eprintln!("No temporary credential failures to retry.");
+                            diagnostic(format_args!("No temporary credential failures to retry."));
                         } else {
-                            eprintln!("The next request will retry credentials on {count} mount(s).");
+                            diagnostic(format_args!("The next request will retry credentials on {count} mount(s)."));
                         }
                     }
                 }
             }
         }
         .await;
-        let cleanup = disconnect_all(&mut mounts).await;
+        let cleanup = retry_cleanup(
+            async || disconnect_all(&mut mounts).await,
+            async || signals.recv().await,
+            Duration::from_secs(1),
+        )
+        .await;
         match (result, cleanup) {
             (Ok(()), Ok(())) => Ok(()),
             (Err(error), Ok(())) => Err(error),
-            (Ok(()), Err(error)) => Err(error.into()),
+            (Ok(()), Err(error)) => Err(color_eyre::Report::new(error)
+                .wrap_err("cleanup abandoned by signal")),
             (Err(error), Err(cleanup)) => {
-                Err(eyre!("{error:#}; cleanup also failed: {cleanup}"))
+                Err(eyre!("{error:#}; cleanup abandoned by signal: {cleanup}"))
             }
         }
     }
@@ -106,6 +136,23 @@ impl ConnectCommand {
     }
 }
 
+fn report_sign_in_required(
+    names: &[String],
+    mounts: &[ConnectedMount],
+    announced: &mut [bool],
+) {
+    for ((name, mount), announced) in names.iter().zip(mounts).zip(announced) {
+        let required = mount.authorization_error()
+            == Some(AuthorizationError::SignInRequired);
+        if required && !*announced {
+            diagnostic(format_args!(
+                "Mount '{name}' requires sign-in. Press Ctrl-C to disconnect, run `anymount auth {name:?}` with the same configuration directory, then reconnect."
+            ));
+        }
+        *announced = required;
+    }
+}
+
 fn renewal_requests() -> io::Result<tokio::sync::mpsc::Receiver<()>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     if io::stdin().is_terminal() {
@@ -120,9 +167,9 @@ fn renewal_requests() -> io::Result<tokio::sync::mpsc::Receiver<()>> {
                     }
                 }
             })?;
-        eprintln!(
+        diagnostic(format_args!(
             "Type r and press Enter to retry temporary credential failures."
-        );
+        ));
     }
     Ok(receiver)
 }
@@ -145,6 +192,56 @@ async fn start_or_interrupt<T, E>(
             Ok((mount, Some(signal)))
         }
         result = &mut tracked => Ok((Some(result?), None)),
+    }
+}
+
+async fn retry_cleanup<E>(
+    mut cleanup: impl AsyncFnMut() -> Result<(), E>,
+    mut signal: impl AsyncFnMut() -> io::Result<()>,
+    retry_delay: Duration,
+) -> Result<(), E> {
+    let Err(mut error) = cleanup().await else {
+        return Ok(());
+    };
+
+    // Discard signals that arrived before we offered the option to abandon.
+    let mut listening = loop {
+        tokio::select! {
+            biased;
+            result = signal() => {
+                if result.is_err() {
+                    break false;
+                }
+            }
+            () = std::future::ready(()) => break true,
+        }
+    };
+    if listening {
+        diagnostic(format_args!(
+            "Cleanup failed; retrying. Press Ctrl-C again to abandon cleanup."
+        ));
+    } else {
+        diagnostic(format_args!("Cleanup failed; retrying."));
+    }
+
+    loop {
+        let delay = tokio::time::sleep(retry_delay);
+        tokio::pin!(delay);
+        tokio::select! {
+            biased;
+            result = signal(), if listening => {
+                if result.is_ok() {
+                    return Err(error);
+                }
+                listening = false;
+                delay.await;
+            }
+            () = &mut delay => {}
+        }
+        match cleanup().await {
+            Ok(()) => return Ok(()),
+            Err(retry_error) => error = retry_error,
+        }
     }
 }
 
@@ -219,6 +316,57 @@ mod tests {
         .expect("interrupted");
         assert!(matches!(result, (None, Some(Ok(())))));
         assert!(!started.get());
+    }
+
+    #[tokio::test]
+    async fn failed_cleanup_retries_without_another_signal() {
+        let attempts = std::cell::Cell::new(0);
+        retry_cleanup(
+            async || {
+                let attempt = attempts.get() + 1;
+                attempts.set(attempt);
+                if attempt == 1 { Err("busy") } else { Ok(()) }
+            },
+            std::future::pending,
+            Duration::ZERO,
+        )
+        .await
+        .expect("second cleanup succeeds");
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn only_a_signal_after_cleanup_failed_abandons_it() {
+        use std::{
+            cell::Cell,
+            future::poll_fn,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let signalled = Cell::new(true);
+        let signal = || {
+            poll_fn(|_| {
+                if signalled.replace(false) {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
+            })
+        };
+        let mut operation = pin!(retry_cleanup(
+            async || Err("busy"),
+            signal,
+            Duration::from_secs(60),
+        ));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(operation.as_mut().poll(&mut context).is_pending());
+        assert!(!signalled.get());
+        signalled.set(true);
+        assert_eq!(
+            operation.as_mut().poll(&mut context),
+            Poll::Ready(Err("busy"))
+        );
     }
 
     #[test]

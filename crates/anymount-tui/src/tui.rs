@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use anymount::ConfigDir;
+use anymount::drivers::native_signal::NativeSignal;
 
 use super::{app::App, mount_service::AnymountMountService};
 
@@ -24,16 +25,18 @@ impl Tui {
     ///
     /// # Errors
     ///
-    /// Returns an error when configuration, terminal setup, or event handling
-    /// fails.
+    /// Returns an error when configuration, terminal setup, event handling, or
+    /// mount teardown fails.
     pub async fn run(self) -> color_eyre::Result<()> {
         color_eyre::install()?;
+        let signal = NativeSignal::new()?;
         let repository = self
             .config_dir
             .map_or_else(ConfigDir::default, ConfigDir::new);
         let service = AnymountMountService::new(repository);
-        let app = App::new(service).await?;
+        let mut app = App::new(service).await?;
         let terminal = ratatui::init();
+        app.events.listen(signal);
         let result = app.run(terminal).await;
         ratatui::restore();
         result

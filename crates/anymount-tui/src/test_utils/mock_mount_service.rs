@@ -6,7 +6,6 @@ pub struct MockMountService {
     pub connected: Vec<String>,
     pub disconnected: Vec<String>,
     pub fail_disconnect: bool,
-    pub fail_list: bool,
     pub fail_shutdown: bool,
 }
 
@@ -17,7 +16,6 @@ impl MockMountService {
             connected: Vec::new(),
             disconnected: Vec::new(),
             fail_disconnect: false,
-            fail_list: false,
             fail_shutdown: false,
         }
     }
@@ -26,9 +24,6 @@ impl MockMountService {
 #[async_trait(?Send)]
 impl MountService for MockMountService {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
-        if self.fail_list {
-            return Err(color_eyre::eyre::eyre!("list failed"));
-        }
         Ok(self.mounts.clone())
     }
 

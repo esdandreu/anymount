@@ -143,7 +143,11 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                 is_platform_test(&predicate)
             }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
+            "crates/anymount/src/drivers/native_signal.rs" => {
+                matches!(&predicate, Meta::Path(p) if p.is_ident("windows") || p.is_ident("unix"))
+            }
             "crates/anymount/src/drivers.rs" => match &predicate {
+                _ if is_not_wasm(&predicate) => true,
                 Meta::NameValue(value) if value.path.is_ident("target_os") => {
                     matches!(&value.value, syn::Expr::Lit(expr) if matches!(&expr.lit, syn::Lit::Str(s) if s.value() == "windows"))
                 }

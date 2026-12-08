@@ -12,7 +12,7 @@ use ratatui::{
     backend::Backend,
     buffer::Buffer,
     layout::Rect,
-    widgets::{Paragraph, StatefulWidget, Widget},
+    widgets::{Paragraph, StatefulWidget, Widget, Wrap},
 };
 
 use super::widgets::{MountItem, MountsList, MountsListState};
@@ -26,6 +26,7 @@ pub struct MountConfig {
     pub storage_type: String,
     /// Whether the mount is currently connected.
     pub is_connected: bool,
+    pub sign_in_required: bool,
 }
 
 /// Application.
@@ -41,6 +42,7 @@ pub struct App<S> {
     service: S,
     last_refresh: Instant,
     error: Option<String>,
+    shutdown_error: Option<color_eyre::Report>,
 }
 
 impl<S> App<S>
@@ -58,6 +60,7 @@ where
             service,
             last_refresh: Instant::now(),
             error: None,
+            shutdown_error: None,
         })
     }
 
@@ -69,7 +72,7 @@ where
     where
         B::Error: Send + Sync + 'static,
     {
-        let result = async {
+        let result: color_eyre::Result<()> = async {
             while self.running {
                 terminal.draw(|frame| {
                     frame.render_widget(&mut self, frame.area())
@@ -79,19 +82,30 @@ where
             Ok(())
         }
         .await;
-        drop(self.events);
-        let cleanup = self.service.shutdown().await;
-        match (result, cleanup) {
-            (Ok(()), result) | (result, Ok(())) => result,
-            (Err(error), Err(cleanup)) => Err(color_eyre::eyre::eyre!(
-                "{error:#}; cleanup also failed: {cleanup:#}"
+        if let Err(error) = result {
+            drop(self.events);
+            return match self.service.shutdown().await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(error.wrap_err(format!(
+                    "mount cleanup also failed: {cleanup:#}"
+                ))),
+            };
+        }
+        match self.shutdown_error {
+            Some(error) => Err(error.wrap_err(
+                "quit without confirming mount teardown or credential saves",
             )),
+            None => Ok(()),
         }
     }
 
     async fn handle_events(&mut self) -> color_eyre::Result<()> {
-        match self.events.next()? {
-            Event::Tick => self.tick().await?,
+        match self.events.next().await? {
+            Event::Tick => {
+                if self.shutdown_error.is_none() {
+                    self.tick().await?;
+                }
+            }
             Event::Crossterm(event) => match event {
                 crossterm::event::Event::Key(key_event)
                     if key_event.kind
@@ -102,9 +116,15 @@ where
                 _ => {}
             },
             Event::App(app_event) => match app_event {
+                AppEvent::Quit => self.quit().await,
+                AppEvent::AbandonShutdown => {
+                    if self.shutdown_error.is_some() {
+                        self.running = false;
+                    }
+                }
+                _ if self.shutdown_error.is_some() => {}
                 AppEvent::SelectPrevious => self.select_previous(),
                 AppEvent::SelectNext => self.select_next(),
-                AppEvent::Quit => self.quit(),
                 AppEvent::Connect => {
                     self.error = self
                         .connect_selected()
@@ -120,9 +140,14 @@ where
                         .map(|error| format!("{error:#}"));
                 }
                 AppEvent::RetryRenewal => {
-                    if let Some(name) = self.selected_mount_name() {
-                        self.error = (!self.service.retry_renewal(&name)).then(|| {
-                            format!("No temporary credential failure to retry for '{name}'.")
+                    if let Some(mount) = self.selected_mount() {
+                        self.error = (!mount.sign_in_required
+                            && !self.service.retry_renewal(&mount.name))
+                        .then(|| {
+                            format!(
+                                "No temporary credential failure to retry for '{}'.",
+                                mount.name
+                            )
                         });
                     }
                 }
@@ -141,6 +166,7 @@ where
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.events.send(AppEvent::Quit)
             }
+            KeyCode::Char('Q') => self.events.send(AppEvent::AbandonShutdown),
             KeyCode::Char('c' | 'C')
                 if key_event.modifiers == KeyModifiers::CONTROL =>
             {
@@ -190,11 +216,14 @@ where
         self.refresh().await
     }
 
-    fn selected_mount_name(&self) -> Option<String> {
+    fn selected_mount(&self) -> Option<&MountConfig> {
         self.mounts_list
             .selected()
             .and_then(|index| self.mounts.get(index))
-            .map(|mount| mount.name.clone())
+    }
+
+    fn selected_mount_name(&self) -> Option<String> {
+        self.selected_mount().map(|mount| mount.name.clone())
     }
 
     async fn refresh(&mut self) -> color_eyre::Result<()> {
@@ -216,9 +245,9 @@ where
         Ok(())
     }
 
-    /// Set running to false to quit the application.
-    fn quit(&mut self) {
-        self.running = false;
+    async fn quit(&mut self) {
+        self.shutdown_error = self.service.shutdown().await.err();
+        self.running = self.shutdown_error.is_some();
     }
 
     /// Selects the next mount row.
@@ -232,8 +261,32 @@ where
     }
 }
 
-impl<S> Widget for &mut App<S> {
+impl<S: MountService> Widget for &mut App<S> {
     fn render(self, area: Rect, buf: &mut Buffer) {
+        if let Some(error) = &self.shutdown_error {
+            Paragraph::new(format!(
+                "Shutdown failed. q / Esc: retry. Shift-Q: abandon and exit \
+                 (unsaved credentials may be lost).\n\n{error:#}"
+            ))
+            .wrap(Wrap { trim: true })
+            .render(area, buf);
+            return;
+        }
+
+        let sign_in_required = self
+            .selected_mount()
+            .filter(|mount| mount.sign_in_required)
+            .or_else(|| {
+                self.mounts.iter().find(|mount| mount.sign_in_required)
+            });
+        let recovery_height = if sign_in_required.is_some() {
+            area.height.min(4)
+        } else {
+            0
+        };
+        let list_height = area
+            .height
+            .saturating_sub(recovery_height + u16::from(self.error.is_some()));
         // TODO if editing render a different component.
         let mounts = self
             .mounts
@@ -248,14 +301,27 @@ impl<S> Widget for &mut App<S> {
         let widget = MountsList {
             mounts: mounts.as_slice(),
         };
-        let list_area = if self.error.is_some() {
-            Rect {
-                height: area.height.saturating_sub(1),
-                ..area
-            }
-        } else {
-            area
+        let list_area = Rect {
+            height: list_height,
+            ..area
         };
+        if let Some(mount) = sign_in_required {
+            let name = &mount.name;
+            Paragraph::new(format!(
+                "Sign-in required for '{name}'. Disconnect (←), run \
+                 `anymount auth NAME` for this mount in another terminal \
+                 using the same config directory, then reconnect (→)."
+            ))
+            .wrap(Wrap { trim: true })
+            .render(
+                Rect {
+                    y: area.y + list_height,
+                    height: recovery_height,
+                    ..area
+                },
+                buf,
+            );
+        }
         StatefulWidget::render(&widget, list_area, buf, &mut self.mounts_list);
         if let Some(error) = &self.error {
             let error_area = Rect {
@@ -282,6 +348,7 @@ mod tests {
             path: PathBuf::from("/tmp/mnt"),
             storage_type: "local".to_owned(),
             is_connected: false,
+            sign_in_required: false,
         }
     }
 
@@ -408,26 +475,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_both_loop_and_cleanup_errors() {
+    async fn reports_both_terminal_and_cleanup_errors() {
         let mut app = App::new(MockMountService::new([mount("First")]))
             .await
             .expect("application");
-        app.service.fail_list = true;
         app.service.fail_shutdown = true;
-        app.last_refresh =
-            std::time::Instant::now() - std::time::Duration::from_secs(2);
         app.events
             .sender()
-            .send(crate::event::Event::Tick)
-            .expect("tick");
+            .send(Err(std::io::Error::other("terminal input failed").into()))
+            .expect("terminal failure");
         let terminal =
             Terminal::new(TestBackend::new(80, 20)).expect("terminal");
-        let error = app
-            .run(terminal)
-            .await
-            .expect_err("loop and cleanup fail")
-            .to_string();
-        assert!(error.contains("list failed"));
+        let error = app.run(terminal).await.expect_err("loop and cleanup fail");
+        assert!(error.is::<std::io::Error>());
+        let error = format!("{error:#}");
+        assert!(error.contains("terminal input failed"));
         assert!(error.contains("shutdown failed"));
         assert!(error.contains("cleanup also failed"));
     }

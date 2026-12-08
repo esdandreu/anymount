@@ -125,6 +125,11 @@ pub trait Authorization {
     /// Cancels only the matching attempt without revoking the existing grant.
     fn cancel(&self, attempt: AuthorizationAttempt);
 
+    /// Reports the latest renewal failure without starting a request.
+    fn renewal_error(&self) -> Option<AuthorizationError> {
+        None
+    }
+
     /// Allows the next operation to retry a completed temporary renewal failure.
     ///
     /// Returns false for active exchanges and unusable grants. The host must

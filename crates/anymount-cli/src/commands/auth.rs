@@ -1,9 +1,18 @@
-use std::io::Write;
-use std::path::PathBuf;
+use std::{
+    future::Future,
+    io::{self, Write},
+    path::PathBuf,
+    time::Duration,
+};
 
 use anymount::ConfigDir;
-use anymount::domain::{ConfigRepository, DeviceAuthorization};
+use anymount::domain::{
+    ConfigRepository, DeviceAuthorization, SaveCredentialsError,
+};
+use anymount::drivers::native_signal::NativeSignal;
 use color_eyre::eyre::eyre;
+
+use super::diagnostic;
 
 /// Authorizes an existing named storage configuration.
 #[derive(clap::Args, Debug, Clone)]
@@ -17,6 +26,9 @@ impl AuthCommand {
         &self,
         config_dir: Option<PathBuf>,
     ) -> color_eyre::Result<()> {
+        let mut signals = NativeSignal::new()?;
+        let interrupt = signals.recv();
+        tokio::pin!(interrupt);
         let repository =
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new);
         let record = repository.find(&self.name)?;
@@ -28,40 +40,57 @@ impl AuthCommand {
             .record_id()
             .map(AsRef::as_ref)
             .ok_or_else(|| eyre!("no repository record for '{}'", self.name))?;
-        let device = authorization.begin_device().await?;
-        write_instructions(&mut std::io::stderr().lock(), &device)?;
+        let authorize = async {
+            let device = authorization.begin_device().await?;
+            write_instructions(&mut io::stderr().lock(), &device)?;
+            authorization.poll_device().await?;
+            Ok::<_, color_eyre::Report>(())
+        };
         tokio::select! {
-            result = authorization.poll_device() => result?,
-            result = tokio::signal::ctrl_c() => {
-                result?;
+            biased;
+            result = &mut interrupt => {
                 authorization.cancel();
+                result?;
                 return Err(eyre!("authorization cancelled"));
             }
+            result = authorize => result?,
         }
-        let mut saved_generation = 0;
-        loop {
-            match repository
-                .save_credentials(record_id, saved_generation)
-                .await
-            {
-                Ok(Some(generation)) => saved_generation = generation,
-                Ok(None) => break,
-                Err(_) => {
-                    eprintln!(
-                        "Sign-in succeeded but saving failed; retrying the retained credentials. Ctrl-C to stop."
-                    );
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
-                        result = tokio::signal::ctrl_c() => {
-                            result?;
-                            return Err(eyre!("credentials remain unsaved"));
-                        }
+        save_credentials(
+            |generation| repository.save_credentials(record_id, generation),
+            &mut interrupt,
+        )
+        .await?;
+        diagnostic(format_args!("Credentials saved for '{}'.", self.name));
+        Ok(())
+    }
+}
+
+async fn save_credentials<F>(
+    mut save: impl FnMut(u64) -> F,
+    mut interrupt: impl Future<Output = io::Result<()>> + Unpin,
+) -> color_eyre::Result<()>
+where
+    F: Future<Output = Result<Option<u64>, SaveCredentialsError>>,
+{
+    let mut saved_generation = 0;
+    loop {
+        match save(saved_generation).await {
+            Ok(Some(generation)) => saved_generation = generation,
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                diagnostic(format_args!(
+                    "Sign-in succeeded but saving failed; retrying the retained credentials. Ctrl-C to stop."
+                ));
+                tokio::select! {
+                    biased;
+                    result = &mut interrupt => {
+                        result?;
+                        return Err(eyre!("credentials remain unsaved"));
                     }
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
             }
         }
-        eprintln!("Credentials saved for '{}'.", self.name);
-        Ok(())
     }
 }
 
@@ -87,6 +116,53 @@ fn write_instructions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupt_during_failed_save_waits_for_the_write() {
+        use std::{
+            cell::Cell,
+            future::poll_fn,
+            pin::pin,
+            task::{Context, Poll, Waker},
+        };
+
+        let attempts = Cell::new(0);
+        let save_finished = Cell::new(false);
+        let signalled = Cell::new(false);
+        let save = |_| {
+            attempts.set(attempts.get() + 1);
+            poll_fn(|_| {
+                if save_finished.get() {
+                    Poll::Ready(Err(SaveCredentialsError))
+                } else {
+                    Poll::Pending
+                }
+            })
+        };
+        let mut interrupt = pin!(poll_fn(|_| {
+            if signalled.get() {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
+        }));
+        let mut operation = pin!(save_credentials(save, &mut interrupt));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(operation.as_mut().poll(&mut context).is_pending());
+        signalled.set(true);
+        assert!(operation.as_mut().poll(&mut context).is_pending());
+        save_finished.set(true);
+        let Poll::Ready(result) = operation.as_mut().poll(&mut context) else {
+            panic!("pending interrupt should stop retries");
+        };
+        assert_eq!(
+            result
+                .expect_err("the credentials could not be saved")
+                .to_string(),
+            "credentials remain unsaved"
+        );
+        assert_eq!(attempts.get(), 1);
+    }
 
     #[test]
     fn displays_device_instructions_without_synthesizing_a_complete_url() {

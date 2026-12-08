@@ -42,16 +42,15 @@ impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
     }
 }
 
-pub async fn mount_with_guard(
+/// Retains a guard for as long as a driver holds this connector.
+pub fn connector_with_guard(
     record: &LoadedConfig,
     guard: impl RuntimeBounds + 'static,
-) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
-    record
-        .mount_using(Arc::new(OwnedConnector {
-            inner: Arc::clone(record.connector()),
-            _guard: guard,
-        }))
-        .await
+) -> Arc<dyn StorageConnector> {
+    Arc::new(OwnedConnector {
+        inner: Arc::clone(record.connector()),
+        _guard: guard,
+    })
 }
 
 struct Record {
@@ -375,7 +374,15 @@ mod tests {
             .find("workspace")
             .expect("unowned attempt did not acquire the record")
             .with_test_driver(Box::new(NoOpDriverConfig));
-        assert!(owned.mount().await.is_ok());
+        assert!(matches!(
+            owned.mount().await,
+            Err(MountError::RequiresCredentialWatch)
+        ));
+        let mut mounted =
+            ConnectedMount::connect(&owned, Arc::new(repository.clone()))
+                .await
+                .expect("watched mount");
+        mounted.disconnect().await.expect("drain watched mount");
     }
 
     #[tokio::test]

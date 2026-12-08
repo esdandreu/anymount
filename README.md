@@ -148,8 +148,10 @@ Native authorization and mounts hold exclusive ownership of the configuration
 until pending requests and saves finish. Failed renewal results remain shared.
 To retry a temporary failure without remounting, press `r` on the selected
 mount in the TUI, or type `r` and press Enter in an interactive `connect`
-session. The next storage request attempts the exchange. Requests have a
-60-second deadline.
+session. The next storage request attempts the exchange. If sign-in is required,
+disconnect the mount, run `auth NAME` using the same configuration directory,
+then reconnect. On Unix, `connect` handles both Ctrl-C and SIGTERM. Failed
+cleanup retains the owner for retry; abandoning it can leave credentials unsaved.
 Ambiguous exchanges are never replayed automatically. A restart can require
 fresh sign-in when rotated credentials were not saved.
 

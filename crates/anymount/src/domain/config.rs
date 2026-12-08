@@ -181,20 +181,27 @@ impl LoadedConfig {
     pub async fn mount(
         &self,
     ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
-        self.mount_using(Arc::clone(&self.connector)).await
-    }
-
-    pub async fn mount_using(
-        &self,
-        connector: Arc<dyn StorageConnector>,
-    ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
         self.ensure_mount_ownership()?;
-        let driver =
-            crate::drivers::init_driver(self.config.driver.as_deref())?;
-        driver
-            .mount(&self.metadata(), connector)
+        if SAVED_MOUNT_REQUIRES_OWNERSHIP
+            && self.connector.authorization().is_some()
+        {
+            return Err(crate::mount::MountError::RequiresCredentialWatch);
+        }
+        self.create_driver()?
+            .mount(&self.metadata(), Arc::clone(&self.connector))
             .await
             .map_err(crate::mount::MountError::from)
+    }
+
+    /// Selects the configured driver or the platform default.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the platform does not provide a default driver.
+    pub fn create_driver(
+        &self,
+    ) -> Result<Box<dyn super::Driver>, crate::drivers::NoDefaultDriver> {
+        crate::drivers::init_driver(self.config.driver.as_deref())
     }
 
     /// Returns the connector paired with the saved configuration.

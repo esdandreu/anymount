@@ -625,9 +625,14 @@ async fn access_only_token_remains_usable_until_actual_expiry() {
             .token,
         "opaque-old-access"
     );
+    assert_eq!(crate::domain::Authorization::renewal_error(&owner), None);
     fake.advance(30);
     assert_eq!(
         owner.request_credentials(None).await.err(),
+        Some(AuthorizationError::SignInRequired)
+    );
+    assert_eq!(
+        crate::domain::Authorization::renewal_error(&owner),
         Some(AuthorizationError::SignInRequired)
     );
     assert!(fake.requests().is_empty());
