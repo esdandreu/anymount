@@ -69,7 +69,7 @@ libc = "0.2"
 
 # Windows-specific dependencies
 [target.'cfg(target_os = "windows")'.dependencies]
-cloud-filter = { git = "https://github.com/esdandreu/cloud-filter-rs", rev = "23d8f4f5d410cef1fe07757345891775d6a25fff" }
+cloud-filter = { git = "https://github.com/esdandreu/cloud-filter-rs" }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",
