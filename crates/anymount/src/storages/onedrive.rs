@@ -1,23 +1,20 @@
 //! Implements OneDrive storage and authorization.
 
 mod authorization;
+mod one_drive_config;
 mod token_source;
 
-use authorization::OneDriveAuthorization;
 use chrono::{DateTime, Utc};
 use futures::io::{AsyncWrite, AsyncWriteExt};
-use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+pub use one_drive_config::OneDriveConfig;
+use serde::Deserialize;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use token_source::{OneDriveTokenSource, jwt_expires_at};
+use token_source::OneDriveTokenSource;
 
-use crate::domain::{AuthStorageError, StartedAuthorization};
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError, Storage,
-    StorageConfig, StorageConnector, StoragePath,
+    DirEntry, ReadDirError, ReadFileAtError, Storage, StoragePath,
 };
 
 /// Default buffer (seconds) before token expiry to trigger refresh when not set in config.
@@ -73,27 +70,6 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-#[derive(Debug, Error)]
-enum ConnectError {
-    #[error("{message}")]
-    InvalidConfig { message: &'static str },
-
-    #[error("token access failed")]
-    Token {
-        #[source]
-        source: token_source::Error,
-    },
-}
-
-impl From<ConnectError> for ConnectStorageError {
-    fn from(error: ConnectError) -> Self {
-        Self::Failed {
-            kind: "onedrive",
-            message: error.to_string(),
-        }
-    }
-}
 
 fn response_message(body: &[u8]) -> String {
     String::from_utf8_lossy(body).into_owned()
@@ -220,139 +196,6 @@ impl BearerToken for OneDriveTokenSource {
     fn access_token(&self) -> Result<String> {
         OneDriveTokenSource::access_token(self)
             .map_err(|source| Error::Token { source })
-    }
-}
-
-/// OneDrive storage configuration.
-///
-/// At least one of `access_token` or `refresh_token` must be set. If only
-/// `access_token` is set it must not be expired. Optional `client_id` defaults
-/// to the built-in Azure app when refreshing. Optional
-/// `token_expiry_buffer_secs` defaults to 60.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct OneDriveConfig {
-    pub root: PathBuf,
-    pub endpoint: String,
-    pub access_token: Option<String>,
-    pub refresh_token: Option<String>,
-    pub client_id: Option<String>,
-    pub token_expiry_buffer_secs: Option<u64>,
-}
-
-impl OneDriveConfig {
-    /// Validates the config and creates the storage.
-    ///
-    /// # Errors
-    ///
-    /// Returns `NotAuthenticated` when credentials are absent. Returns a
-    /// connection failure when the configured credentials are unusable.
-    pub fn connect(
-        mut self,
-    ) -> std::result::Result<OneDriveStorage, ConnectStorageError> {
-        self.validate_credentials()?;
-        let endpoint_len = self.endpoint.trim_end_matches('/').len();
-        self.endpoint.truncate(endpoint_len);
-        let token_source = OneDriveTokenSource::new(
-            self.refresh_token,
-            self.access_token,
-            self.client_id,
-            self.token_expiry_buffer_secs,
-        )
-        .map_err(|source| -> ConnectStorageError {
-            ConnectError::Token { source }.into()
-        })?;
-        Ok(OneDriveStorage {
-            root: self.root,
-            endpoint: self.endpoint,
-            token: Arc::new(token_source),
-            fetch: Arc::new(UreqHttpGet::new()),
-        })
-    }
-
-    fn validate_credentials(
-        &self,
-    ) -> std::result::Result<(), ConnectStorageError> {
-        let has_access = self.access_token.is_some();
-        let has_refresh = self.refresh_token.is_some();
-        if !has_access && !has_refresh {
-            return Err(ConnectStorageError::NotAuthenticated {
-                kind: "onedrive",
-            });
-        }
-        let buffer_secs = self
-            .token_expiry_buffer_secs
-            .unwrap_or(DEFAULT_TOKEN_EXPIRY_BUFFER_SECS);
-        if has_access && !has_refresh {
-            let token = self.access_token.as_deref().ok_or_else(
-                || -> ConnectStorageError {
-                    ConnectError::InvalidConfig {
-                        message: "access_token required",
-                    }
-                    .into()
-                },
-            )?;
-            if let Some(exp) = jwt_expires_at(token) {
-                let now = SystemTime::now();
-                let buffer = Duration::from_secs(buffer_secs);
-                if exp <= now + buffer {
-                    return Err(ConnectError::InvalidConfig {
-                        message: "access_token is expired and no refresh_token provided",
-                    }
-                    .into());
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[typetag::serde(name = "onedrive")]
-impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(OneDriveConnector::new(self.clone()))
-    }
-
-    fn start_authorization(
-        self: Box<Self>,
-    ) -> std::result::Result<Box<dyn StartedAuthorization>, AuthStorageError>
-    {
-        OneDriveAuthorization::start(*self).map(|authorization| {
-            Box::new(authorization) as Box<dyn StartedAuthorization>
-        })
-    }
-}
-
-struct OneDriveConnector {
-    config: OneDriveConfig,
-    storage: Mutex<Option<OneDriveStorage>>,
-}
-
-impl OneDriveConnector {
-    fn new(config: OneDriveConfig) -> Self {
-        Self {
-            config,
-            storage: Mutex::new(None),
-        }
-    }
-
-    fn open(
-        &self,
-    ) -> std::result::Result<OneDriveStorage, ConnectStorageError> {
-        let mut storage = self.storage.lock();
-        if let Some(storage) = storage.as_ref() {
-            self.config.validate_credentials()?;
-            return Ok(storage.clone());
-        }
-        Ok(storage.insert(self.config.clone().connect()?).clone())
-    }
-}
-
-#[async_trait::async_trait(?Send)]
-impl StorageConnector for OneDriveConnector {
-    async fn connect(
-        &self,
-    ) -> std::result::Result<Box<dyn Storage>, ConnectStorageError> {
-        Ok(Box::new(self.open()?))
     }
 }
 
@@ -610,4 +453,291 @@ impl<T: BearerToken, F: HttpGet> Storage for OneDriveStorage<T, F> {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::test_utils::mocks::{BytesWriter, FakeWriter};
+
+    type DefaultStorage = OneDriveStorage<OneDriveTokenSource, UreqHttpGet>;
+
+    fn storage_path(value: impl Into<PathBuf>) -> StoragePath {
+        StoragePath::try_from(value.into())
+            .expect("test storage path should be valid")
+    }
+
+    fn storage_with_response(
+        status: u16,
+        body: &[u8],
+    ) -> OneDriveStorage<StubToken, MockHttpGet> {
+        OneDriveStorage::<StubToken, MockHttpGet> {
+            root: PathBuf::from("/"),
+            endpoint: "https://example.com".into(),
+            token: std::sync::Arc::new(StubToken("test".into())),
+            fetch: std::sync::Arc::new(MockHttpGet {
+                status,
+                body: body.to_vec(),
+            }),
+        }
+    }
+
+    #[test]
+    fn http_status_and_range_body_are_preserved() {
+        use std::io::{Read, Write};
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
+        let address = listener.local_addr().expect("server address");
+        let server = std::thread::spawn(move || {
+            for (status, body) in [
+                ("416 Range Not Satisfiable", Vec::new()),
+                ("200 OK", vec![42u8; 100_000]),
+            ] {
+                let (mut stream, _) =
+                    listener.accept().expect("accept request");
+                let mut request = [0; 2048];
+                let _ = stream.read(&mut request).expect("read request");
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).expect("response headers");
+                let _ = stream.write_all(&body);
+            }
+        });
+        let url = format!("http://{address}/file");
+        let client = UreqHttpGet::new();
+        let (status, _) = client
+            .get(&url, &[("Range", "bytes=0-1")])
+            .expect("status response");
+        assert_eq!(status, 416);
+        let (status, body) = client
+            .get(&url, &[("Range", "bytes=0-1")])
+            .expect("range response");
+        assert_eq!(status, 200);
+        assert_eq!(body.len(), crate::domain::MAX_READ_FILE_AT_RANGE_SIZE + 1);
+        server.join().expect("server thread");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_operations_preserve_unavailable_errors() {
+        let storage = storage_with_response(503, b"temporarily unavailable");
+        assert!(matches!(
+            Storage::read_dir(&storage, StoragePath::root()).await,
+            Err(ReadDirError::Unavailable { message }) if message == "temporarily unavailable"
+        ));
+        assert!(matches!(
+            Storage::read_file_at(&storage, storage_path("file"), &mut BytesWriter(Vec::new()), 0..1).await,
+            Err(ReadFileAtError::Unavailable { message }) if message == "temporarily unavailable"
+        ));
+    }
+
+    #[test]
+    fn path_to_graph_segment() {
+        assert_eq!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from("")),
+            ""
+        );
+        assert_eq!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from(".")),
+            ""
+        );
+        assert_eq!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from("/.")),
+            ""
+        );
+        assert_eq!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from("Docs")),
+            "/Docs"
+        );
+        assert!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from("a/b"))
+                .contains("a")
+        );
+        assert!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from(
+                "Docs\\File.pdf"
+            ))
+            .contains("Docs")
+        );
+        assert!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from(
+                "La Desertica.pdf"
+            ))
+            .contains("%20")
+        );
+        assert!(
+            DefaultStorage::path_to_graph_segment(&PathBuf::from("a/b/c"))
+                .contains("a")
+        );
+    }
+
+    #[test]
+    fn parse_last_modified_valid() {
+        let t = parse_last_modified("2024-01-01T00:00:00Z");
+        assert!(t > UNIX_EPOCH);
+    }
+
+    #[test]
+    fn parse_last_modified_invalid() {
+        let t = parse_last_modified("not-a-date");
+        assert_eq!(t, UNIX_EPOCH);
+    }
+
+    #[test]
+    fn parse_last_modified_empty() {
+        let t = parse_last_modified("");
+        assert_eq!(t, UNIX_EPOCH);
+    }
+
+    struct StubToken(String);
+
+    // private test util: Supplies a token in OneDrive tests.
+    impl BearerToken for StubToken {
+        fn access_token(&self) -> Result<String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct MockHttpGet {
+        status: u16,
+        body: Vec<u8>,
+    }
+
+    // private test util: Supplies HTTP responses in OneDrive tests.
+    impl HttpGet for MockHttpGet {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+        ) -> Result<(u16, Vec<u8>)> {
+            Ok((self.status, self.body.clone()))
+        }
+    }
+
+    #[test]
+    fn read_dir_returns_entry_from_mock() {
+        let list_json = br#"{"value":[{"name":"f.txt","size":100,"lastModifiedDateTime":"2024-01-01T00:00:00Z"}]}"#;
+        let storage = storage_with_response(200, list_json);
+        let iter = storage
+            .read_dir(StoragePath::root())
+            .expect("mock directory listing should succeed");
+        let entries: Vec<_> = iter.collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_name(), "f.txt");
+        assert_eq!(entries[0].size(), Some(100));
+        assert!(!entries[0].is_dir());
+    }
+
+    #[test]
+    fn read_dir_http_failure_returns_list_error() {
+        let storage = storage_with_response(500, b"boom");
+        let result = storage.read_dir(StoragePath::root());
+        let Err(err) = result else {
+            panic!("list should fail")
+        };
+
+        assert!(matches!(err, ReadDirError::Unavailable { .. }));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn async_range_returns_backend_bytes_and_rejects_invalid_ranges() {
+        let storage = storage_with_response(206, &[1, 2, 3]);
+        let path = storage_path("f");
+        let mut writer = FakeWriter::new();
+        let count =
+            Storage::read_file_at(&storage, path.clone(), &mut writer, 10..12)
+                .await
+                .expect("range");
+        assert_eq!(count, 2);
+        assert_eq!(writer.flat_bytes(), [1, 2]);
+        assert!(
+            Storage::read_file_at(&storage, path, &mut writer, 2..1)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn range_reads_honor_pending_partial_writes_and_current_position() {
+        let storage = storage_with_response(206, b"2345");
+        let mut writer = FakeWriter::new();
+        writer.bytes.extend_from_slice(b"prefix:");
+        writer.max_write = 1;
+        writer.pending = true;
+        let count = Storage::read_file_at(
+            &storage,
+            storage_path("file"),
+            &mut writer,
+            2..6,
+        )
+        .await
+        .expect("range");
+        assert_eq!(count, 4);
+        assert_eq!(writer.flat_bytes(), b"prefix:2345");
+        assert_eq!(writer.pending_polls, 4);
+        assert_eq!((writer.flushes, writer.closes), (0, 0));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn range_reads_forward_sink_io_errors_and_zero_writes() {
+        let storage = storage_with_response(206, b"2345");
+        for zero in [false, true] {
+            let mut writer = FakeWriter::new();
+            writer.pending = true;
+            writer.max_write = 1;
+            let expected = if zero {
+                writer.zero_after = Some(2);
+                std::io::ErrorKind::WriteZero
+            } else {
+                writer.fail_after = Some(2);
+                std::io::ErrorKind::PermissionDenied
+            };
+            let error = Storage::read_file_at(
+                &storage,
+                storage_path("file"),
+                &mut writer,
+                2..6,
+            )
+            .await
+            .expect_err("sink failure");
+            let ReadFileAtError::Write(error) = error else {
+                panic!("expected sink I/O error")
+            };
+            assert_eq!(error.kind(), expected);
+            assert_eq!(writer.flat_bytes(), b"23");
+            assert_eq!((writer.flushes, writer.closes), (0, 0));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_file_at_writes_exact_range_from_mock() {
+        let body: Vec<u8> = (0..5000).map(|i| (i % 256) as u8).collect();
+        let storage = OneDriveStorage::<StubToken, MockHttpGet> {
+            root: PathBuf::from("/"),
+            endpoint: "https://example.com".into(),
+            token: std::sync::Arc::new(StubToken("test".into())),
+            fetch: std::sync::Arc::new(MockHttpGet {
+                status: 206,
+                body: body.clone(),
+            }),
+        };
+        let mut writer = FakeWriter::new();
+        storage
+            .read_file_at(storage_path("f"), &mut writer, 0..5000)
+            .await
+            .expect("mock range read should succeed");
+        assert_eq!(writer.total_bytes(), 5000);
+        assert_eq!(writer.flat_bytes(), body);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_file_at_caps_at_range_when_mock_returns_more() {
+        let body: Vec<u8> = (0..10_000).map(|i| (i % 256) as u8).collect();
+        let storage = OneDriveStorage::<StubToken, MockHttpGet> {
+            root: PathBuf::from("/"),
+            endpoint: "https://example.com".into(),
+            token: std::sync::Arc::new(StubToken("test".into())),
+            fetch: std::sync::Arc::new(MockHttpGet { status: 206, body }),
+        };
+        let mut writer = FakeWriter::new();
+        storage
+            .read_file_at(storage_path("f"), &mut writer, 0..5000)
+            .await
+            .expect("mock range read should succeed");
+        assert_eq!(writer.total_bytes(), 5000);
+    }
+}
