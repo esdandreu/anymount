@@ -1,7 +1,8 @@
 [lint]
 description = "Run custom Rust lints"
 depends = ["lint:build"]
-run = "cargo dylint --all --no-build"
+env = { DYLINT_LIBRARY_PATH = "{{ config_root }}/target/lint-libraries/dylint" }
+run = "cargo dylint --all --no-metadata"
 
 ["lint:test"]
 description = "Test custom Rust lints"
@@ -38,16 +39,14 @@ case "$host" in
   *) extension=so ;;
 esac
 toolchain="nightly-2026-08-20-$host"
-cache="target/dylint/libraries/$toolchain/release"
 staging="target/lint-libraries/dylint"
 rm -rf "$staging"
-mkdir -p "$cache" "$staging"
+mkdir -p "$staging"
 for library in target/lint-libraries/release/lib*.$extension; do
   filename=${library##*/}
   name=${filename#lib}
   name=${name%.$extension}
   suffixed="lib$name@$toolchain.$extension"
-  cp "$library" "$cache/$suffixed"
   cp "$library" "$staging/$suffixed"
 done
 '''
@@ -63,15 +62,13 @@ foreach ($manifest in Get-ChildItem 'tools/lints/*/Cargo.toml') {
 $hostTriple = (rustc +nightly-2026-08-20 -vV | Select-String '^host:').ToString().Split(' ')[1]
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $toolchain = "nightly-2026-08-20-$hostTriple"
-$cache = "target/dylint/libraries/$toolchain/release"
 $staging = 'target/lint-libraries/dylint'
 Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force -Path $cache, $staging | Out-Null
+New-Item -ItemType Directory -Force -Path $staging | Out-Null
 $libraries = @(Get-ChildItem 'target/lint-libraries/release/*.dll')
 if ($libraries.Count -eq 0) { throw 'No lint libraries were built' }
 foreach ($library in $libraries) {
   $suffixed = "$($library.BaseName)@$toolchain.dll"
-  Copy-Item $library.FullName "$cache/$suffixed"
   Copy-Item $library.FullName "$staging/$suffixed"
 }
 '''
