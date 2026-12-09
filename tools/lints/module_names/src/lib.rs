@@ -147,6 +147,7 @@ fn expected_file_names(file: &Path, public_items: &[String]) -> Vec<String> {
                 if &item_parent == parent_name {
                     let name = item_parts[prefix_end..].join("_");
                     expected.insert(format!("{name}.rs"));
+                    expected.insert(format!("{parent_name}_{name}.rs"));
                 }
             }
             let suffix = format!("_{parent_name}");
@@ -399,6 +400,11 @@ fn accepts_parent_module_prefix_with_compound_capitalization() {
         "pub struct OneDriveAuthorization;",
     )
     .expect("write authorization module");
+    fs::write(
+        onedrive_dir.join("onedrive_config.rs"),
+        "pub struct OneDriveConfig;",
+    )
+    .expect("write config module");
 
     let issues = validate_module_names(temp_dir.path())
         .expect("validate module names");

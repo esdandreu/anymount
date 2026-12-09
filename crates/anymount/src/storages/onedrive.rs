@@ -1,12 +1,12 @@
 //! Implements OneDrive storage and authorization.
 
 mod authorization;
-mod one_drive_config;
+mod onedrive_config;
 mod token_source;
 
 use chrono::{DateTime, Utc};
 use futures::io::{AsyncWrite, AsyncWriteExt};
-pub use one_drive_config::OneDriveConfig;
+pub use onedrive_config::OneDriveConfig;
 use serde::Deserialize;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
