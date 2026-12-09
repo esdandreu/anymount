@@ -43,7 +43,7 @@ jobs:
             - name: Install custom lint tooling
               run: |
                   rustup toolchain install nightly-2026-08-20 --component rustc-dev --component llvm-tools-preview
-                  cargo install cargo-dylint dylint-link
+                  cargo install --locked --version 6.0.4 cargo-dylint dylint-link
 
             - name: Run mise test task
               run: mise run test
@@ -96,7 +96,7 @@ jobs:
             - name: Install custom lint tooling
               run: |
                   rustup toolchain install nightly-2026-08-20 --component rustc-dev --component llvm-tools-preview
-                  cargo install cargo-dylint dylint-link
+                  cargo install --locked --version 6.0.4 cargo-dylint dylint-link
 
             - name: Run mise test task
               run: mise run test
@@ -152,7 +152,7 @@ jobs:
             - name: Install custom lint tooling
               run: |
                   rustup toolchain install nightly-2026-08-20 --component rustc-dev --component llvm-tools-preview
-                  cargo install cargo-dylint dylint-link
+                  cargo install --locked --version 6.0.4 cargo-dylint dylint-link
 
             - name: Run mise test task
               run: mise run test
