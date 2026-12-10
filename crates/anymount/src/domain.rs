@@ -7,9 +7,11 @@ mod mount;
 mod started_authorization;
 mod storage;
 
+#[doc(inline)]
 pub use authorization::{
-    Authorization, AuthorizationError, CredentialUpdate, DeviceAuthorization,
-    RedirectAuthorization,
+    Authorization, AuthorizationAttempt, AuthorizationError, CredentialField,
+    CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
+    RedirectAuthorization, RedirectAuthorizationFlow,
 };
 pub use config::{Config, MountConfig, StorageConfig};
 pub use config_repository::{ConfigLookupError, ConfigRepository};
