@@ -4,9 +4,9 @@ use super::{
 };
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialEdit, CredentialUpdate,
-    DeviceAuthorization, DeviceAuthorizationFlow, RedirectAuthorization,
-    RedirectAuthorizationFlow, Storage, StorageConnector,
+    ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
+    DeviceAuthorizationFlow, RedirectAuthorization, RedirectAuthorizationFlow,
+    Storage, StorageConnector,
 };
 use crate::drivers::oauth::{OAuthRuntime, RuntimeBounds, RuntimeFuture};
 use futures::{
