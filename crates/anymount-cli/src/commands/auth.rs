@@ -36,24 +36,34 @@ impl AuthCommand {
             record.connector().authorization().ok_or_else(|| {
                 eyre!("this storage does not support OAuth authorization")
             })?;
+        let flow = authorization.device().ok_or_else(|| {
+            eyre!("this storage does not support device-code authorization required by the native CLI")
+        })?;
         let record_id = record
             .record_id()
             .map(AsRef::as_ref)
             .ok_or_else(|| eyre!("no repository record for '{}'", self.name))?;
-        let authorize = async {
-            let device = authorization.begin_device().await?;
-            write_instructions(&mut io::stderr().lock(), &device)?;
-            authorization.poll_device().await?;
-            Ok::<_, color_eyre::Report>(())
-        };
-        tokio::select! {
+        let device = tokio::select! {
             biased;
             result = &mut interrupt => {
-                authorization.cancel();
                 result?;
                 return Err(eyre!("authorization cancelled"));
             }
-            result = authorize => result?,
+            result = flow.begin_device() => result?,
+        };
+        if let Err(error) = write_instructions(&mut io::stderr().lock(), &device)
+        {
+            authorization.cancel(device.attempt);
+            return Err(error.into());
+        }
+        tokio::select! {
+            biased;
+            result = &mut interrupt => {
+                authorization.cancel(device.attempt);
+                result?;
+                return Err(eyre!("authorization cancelled"));
+            }
+            result = flow.poll_device(device.attempt) => result?,
         }
         save_credentials(
             |generation| repository.save_credentials(record_id, generation),
@@ -116,6 +126,7 @@ fn write_instructions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anymount::domain::AuthorizationAttempt;
 
     #[tokio::test]
     async fn interrupt_during_failed_save_waits_for_the_write() {
@@ -167,6 +178,7 @@ mod tests {
     #[test]
     fn displays_device_instructions_without_synthesizing_a_complete_url() {
         let device = DeviceAuthorization {
+            attempt: AuthorizationAttempt::new(1),
             verification_uri: "https://login.example/device".to_owned(),
             user_code: "ABCD-EFGH".to_owned(),
             verification_uri_complete: None,
@@ -185,6 +197,7 @@ mod tests {
     #[test]
     fn displays_only_provider_supplied_complete_url() {
         let device = DeviceAuthorization {
+            attempt: AuthorizationAttempt::new(1),
             verification_uri: "https://login.example/device".to_owned(),
             user_code: "ABCD-EFGH".to_owned(),
             verification_uri_complete: Some(
