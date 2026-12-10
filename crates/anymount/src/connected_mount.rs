@@ -1,5 +1,3 @@
-//! Hosts native mounts and persists changes to their shared credentials.
-
 use crate::domain::{
     Authorization, AuthorizationError, ConfigRecordId, ConfigRepository,
     ConnectMountError, DisconnectMountError, LoadedConfig, Mount,
