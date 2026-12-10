@@ -911,24 +911,21 @@ async fn stale_callback_preserves_the_current_persisted_attempt() {
 #[wasm_bindgen_test]
 async fn redirect_does_not_exchange_if_continuation_removal_fails() {
     let fake = FakeOAuthRuntime::new(1_700_000_000);
-    let api = fake_api(&fake, None);
+    let mut api = fake_api(&fake, None);
     let redirect = parse_json(
         &api.begin_redirect("https://host.example/callback")
             .await
             .expect("redirect"),
     );
-    let method = JsValue::from_str("removeItem");
-    let remove = js_sys::Reflect::get(&api.temporary_storage, &method)
-        .expect("removeItem");
-    js_sys::Reflect::set(
-        &api.temporary_storage,
-        &method,
-        &Function::new_no_args("throw new Error('denied')"),
+    let broken = Function::new_with_args(
+        "storage",
+        "return {getItem: key => storage.getItem(key), removeItem: () => { throw new Error('denied'); }}",
     )
-    .expect("fail removals");
+    .call1(&JsValue::UNDEFINED, &api.temporary_storage)
+    .expect("install failing storage for this handle");
+    let storage = std::mem::replace(&mut api.temporary_storage, broken);
     let result = api.complete_redirect(&callback(&redirect)).await;
-    js_sys::Reflect::set(&api.temporary_storage, &method, &remove)
-        .expect("restore removeItem");
+    api.temporary_storage = storage;
     assert_eq!(
         error_name(result.expect_err("cannot remove continuation")),
         "ContinuationStorageError"
