@@ -1060,7 +1060,9 @@ mod tests {
             .expect("duplicate name");
         assert!(first_repo.find("demo").is_err());
         let mut update = renewed_config(2, "right-file");
-        update.fields = &[&["access_token"], &["refresh_token"]];
+        update.fields.retain(|field| {
+            matches!(field.path, ["access_token"] | ["refresh_token"])
+        });
         first_repo
             .clone()
             .save_update(id, update)
