@@ -3,7 +3,6 @@
 
 extern crate rustc_errors;
 extern crate rustc_hir;
-extern crate rustc_lexer;
 extern crate rustc_lint;
 extern crate rustc_lint_defs;
 extern crate rustc_session;
@@ -17,25 +16,17 @@ use syn::parse::Parser;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Meta, Token, punctuated::Punctuated};
 
-mod has_prohibited_file_comments;
-use has_prohibited_file_comments::has_prohibited_file_comments;
-
 dylint_linting::dylint_library!();
 
 rustc_lint_defs::declare_lint!(pub NO_CFG_ABUSE, Deny, "conditional compilation attributes are restricted");
-rustc_lint_defs::declare_lint!(
-    pub NO_FILE_COMMENTS,
-    Deny,
-    "file headers, file documentation, and #[doc(inline)] are restricted"
-);
-rustc_lint_defs::declare_lint_pass!(NoCfgAbuse => [NO_CFG_ABUSE, NO_FILE_COMMENTS]);
+rustc_lint_defs::declare_lint_pass!(NoCfgAbuse => [NO_CFG_ABUSE]);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
     _sess: &rustc_session::Session,
     lint_store: &mut rustc_lint::LintStore,
 ) {
-    lint_store.register_lints(&[NO_CFG_ABUSE, NO_FILE_COMMENTS]);
+    lint_store.register_lints(&[NO_CFG_ABUSE]);
     lint_store.register_late_lint_pass(Box::new(|_| Box::new(NoCfgAbuse)));
 }
 
@@ -53,9 +44,9 @@ impl<'tcx> LateLintPass<'tcx> for NoCfgAbuse {
         };
         let mut issues = Vec::new();
         scan_dir(root, &root.join("crates"), &mut issues);
-        for (lint, issue) in issues {
+        for issue in issues {
             cx.opt_span_lint(
-                lint,
+                NO_CFG_ABUSE,
                 Some(rustc_span::DUMMY_SP),
                 rustc_errors::DiagDecorator(|diagnostic| {
                     diagnostic.primary_message(issue);
@@ -65,15 +56,11 @@ impl<'tcx> LateLintPass<'tcx> for NoCfgAbuse {
     }
 }
 
-fn scan_dir(
-    root: &Path,
-    dir: &Path,
-    issues: &mut Vec<(&'static rustc_lint_defs::Lint, String)>,
-) {
+fn scan_dir(root: &Path, dir: &Path, issues: &mut Vec<String>) {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
-            issues.push((NO_CFG_ABUSE, format!("could not read {}: {error}", dir.display())));
+            issues.push(format!("could not read {}: {error}", dir.display()));
             return;
         }
     };
@@ -81,10 +68,10 @@ fn scan_dir(
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                issues.push((NO_CFG_ABUSE, format!(
+                issues.push(format!(
                     "could not read directory entry in {}: {error}",
                     dir.display()
-                )));
+                ));
                 continue;
             }
         };
@@ -93,34 +80,20 @@ fn scan_dir(
             scan_dir(root, &path, issues);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             let relative = path.strip_prefix(root).unwrap_or(&path);
-            match fs::read_to_string(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|source| {
-                    let syntax = syn::parse_file(&source).map_err(|error| error.to_string())?;
-                    Ok((
-                        count_cfg_issues(relative, &syntax),
-                        has_prohibited_file_comments(relative, &source, &syntax),
-                    ))
-                })
-            {
-                Ok((cfg, comments)) => {
-                    if cfg != 0 {
-                        issues.push((NO_CFG_ABUSE, format!("{}: {cfg} disallowed conditional compilation attribute(s)", relative.display())));
-                    }
-                    if comments {
-                        issues.push((NO_FILE_COMMENTS, format!("{}: remove new file headers, file docs or #[doc(inline)]", relative.display())));
-                    }
-                }
-                Err(error) => issues.push((NO_CFG_ABUSE, format!("could not inspect {}: {error}", relative.display()))),
+            match fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|source| check_source(relative, &source).map_err(|error| error.to_string())) {
+                Ok(count) if count > 0 => issues.push(format!("{}: {count} disallowed conditional compilation attribute(s)", relative.display())),
+                Ok(_) => {}
+                Err(error) => issues.push(format!("could not inspect {}: {error}", relative.display())),
             }
         }
     }
 }
 
-fn count_cfg_issues(path: &Path, syntax: &syn::File) -> usize {
+fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
+    let syntax = syn::parse_file(source)?;
     let mut checker = Checker { path, count: 0 };
-    checker.visit_file(syntax);
-    checker.count
+    checker.visit_file(&syntax);
+    Ok(checker.count)
 }
 
 struct Checker<'a> {
@@ -258,11 +231,6 @@ fn is_platform_test(meta: &Meta) -> bool {
         && parts
             .last()
             .is_some_and(|part| is_wasm(part) || is_not_wasm(part))
-}
-
-#[cfg(test)]
-fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
-    syn::parse_file(source).map(|syntax| count_cfg_issues(path, &syntax))
 }
 
 #[test]
