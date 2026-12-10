@@ -3,14 +3,16 @@ use super::{
     GrantBinding, OneDriveConfig, OneDriveStorage, connect_error,
 };
 use crate::domain::{
-    Authorization, AuthorizationError, ConnectStorageError, CredentialUpdate,
-    DeviceAuthorization, RedirectAuthorization, Storage, StorageConnector,
+    Authorization, AuthorizationAttempt, AuthorizationError,
+    ConnectStorageError, CredentialField, CredentialUpdate,
+    DeviceAuthorization, DeviceAuthorizationFlow, RedirectAuthorization,
+    RedirectAuthorizationFlow, Storage, StorageConnector,
 };
 use crate::drivers::oauth::{OAuthRuntime, RuntimeBounds, RuntimeFuture};
 use futures::{
     FutureExt,
     channel::oneshot,
-    future::{Either, Shared, select},
+    future::{Either, LocalBoxFuture, Shared, select},
 };
 use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, CsrfToken, DeviceAuthorizationUrl,
@@ -20,6 +22,7 @@ use oauth2::{
     basic::{BasicClient, BasicErrorResponseType, BasicTokenResponse},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     fmt,
@@ -69,7 +72,7 @@ fn client(config: &OneDriveConfig) -> Result<OAuthClient, AuthorizationError> {
     )
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Continuation {
     identity: String,
     binding: GrantBinding,
@@ -460,6 +463,7 @@ impl OneDriveConnector {
         let expires_at = record.expires_at;
         state.attempt = Some(Attempt::Redirect(record));
         Ok(RedirectAuthorization {
+            attempt: AuthorizationAttempt::new(state.epoch),
             authorization_url: url.into(),
             continuation,
             expires_at,
@@ -472,7 +476,7 @@ impl OneDriveConnector {
     pub fn resume_redirect(
         &self,
         continuation: &str,
-    ) -> Result<(), AuthorizationError> {
+    ) -> Result<AuthorizationAttempt, AuthorizationError> {
         if continuation.len() > MAX_CONTINUATION_BYTES {
             return Err(AuthorizationError::InvalidCallback);
         }
@@ -504,7 +508,7 @@ impl OneDriveConnector {
         }
         state.epoch += 1;
         state.attempt = Some(Attempt::Redirect(record));
-        Ok(())
+        Ok(AuthorizationAttempt::new(state.epoch))
     }
     /// Checks a callback before the host consumes its persisted continuation.
     ///
@@ -520,85 +524,96 @@ impl OneDriveConnector {
         let Some(Attempt::Redirect(record)) = &state.attempt else {
             return Err(AuthorizationError::InvalidCallback);
         };
-        callback_fields(record, callback, self.0.runtime.now()).map(|_| ())
+        callback_outcome(record, callback, self.0.runtime.now()).map(|_| ())
     }
 
-    pub async fn complete_redirect(
+    fn claim_redirect(
         &self,
         callback: &str,
-    ) -> Result<(), AuthorizationError> {
-        let (record, epoch, config, code) = {
+    ) -> Result<
+        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
+        AuthorizationError,
+    > {
+        let (record, epoch, generation, outcome) = {
             let mut state = self.0.state.lock().expect("session state");
-            let Some(Attempt::Redirect(record)) = state.attempt.as_ref() else {
+            let Some(Attempt::Redirect(record)) = &state.attempt else {
                 return Err(AuthorizationError::InvalidCallback);
             };
-            if record.expires_at <= self.0.runtime.now() {
-                cancel_attempt(&mut state);
-                return Err(AuthorizationError::Expired);
-            }
-            let (code, error) =
-                callback_fields(record, callback, self.0.runtime.now())?;
-            let record = record.clone();
+            let outcome =
+                callback_outcome(record, callback, self.0.runtime.now())?;
+            let Some(Attempt::Redirect(record)) = state.attempt.take() else {
+                unreachable!("validated redirect under the session lock");
+            };
             state
                 .consumed
                 .insert(record.state.clone(), record.expires_at);
-            state.attempt = None;
-            if let Some(error) = error {
-                return Err(match error.as_str() {
-                    "access_denied" => AuthorizationError::Declined,
-                    "temporarily_unavailable" | "server_error" => {
-                        AuthorizationError::Temporary
-                    }
-                    _ => AuthorizationError::Setup,
-                });
-            }
             (
                 record,
                 state.epoch,
-                state.config.clone(),
-                code.ok_or(AuthorizationError::InvalidCallback)?,
+                state.config.credential_generation,
+                outcome,
             )
         };
-        let oauth = client(&config)?.set_redirect_uri(
-            RedirectUrl::new(record.redirect)
-                .map_err(|_| AuthorizationError::Setup)?,
-        );
-        let response = oauth
-            .exchange_code(AuthorizationCode::new(code))
-            .set_pkce_verifier(PkceCodeVerifier::new(record.verifier))
-            .request_async(&self.0.runtime)
-            .await
-            .map_err(classify_basic)?;
-        let mut state = self.0.state.lock().expect("session state");
-        if state.epoch != epoch {
-            return Err(AuthorizationError::Cancelled);
+        Ok(async move {
+            let (oauth, code) = {
+                let state = self.0.state.lock().expect("session state");
+                if state.epoch != epoch {
+                    return Err(AuthorizationError::Cancelled);
+                }
+                let code = outcome?;
+                if state.config.credential_generation != generation {
+                    return Err(AuthorizationError::Cancelled);
+                }
+                let oauth = client(&state.config)?.set_redirect_uri(
+                    RedirectUrl::new(record.redirect)
+                        .map_err(|_| AuthorizationError::Setup)?,
+                );
+                (oauth, code)
+            };
+            let response = oauth
+                .exchange_code(AuthorizationCode::new(code))
+                .set_pkce_verifier(PkceCodeVerifier::new(record.verifier))
+                .request_async(&self.0.runtime)
+                .await
+                .map_err(classify_basic);
+            let mut state = self.0.state.lock().expect("session state");
+            if state.epoch != epoch {
+                return Err(AuthorizationError::Cancelled);
+            }
+            // Renewal of the old grant during the exchange does not supersede sign-in.
+            install(&mut state, response?, false, self.0.runtime.now());
+            Ok(())
         }
-        install(&mut state, response, false, self.0.runtime.now());
-        Ok(())
+        .boxed_local())
     }
     /// Obtains provider device instructions without synthesizing complete URLs.
     pub async fn begin_device(
         &self,
     ) -> Result<DeviceAuthorization, AuthorizationError> {
-        let (config, epoch) = {
+        let (oauth, epoch) = {
             let mut state = self.0.state.lock().expect("session state");
             cancel_attempt(&mut state);
-            (state.config.clone(), state.epoch)
+            (client(&state.config)?, state.epoch)
         };
+        let details = oauth
+            .exchange_device_code()
+            .add_scope(Scope::new("Files.ReadWrite".into()))
+            .add_scope(Scope::new("offline_access".into()))
+            .request_async(&self.0.runtime)
+            .await;
+        let mut state = self.0.state.lock().expect("session state");
+        if state.epoch != epoch {
+            return Err(AuthorizationError::Cancelled);
+        }
         let details: oauth2::StandardDeviceAuthorizationResponse =
-            client(&config)?
-                .exchange_device_code()
-                .add_scope(Scope::new("Files.ReadWrite".into()))
-                .add_scope(Scope::new("offline_access".into()))
-                .request_async(&self.0.runtime)
-                .await
-                .map_err(classify_basic)?;
+            details.map_err(classify_basic)?;
         let expires_at = self
             .0
             .runtime
             .now()
             .saturating_add(details.expires_in().as_secs());
         let instructions = DeviceAuthorization {
+            attempt: AuthorizationAttempt::new(epoch),
             verification_uri: details.verification_uri().to_string(),
             user_code: details.user_code().secret().clone(),
             verification_uri_complete: details
@@ -606,10 +621,6 @@ impl OneDriveConnector {
                 .map(|url| url.secret().clone()),
             expires_at,
         };
-        let mut state = self.0.state.lock().expect("session state");
-        if state.epoch != epoch {
-            return Err(AuthorizationError::Cancelled);
-        }
         state.attempt = Some(Attempt::Device {
             interval: details.interval(),
             details,
@@ -619,9 +630,16 @@ impl OneDriveConnector {
         Ok(instructions)
     }
 
-    pub async fn poll_device(&self) -> Result<(), AuthorizationError> {
-        let (device_code, expires_at, receiver, interval, epoch, client_id) = {
+    async fn poll_device(
+        &self,
+        attempt: AuthorizationAttempt,
+    ) -> Result<(), AuthorizationError> {
+        let epoch = attempt.get();
+        let (device_code, expires_at, receiver, interval, client_id) = {
             let mut state = self.0.state.lock().expect("session state");
+            if state.epoch != epoch {
+                return Err(AuthorizationError::Cancelled);
+            }
             let Some(Attempt::Device {
                 details,
                 expires_at,
@@ -644,7 +662,6 @@ impl OneDriveConnector {
                 *expires_at,
                 receiver,
                 *interval,
-                state.epoch,
                 state.config.client_id.clone(),
             )
         };
@@ -745,9 +762,6 @@ impl OneDriveConnector {
             .map_err(|_| AuthorizationError::Temporary)
     }
 
-    pub fn cancel(&self) {
-        cancel_attempt(&mut self.0.state.lock().expect("session state"));
-    }
     pub fn retry_renewal(&self) -> bool {
         let mut state = self.0.state.lock().expect("session state");
         if matches!(
@@ -784,30 +798,62 @@ impl OneDriveConnector {
         if generation <= after_generation.max(self.0.initial_generation) {
             return None;
         }
+        let config = &state.config;
+        let binding = config.binding.as_ref();
+        let string = |value: &String| Value::String(value.clone());
+        let field = |path: &'static [&'static str], value| CredentialField {
+            path,
+            value,
+        };
         Some(CredentialUpdate {
             generation,
-            config: Box::new(state.config.clone()),
             storage_type: "onedrive",
-            fields: &[
-                &["access_token"],
-                &["refresh_token"],
-                &["expires_at"],
-                &["scopes"],
-                &["binding", "provider"],
-                &["binding", "client_id"],
-                &["binding", "authority"],
-                &["binding", "resource"],
-                &["credential_generation"],
+            fields: vec![
+                field(
+                    &["access_token"],
+                    config.access_token.as_ref().map(string),
+                ),
+                field(
+                    &["refresh_token"],
+                    config.refresh_token.as_ref().map(string),
+                ),
+                field(&["expires_at"], config.expires_at.map(Value::from)),
+                field(
+                    &["scopes"],
+                    config.scopes.as_ref().map(|scopes| {
+                        Value::Array(scopes.iter().map(string).collect())
+                    }),
+                ),
+                field(
+                    &["binding", "provider"],
+                    binding.map(|value| string(&value.provider)),
+                ),
+                field(
+                    &["binding", "client_id"],
+                    binding.map(|value| string(&value.client_id)),
+                ),
+                field(
+                    &["binding", "authority"],
+                    binding.map(|value| string(&value.authority)),
+                ),
+                field(
+                    &["binding", "resource"],
+                    binding.map(|value| string(&value.resource)),
+                ),
+                field(
+                    &["credential_generation"],
+                    Some(Value::from(generation)),
+                ),
             ],
         })
     }
 }
 
-fn callback_fields(
+fn callback_outcome(
     record: &Continuation,
     callback: &str,
     now: u64,
-) -> Result<(Option<String>, Option<String>), AuthorizationError> {
+) -> Result<Result<String, AuthorizationError>, AuthorizationError> {
     if record.expires_at <= now {
         return Err(AuthorizationError::Expired);
     }
@@ -834,13 +880,20 @@ fn callback_fields(
             return Err(AuthorizationError::InvalidCallback);
         }
     }
-    if state.as_deref() != Some(record.state.as_str())
-        || code.is_some() == error.is_some()
-        || code.as_ref().is_some_and(String::is_empty)
-    {
+    if state.as_deref() != Some(record.state.as_str()) {
         return Err(AuthorizationError::InvalidCallback);
     }
-    Ok((code, error))
+    match (code, error.as_deref()) {
+        (Some(code), None) if !code.is_empty() => Ok(Ok(code)),
+        (None, Some(error)) if !error.is_empty() => Ok(Err(match error {
+            "access_denied" => AuthorizationError::Declined,
+            "temporarily_unavailable" | "server_error" => {
+                AuthorizationError::Temporary
+            }
+            _ => AuthorizationError::Setup,
+        })),
+        _ => Err(AuthorizationError::InvalidCallback),
+    }
 }
 
 fn cancel_attempt(state: &mut State) {
@@ -943,32 +996,58 @@ impl StorageConnector for OneDriveConnector {
 }
 
 #[async_trait::async_trait(?Send)]
-impl Authorization for OneDriveConnector {
+impl RedirectAuthorizationFlow for OneDriveConnector {
     async fn begin_redirect(
         &self,
         redirect: &str,
     ) -> Result<RedirectAuthorization, AuthorizationError> {
         self.begin_redirect(redirect).await
     }
-    fn resume_redirect(&self, record: &str) -> Result<(), AuthorizationError> {
+    fn resume_redirect(
+        &self,
+        record: &str,
+    ) -> Result<AuthorizationAttempt, AuthorizationError> {
         self.resume_redirect(record)
     }
-    async fn complete_redirect(
+    fn claim_redirect(
         &self,
         callback: &str,
-    ) -> Result<(), AuthorizationError> {
-        self.complete_redirect(callback).await
+    ) -> Result<
+        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
+        AuthorizationError,
+    > {
+        self.claim_redirect(callback)
     }
+}
+
+#[async_trait::async_trait(?Send)]
+impl DeviceAuthorizationFlow for OneDriveConnector {
     async fn begin_device(
         &self,
     ) -> Result<DeviceAuthorization, AuthorizationError> {
         self.begin_device().await
     }
-    async fn poll_device(&self) -> Result<(), AuthorizationError> {
-        self.poll_device().await
+    async fn poll_device(
+        &self,
+        attempt: AuthorizationAttempt,
+    ) -> Result<(), AuthorizationError> {
+        self.poll_device(attempt).await
     }
-    fn cancel(&self) {
-        self.cancel();
+}
+
+#[async_trait::async_trait(?Send)]
+impl Authorization for OneDriveConnector {
+    fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
+        Some(self)
+    }
+    fn redirect(&self) -> Option<&dyn RedirectAuthorizationFlow> {
+        Some(self)
+    }
+    fn cancel(&self, attempt: AuthorizationAttempt) {
+        let mut state = self.0.state.lock().expect("session state");
+        if state.epoch == attempt.get() {
+            cancel_attempt(&mut state);
+        }
     }
     fn retry_renewal(&self) -> bool {
         self.retry_renewal()

@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::AuthorizationError;
+use crate::domain::{Authorization, AuthorizationError, CredentialUpdate};
 use crate::test_utils::fakeoauth::FakeOAuthRuntime;
 use crate::test_utils::mocks::{BytesWriter, FakeWriter};
 use futures::{FutureExt, StreamExt};
@@ -29,14 +29,15 @@ fn token(access: &str, refresh: Option<&str>) -> serde_json::Value {
     value
 }
 fn device_code(fake: &FakeOAuthRuntime, code: &str) {
-    fake.push_json(
-        200,
-        json!({
-            "device_code":code, "user_code":"USER",
-            "verification_uri":"https://microsoft.com/devicelogin",
-            "expires_in":600, "interval":2
-        }),
-    );
+    fake.push_json(200, device_details(code));
+}
+
+fn device_details(code: &str) -> serde_json::Value {
+    json!({
+        "device_code":code, "user_code":"USER",
+        "verification_uri":"https://microsoft.com/devicelogin",
+        "expires_in":600, "interval":2
+    })
 }
 
 fn download_metadata(fake: &FakeOAuthRuntime) {
@@ -79,13 +80,31 @@ fn callback(begin: &crate::domain::RedirectAuthorization) -> String {
     )
 }
 fn snapshot(connector: &OneDriveConnector) -> serde_json::Value {
-    serde_json::to_value(
-        connector
-            .credential_snapshot(0)
-            .expect("credential update")
-            .config,
-    )
-    .expect("snapshot")
+    let update = connector.credential_snapshot(0).expect("credential update");
+    let mut snapshot = json!({});
+    for field in update.fields {
+        if let Some(value) = field.value {
+            let target = field
+                .path
+                .iter()
+                .fold(&mut snapshot, |current, key| &mut current[*key]);
+            *target = value;
+        }
+    }
+    snapshot
+}
+
+fn credential_field<'a>(
+    update: &'a CredentialUpdate,
+    path: &[&str],
+) -> Option<&'a serde_json::Value> {
+    update
+        .fields
+        .iter()
+        .find(|field| field.path == path)
+        .expect("credential field")
+        .value
+        .as_ref()
 }
 
 #[test]
@@ -112,6 +131,8 @@ async fn redirect_survives_navigation_and_replaces_the_whole_grant_once() {
     let fake = FakeOAuthRuntime::new(1000);
     let first = connector(&fake);
     let begin = first
+        .redirect()
+        .expect("redirect capability")
         .begin_redirect("https://app.example/callback")
         .await
         .expect("begin");
@@ -130,33 +151,39 @@ async fn redirect_survives_navigation_and_replaces_the_whole_grant_once() {
     assert!(!begin.authorization_url.contains(&verifier));
     assert!(!format!("{begin:?}").contains(&verifier));
     let resumed = connector(&fake);
-    resumed
-        .resume_redirect(&begin.continuation)
+    let flow = resumed.redirect().expect("redirect capability");
+    flow.resume_redirect(&begin.continuation)
         .expect("resume after page navigation");
+    let callback = callback(&begin);
+    assert_eq!(
+        flow.claim_redirect(
+            "https://app.example/callback?code=secret&state=wrong"
+        )
+        .err(),
+        Some(AuthorizationError::InvalidCallback)
+    );
+    let completion = flow.claim_redirect(&callback).expect("claim callback");
+    assert_eq!(
+        flow.claim_redirect(&callback).err(),
+        Some(AuthorizationError::InvalidCallback)
+    );
+    assert!(fake.requests().is_empty());
     fake.push_json(200, token("new-opaque-access", None));
-    resumed
-        .complete_redirect(&callback(&begin))
-        .await
-        .expect("complete");
+    completion.await.expect("complete");
     let update = snapshot(&resumed);
     assert_eq!(update["access_token"], "new-opaque-access");
     assert!(update["refresh_token"].is_null());
-    assert!(
-        resumed
-            .credential_snapshot(0)
-            .expect("pending credential update")
-            .fields
-            .contains(&&["refresh_token"][..])
-    );
+    let fields = resumed.credential_snapshot(0).expect("pending update");
+    assert_eq!(credential_field(&fields, &["refresh_token"]), None);
+    assert!(fields.fields.iter().all(|field| !matches!(
+        field.path,
+        ["root" | "endpoint" | "client_id" | "token_expiry_buffer_secs"]
+    )));
     assert_eq!(update["expires_at"], 4600);
     assert_eq!(update["scopes"], json!(["Files.ReadWrite"]));
     assert_eq!(update["binding"]["client_id"], "test-public-client");
     assert_eq!(
-        resumed.complete_redirect(&callback(&begin)).await,
-        Err(AuthorizationError::InvalidCallback)
-    );
-    assert_eq!(
-        resumed.resume_redirect(&begin.continuation),
+        flow.resume_redirect(&begin.continuation),
         Err(AuthorizationError::InvalidCallback)
     );
     assert_eq!(fake.requests().len(), 1);
@@ -170,13 +197,15 @@ async fn redirect_survives_navigation_and_replaces_the_whole_grant_once() {
 async fn redirect_completion_replaces_grant_after_concurrent_renewal() {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
-    let begin = owner
+    let flow = owner.redirect().expect("redirect capability");
+    let begin = flow
         .begin_redirect("https://app.example/callback")
         .await
         .expect("begin");
     let callback = callback(&begin);
     let response = fake.defer_response();
-    let mut completion = Box::pin(owner.complete_redirect(&callback));
+    let mut completion =
+        flow.claim_redirect(&callback).expect("claim callback");
     assert!(completion.as_mut().now_or_never().is_none());
     fake.push_json(200, token("renewed-old-grant", Some("rotated-old-grant")));
     owner
@@ -207,18 +236,11 @@ async fn callbacks_reject_mismatch_expiry_cancel_supersession_and_wrong_identity
  {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
-    let begin = owner
+    let flow = owner.redirect().expect("redirect capability");
+    let begin = flow
         .begin_redirect("https://app.example/callback")
         .await
         .expect("begin");
-    assert_eq!(
-        owner
-            .complete_redirect(
-                "https://app.example/callback?code=secret&state=wrong"
-            )
-            .await,
-        Err(AuthorizationError::InvalidCallback)
-    );
     let copy = OneDriveConnector::with_runtime(
         config(),
         "other-record".into(),
@@ -226,41 +248,126 @@ async fn callbacks_reject_mismatch_expiry_cancel_supersession_and_wrong_identity
     )
     .expect("copy");
     assert_eq!(
-        copy.resume_redirect(&begin.continuation),
+        copy.redirect()
+            .expect("redirect capability")
+            .resume_redirect(&begin.continuation),
         Err(AuthorizationError::InvalidCallback)
     );
-    owner.cancel();
+    owner.cancel(begin.attempt);
     assert_eq!(
-        owner.complete_redirect(&callback(&begin)).await,
-        Err(AuthorizationError::InvalidCallback)
+        flow.claim_redirect(&callback(&begin)).err(),
+        Some(AuthorizationError::InvalidCallback)
     );
     assert_eq!(
-        owner.resume_redirect(&begin.continuation),
+        flow.resume_redirect(&begin.continuation),
         Err(AuthorizationError::InvalidCallback)
     );
-    let old = owner
+    let old = flow
         .begin_redirect("https://app.example/callback")
         .await
         .expect("begin");
-    let latest = owner
+    let latest = flow
         .begin_redirect("https://app.example/callback")
         .await
         .expect("supersede");
     assert_eq!(
-        owner.complete_redirect(&callback(&old)).await,
-        Err(AuthorizationError::InvalidCallback)
+        flow.claim_redirect(&callback(&old)).err(),
+        Some(AuthorizationError::InvalidCallback)
     );
     fake.advance(601);
     assert_eq!(
-        owner.complete_redirect(&callback(&latest)).await,
-        Err(AuthorizationError::Expired)
+        flow.claim_redirect(&callback(&latest)).err(),
+        Some(AuthorizationError::Expired)
     );
     let new_page = connector(&fake);
     assert_eq!(
-        new_page.resume_redirect(&latest.continuation),
+        new_page
+            .redirect()
+            .expect("redirect capability")
+            .resume_redirect(&latest.continuation),
         Err(AuthorizationError::Expired)
     );
     assert!(fake.requests().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn redirect_denial_consumes_the_callback_and_returns_no_exchange() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let owner = connector(&fake);
+    let flow = owner.redirect().expect("redirect capability");
+    let begin = flow
+        .begin_redirect("https://app.example/callback")
+        .await
+        .expect("begin");
+    let denial = callback(&begin)
+        .replace("code=secret-authorization-code", "error=access_denied");
+    let outcome = flow.claim_redirect(&denial).expect("claim denial");
+    assert_eq!(
+        flow.claim_redirect(&callback(&begin)).err(),
+        Some(AuthorizationError::InvalidCallback)
+    );
+    assert_eq!(outcome.await, Err(AuthorizationError::Declined));
+    assert!(fake.requests().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_claim_cannot_install_credentials_before_or_during_exchange()
+{
+    for already_polled in [false, true] {
+        let fake = FakeOAuthRuntime::new(1000);
+        let owner = connector(&fake);
+        let flow = owner.redirect().expect("redirect capability");
+        let begin = flow
+            .begin_redirect("https://app.example/callback")
+            .await
+            .expect("begin");
+        let mut completion =
+            flow.claim_redirect(&callback(&begin)).expect("claim");
+        let response = fake.defer_response();
+        if already_polled {
+            assert!(completion.as_mut().now_or_never().is_none());
+            response
+                .send(
+                    oauth2::http::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(
+                            serde_json::to_vec(&token(
+                                "cancelled-access",
+                                None,
+                            ))
+                            .expect("body"),
+                        )
+                        .expect("response"),
+                )
+                .expect("exchange waiting");
+        }
+        owner.cancel(begin.attempt);
+        assert_eq!(completion.await, Err(AuthorizationError::Cancelled));
+        assert_eq!(fake.requests().len(), usize::from(already_polled));
+        assert!(owner.credential_snapshot(0).is_none());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn redirect_claim_does_not_exchange_after_its_credential_generation_changes()
+ {
+    let fake = FakeOAuthRuntime::new(1000);
+    let owner = connector(&fake);
+    let flow = owner.redirect().expect("redirect capability");
+    let begin = flow
+        .begin_redirect("https://app.example/callback")
+        .await
+        .expect("begin");
+    let completion = flow.claim_redirect(&callback(&begin)).expect("claim");
+    fake.push_json(200, token("renewed-old-grant", Some("rotated-old-grant")));
+    owner
+        .request_credentials(Some(0))
+        .await
+        .expect("renew before polling claim");
+    assert_eq!(completion.await, Err(AuthorizationError::Cancelled));
+    assert_eq!(snapshot(&owner)["access_token"], "renewed-old-grant");
+    assert_eq!(fake.requests().len(), 1);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -272,9 +379,10 @@ async fn device_polling_uses_provider_instructions_slowdown_and_typed_outcomes()
     ] {
         let fake = FakeOAuthRuntime::new(1000);
         let owner = connector(&fake);
+        let flow = owner.device().expect("device capability");
         fake.push_json(200, json!({"device_code":"secret-device", "user_code":"SHOW-USER",
             "verification_uri":"https://microsoft.com/devicelogin", "expires_in":600, "interval":2}));
-        let instructions = owner.begin_device().await.expect("device begin");
+        let instructions = flow.begin_device().await.expect("device begin");
         assert_eq!(
             instructions.verification_uri,
             "https://microsoft.com/devicelogin"
@@ -288,7 +396,7 @@ async fn device_polling_uses_provider_instructions_slowdown_and_typed_outcomes()
             400,
             json!({"error":error,"error_description":"secret-raw-response"}),
         );
-        assert_eq!(owner.poll_device().await, Err(expected));
+        assert_eq!(flow.poll_device(instructions.attempt).await, Err(expected));
         assert!(fake.sleeps().ends_with(&[
             std::time::Duration::from_secs(2),
             std::time::Duration::from_secs(7)
@@ -301,20 +409,21 @@ async fn device_polling_uses_provider_instructions_slowdown_and_typed_outcomes()
 async fn dropped_device_poll_can_resume_before_an_exchange() {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
+    let flow = owner.device().expect("device capability");
     device_code(&fake, "secret-device");
-    owner.begin_device().await.expect("begin");
+    let attempt = flow.begin_device().await.expect("begin").attempt;
 
-    let mut poll = Box::pin(owner.poll_device());
+    let mut poll = Box::pin(flow.poll_device(attempt));
     assert!(poll.as_mut().now_or_never().is_none());
     assert_eq!(
-        owner.poll_device().await,
+        flow.poll_device(attempt).await,
         Err(AuthorizationError::InvalidCallback)
     );
     drop(poll);
     assert_eq!(fake.requests().len(), 1);
 
     fake.push_json(200, token("new-access", None));
-    owner.poll_device().await.expect("resume");
+    flow.poll_device(attempt).await.expect("resume");
     assert_eq!(snapshot(&owner)["access_token"], "new-access");
     let requests = fake.requests();
     assert_eq!(requests.len(), 2);
@@ -329,18 +438,19 @@ async fn dropped_device_poll_can_resume_before_an_exchange() {
 async fn dropped_device_poll_preserves_provider_slowdown() {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
+    let flow = owner.device().expect("device capability");
     device_code(&fake, "secret-device");
-    owner.begin_device().await.expect("begin");
+    let attempt = flow.begin_device().await.expect("begin").attempt;
 
     fake.push_json(400, json!({"error":"slow_down"}));
-    let mut poll = Box::pin(owner.poll_device());
+    let mut poll = Box::pin(flow.poll_device(attempt));
     assert!(poll.as_mut().now_or_never().is_none());
     assert!(poll.as_mut().now_or_never().is_none());
     assert_eq!(fake.requests().len(), 2);
     drop(poll);
 
     fake.push_json(200, token("new-access", None));
-    owner.poll_device().await.expect("resume");
+    flow.poll_device(attempt).await.expect("resume");
     assert_eq!(snapshot(&owner)["access_token"], "new-access");
     assert_eq!(fake.requests()[1].body, fake.requests()[2].body);
     assert!(
@@ -353,19 +463,25 @@ async fn dropped_device_poll_preserves_provider_slowdown() {
 async fn abandoned_exchange_is_not_replayed_or_allowed_to_clear_a_newer_poll() {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
+    let flow = owner.device().expect("device capability");
     for supersede in [false, true] {
         device_code(&fake, "secret-device");
-        owner.begin_device().await.expect("begin");
+        let attempt = flow.begin_device().await.expect("begin").attempt;
         let response = fake.defer_response();
-        let mut poll = Box::pin(owner.poll_device());
+        let mut poll = Box::pin(flow.poll_device(attempt));
         assert!(poll.as_mut().now_or_never().is_none());
         assert!(poll.as_mut().now_or_never().is_none());
         if supersede {
             device_code(&fake, "new-device");
-            owner.begin_device().await.expect("supersede");
+            let latest = flow.begin_device().await.expect("supersede").attempt;
             fake.push_json(200, token("new-access", None));
-            let mut newer = Box::pin(owner.poll_device());
+            let mut newer = Box::pin(flow.poll_device(latest));
             assert!(newer.as_mut().now_or_never().is_none());
+            assert_eq!(
+                flow.poll_device(attempt).await,
+                Err(AuthorizationError::Cancelled)
+            );
+            owner.cancel(attempt);
             drop(poll);
             assert_eq!(owner.status().stage, "device.polling");
             newer.await.expect("newer poll");
@@ -373,7 +489,7 @@ async fn abandoned_exchange_is_not_replayed_or_allowed_to_clear_a_newer_poll() {
         } else {
             drop(poll);
             assert_eq!(
-                owner.poll_device().await,
+                flow.poll_device(attempt).await,
                 Err(AuthorizationError::InvalidCallback)
             );
             assert!(owner.credential_snapshot(0).is_none());
@@ -384,15 +500,48 @@ async fn abandoned_exchange_is_not_replayed_or_allowed_to_clear_a_newer_poll() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_delayed_device_start_cannot_replace_the_latest_attempt() {
+    let fake = FakeOAuthRuntime::new(1000);
+    let owner = connector(&fake);
+    let flow = owner.device().expect("device capability");
+    let response = fake.defer_response();
+    let mut stale = Box::pin(flow.begin_device());
+    assert!(stale.as_mut().now_or_never().is_none());
+    device_code(&fake, "latest-device");
+    let latest = flow.begin_device().await.expect("supersede");
+    response
+        .send(
+            oauth2::http::Response::builder()
+                .status(200)
+                .header("content-type", "application/json")
+                .body(
+                    serde_json::to_vec(&device_details("stale-device"))
+                        .expect("body"),
+                )
+                .expect("response"),
+        )
+        .expect("startup still waiting");
+    assert_eq!(stale.await.err(), Some(AuthorizationError::Cancelled));
+    fake.push_json(200, token("new-access", None));
+    flow.poll_device(latest.attempt).await.expect("poll latest");
+    assert!(
+        url::form_urlencoded::parse(&fake.requests()[2].body).any(
+            |(key, value)| key == "device_code" && value == "latest-device"
+        )
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn device_poll_returns_an_ambiguous_transport_error_without_retrying() {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
+    let flow = owner.device().expect("device capability");
     device_code(&fake, "secret-device");
-    owner.begin_device().await.expect("begin");
+    let attempt = flow.begin_device().await.expect("begin").attempt;
     fake.push_error(AuthorizationError::Temporary);
 
     assert_eq!(
-        owner.poll_device().await,
+        flow.poll_device(attempt).await,
         Err(AuthorizationError::Temporary)
     );
     assert_eq!(fake.requests().len(), 2);
@@ -403,18 +552,19 @@ async fn device_poll_returns_an_ambiguous_transport_error_without_retrying() {
 async fn device_poll_can_be_cancelled_without_clearing_existing_credentials() {
     let fake = FakeOAuthRuntime::new(1000);
     let owner = connector(&fake);
+    let flow = owner.device().expect("device capability");
     device_code(&fake, "secret-device");
-    owner.begin_device().await.expect("begin");
+    let attempt = flow.begin_device().await.expect("begin").attempt;
     let response = fake.defer_response();
-    let mut poll = Box::pin(owner.poll_device());
+    let mut poll = Box::pin(flow.poll_device(attempt));
     assert!(poll.as_mut().now_or_never().is_none());
     assert!(poll.as_mut().now_or_never().is_none());
-    owner.cancel();
+    owner.cancel(attempt);
     assert_eq!(poll.await, Err(AuthorizationError::Cancelled));
     assert!(response.is_canceled());
     assert_eq!(
-        owner.poll_device().await,
-        Err(AuthorizationError::InvalidCallback)
+        flow.poll_device(attempt).await,
+        Err(AuthorizationError::Cancelled)
     );
     assert_eq!(
         &*owner
@@ -757,12 +907,12 @@ async fn snapshots_are_non_consuming_and_other_connectors_remain_independent() {
     let second = owner.credential_snapshot(1).expect("second snapshot");
     assert_eq!(second.generation, 2);
     assert_eq!(
-        serde_json::to_value(first.config).expect("first config")["access_token"],
-        "first-access"
+        credential_field(&first, &["access_token"]),
+        Some(&json!("first-access"))
     );
     assert_eq!(
-        serde_json::to_value(second.config).expect("second config")["access_token"],
-        "second-access"
+        credential_field(&second, &["access_token"]),
+        Some(&json!("second-access"))
     );
     assert_eq!(
         &*owner.request_credentials(None).await.expect("usable").token,
