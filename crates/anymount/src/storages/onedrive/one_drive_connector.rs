@@ -665,7 +665,8 @@ impl OneDriveConnector {
         &self,
         attempt: AuthorizationAttempt,
     ) -> Result<(), AuthorizationError> {
-        self.poll_device_guarded(attempt, || Ok(()), || Ok(())).await
+        self.poll_device_guarded(attempt, || Ok(()), || Ok(()))
+            .await
     }
 
     /// Checks host ownership before each exchange and before saving the grant.

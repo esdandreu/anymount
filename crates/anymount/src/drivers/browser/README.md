@@ -51,28 +51,34 @@ The download origin must expose `Content-Range` on partial responses; the
 browser cannot verify the returned bytes if that header is hidden.
 
 Before sign-in, save pending credentials with `savePending`. Await
-`beginRedirect(redirectUri)` and parse its JSON for the authorization URL and
-expiry. The redirect URI must use the current origin and HTTP(S). Navigate only
-after success. The API stores its sensitive continuation in this tab's
-`sessionStorage`. After navigation, construct the API with the same saved
-configuration identity and call `resumeRedirect()`, then
+`beginRedirect(redirectUri)` and parse its JSON for the authorization URL,
+expiry, and opaque `attempt` handle. The URI must use the current origin and
+HTTP(S). Navigate only after success. The API stores its sensitive continuation
+in this tab's `sessionStorage`. After navigation, construct the API with the
+same saved configuration identity and call `resumeRedirect()`, then
 `completeRedirect(window.location.href)`. The API validates the callback and
 clears OAuth query parameters from history before consuming the record and
 exchanging the code. An invalid stale callback does not delete the current
 attempt. Missing, expired, consumed, or mismatched continuations require explicit
-sign-in. `cancel()` removes the current attempt without revoking credentials or
+sign-in. To cancel, pass the handle from `beginRedirect` or the string returned
+by `resumeRedirect()` to `cancel(attempt)`. It does not revoke credentials or
 provider consent. There are no cross-tab guarantees.
+
+`beginDevice()` returns JSON with display instructions and an `attempt`
+handle. Pass that handle to `pollDevice(attempt)` or `cancel(attempt)`.
+Handles are scoped to one API instance. A stale handle cannot poll or cancel
+a newer attempt.
 
 `BrowserDriverApi.mount_onedrive(name, path, authorizationHost)` uses that
 host's connector. Workspaces share renewal; disconnecting one does not
 invalidate another.
 
 Successful sign-in and renewal update in-memory credentials immediately.
-`pendingUpdate()` returns sensitive JSON `{generation, config, fields}`, or no
-value; it is not a manual save acknowledgement. Independently call
-`await api.savePending(async updateJson => { ... })`. Verify that `config.type`
-matches the saved storage type. For each storage-relative path in `fields`, copy
-the value from `config` or delete the field if the value is absent or null.
+`pendingUpdate()` returns sensitive JSON `{generation, storage_type, fields}`,
+or no value; it is not a manual save acknowledgement. Independently call
+`await api.savePending(async updateJson => { ... })`. Verify that `storage_type`
+matches the saved storage type. For each `{path, value}` in `fields`, write
+the value at the storage-relative path, or delete the field if `value` is omitted.
 Leave unlisted fields and siblings untouched. Resolve only when the write
 succeeds; throwing or rejecting reports `HostSaveError` without exposing
 callback details. Saves run in order and catch up to newer generations.
