@@ -7,9 +7,8 @@ use tokio::sync::watch;
 use super::mocks::NoOpStorage;
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialEdit, CredentialUpdate,
-    DeviceAuthorization, DeviceAuthorizationFlow, Storage, StorageConfig,
-    StorageConnector,
+    ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
+    DeviceAuthorizationFlow, Storage, StorageConfig, StorageConnector,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
