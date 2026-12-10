@@ -171,7 +171,7 @@ mod tests {
     #[cfg(unix)]
     use crate::{
         ConfigDir,
-        domain::{ConfigRepository, CredentialUpdate},
+        domain::{ConfigRepository, CredentialField, CredentialUpdate},
     };
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -295,17 +295,22 @@ error_message = "symlink"
         std::os::unix::fs::symlink(&target, &link).expect("create symlink");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("drive").expect("load record");
-        let storage: crate::storages::onedrive::OneDriveConfig = serde_json::from_value(
-            serde_json::json!({"root":"/", "endpoint":"https://graph.microsoft.com/v1.0", "access_token":"replacement-access", "refresh_token":"replacement-refresh"})
-        ).expect("config");
         repository
             .save_update(
                 record.record_id().map(AsRef::as_ref).expect("record ID"),
                 CredentialUpdate {
                     generation: 1,
-                    config: Box::new(storage),
                     storage_type: "onedrive",
-                    fields: &[&["access_token"], &["refresh_token"]],
+                    fields: vec![
+                        CredentialField {
+                            path: &["access_token"],
+                            value: Some("replacement-access".into()),
+                        },
+                        CredentialField {
+                            path: &["refresh_token"],
+                            value: Some("replacement-refresh".into()),
+                        },
+                    ],
                 },
             )
             .await
@@ -332,14 +337,13 @@ error_message = "symlink"
         std::fs::write(&other, original).expect("write other record");
         std::fs::remove_file(&link).expect("remove link");
         std::os::unix::fs::symlink(&other, &link).expect("retarget link");
-        let storage: crate::storages::onedrive::OneDriveConfig = serde_json::from_value(
-            serde_json::json!({"root":"/", "endpoint":"https://graph.microsoft.com/v1.0"})
-        ).expect("config without a refresh token");
         let update = CredentialUpdate {
             generation: 2,
-            config: Box::new(storage),
             storage_type: "onedrive",
-            fields: &[&["refresh_token"]],
+            fields: vec![CredentialField {
+                path: &["refresh_token"],
+                value: None,
+            }],
         };
         assert!(
             repository
@@ -389,14 +393,6 @@ error_message = "symlink"
             r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
         )
         .expect("write config");
-        let storage = serde_json::from_value::<
-            crate::storages::onedrive::OneDriveConfig,
-        >(serde_json::json!({
-            "access_token": "replacement-access",
-            "root": "documents",
-            "endpoint": "https://graph.microsoft.com/v1.0"
-        }))
-        .expect("configuration");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
         repository
@@ -404,9 +400,11 @@ error_message = "symlink"
                 record.record_id().map(AsRef::as_ref).expect("record ID"),
                 CredentialUpdate {
                     generation: 1,
-                    config: Box::new(storage),
                     storage_type: "onedrive",
-                    fields: &[&["access_token"]],
+                    fields: vec![CredentialField {
+                        path: &["access_token"],
+                        value: Some("replacement-access".into()),
+                    }],
                 },
             )
             .await

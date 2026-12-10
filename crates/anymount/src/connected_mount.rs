@@ -38,7 +38,11 @@ impl ConnectedMount {
                         Arc::clone(id),
                         callbacks_stopped,
                     )?;
-                    (record.mount_with_guard(guard).await?, Some(watch))
+                    (
+                        crate::config_dir::mount_with_guard(record, guard)
+                            .await?,
+                        Some(watch),
+                    )
                 }
                 _ => (crate::mount(record).await?, None),
             };

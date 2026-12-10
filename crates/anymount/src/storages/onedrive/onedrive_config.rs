@@ -123,7 +123,8 @@ impl StorageConfig for OneDriveConfig {
     fn create_connector(
         &self,
         _identity: String,
-    ) -> std::result::Result<Arc<dyn StorageConnector>, AuthorizationError> {
+    ) -> std::result::Result<Arc<dyn StorageConnector>, AuthorizationError>
+    {
         Ok(Arc::new(OneDriveConnector::new(self.clone())))
     }
 

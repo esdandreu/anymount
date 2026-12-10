@@ -14,27 +14,13 @@ use windows::Win32::{
 };
 
 use super::{ConfigFile, ConfigFormat};
-use crate::domain::{CredentialUpdate, SaveCredentialsError};
+use crate::domain::{CredentialField, CredentialUpdate, SaveCredentialsError};
 
 impl ConfigFile {
     pub fn patch(
         &self,
         baseline: &mut String,
         update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
-        let fields = StorageFields {
-            provider: update.storage_type,
-            snapshot: serde_json::to_value(&update.config)
-                .map_err(|_| SaveCredentialsError)?,
-            paths: update.fields,
-        };
-        self.write_storage(baseline, fields)
-    }
-
-    fn write_storage(
-        &self,
-        baseline: &mut String,
-        fields: StorageFields,
     ) -> Result<(), SaveCredentialsError> {
         // A replaced alias must be loaded again before saving to it.
         if self
@@ -56,7 +42,7 @@ impl ConfigFile {
             .contents(owners, true)
             .map_err(|_| SaveCredentialsError)?;
         let replacement =
-            replace_storage(self.format, baseline, &contents, fields)?;
+            replace_storage(self.format, baseline, &contents, update)?;
         #[cfg(unix)]
         let mut temporary = tempfile::NamedTempFile::new_in(directory)
             .map_err(|_| SaveCredentialsError)?;
@@ -303,17 +289,11 @@ fn secure_windows_temp(
     Ok(temporary)
 }
 
-struct StorageFields {
-    provider: &'static str,
-    snapshot: serde_json::Value,
-    paths: &'static [&'static [&'static str]],
-}
-
 fn replace_storage(
     format: ConfigFormat,
     baseline: &str,
     contents: &str,
-    fields: StorageFields,
+    update: CredentialUpdate,
 ) -> Result<String, SaveCredentialsError> {
     match format {
         ConfigFormat::Json => {
@@ -325,13 +305,13 @@ fn replace_storage(
             compare_credentials(
                 &previous,
                 &document,
-                fields.paths,
+                &update.fields,
                 |node, key| node.get(key),
             )?;
             StorageNode::Json(
                 document.get_mut("storage").ok_or(SaveCredentialsError)?,
             )
-            .apply(&fields)?;
+            .apply(update)?;
             serde_json::to_string_pretty(&document)
                 .map_err(|_| SaveCredentialsError)
         }
@@ -343,13 +323,13 @@ fn replace_storage(
             compare_credentials(
                 &previous,
                 &document,
-                fields.paths,
+                &update.fields,
                 |node, key| node.get(key),
             )?;
             StorageNode::Toml(
                 document.get_mut("storage").ok_or(SaveCredentialsError)?,
             )
-            .apply(&fields)?;
+            .apply(update)?;
             toml::to_string_pretty(&document).map_err(|_| SaveCredentialsError)
         }
         ConfigFormat::Yaml => {
@@ -361,13 +341,13 @@ fn replace_storage(
             compare_credentials(
                 &previous,
                 &document,
-                fields.paths,
+                &update.fields,
                 |node, key| node.get(key),
             )?;
             StorageNode::Yaml(
                 document.get_mut("storage").ok_or(SaveCredentialsError)?,
             )
-            .apply(&fields)?;
+            .apply(update)?;
             serde_yaml::to_string(&document).map_err(|_| SaveCredentialsError)
         }
     }
@@ -376,12 +356,15 @@ fn replace_storage(
 fn compare_credentials<T: PartialEq>(
     baseline: &T,
     current: &T,
-    paths: &[&[&str]],
+    fields: &[CredentialField],
     get: impl for<'a> Fn(&'a T, &str) -> Option<&'a T>,
 ) -> Result<(), SaveCredentialsError> {
     let baseline = get(baseline, "storage").ok_or(SaveCredentialsError)?;
     let current = get(current, "storage").ok_or(SaveCredentialsError)?;
-    for path in paths {
+    if get(baseline, "type") != get(current, "type") {
+        return Err(SaveCredentialsError);
+    }
+    for CredentialField { path, .. } in fields {
         let value =
             |node| path.iter().try_fold(node, |node, key| get(node, key));
         if value(baseline) != value(current) {
@@ -400,7 +383,7 @@ enum StorageNode<'a> {
 impl StorageNode<'_> {
     fn apply(
         &mut self,
-        fields: &StorageFields,
+        update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
         let provider = match self {
             Self::Json(node) => {
@@ -411,17 +394,13 @@ impl StorageNode<'_> {
                 node.get("type").and_then(serde_yaml::Value::as_str)
             }
         };
-        if provider != Some(fields.provider) {
+        if provider != Some(update.storage_type) {
             return Err(SaveCredentialsError);
         }
-        for path in fields.paths {
+        for CredentialField { path, value } in update.fields {
             if path.is_empty() || path[0] == "type" {
                 return Err(SaveCredentialsError);
             }
-            let value = path
-                .iter()
-                .try_fold(&fields.snapshot, |node, key| node.get(*key))
-                .filter(|value| !value.is_null());
             self.edit(path, value)?;
         }
         Ok(())
@@ -430,7 +409,7 @@ impl StorageNode<'_> {
     fn edit(
         &mut self,
         path: &[&str],
-        value: Option<&serde_json::Value>,
+        value: Option<serde_json::Value>,
     ) -> Result<(), SaveCredentialsError> {
         let (&key, tail) = path.split_first().ok_or(SaveCredentialsError)?;
         if !tail.is_empty() {
@@ -443,7 +422,7 @@ impl StorageNode<'_> {
             Self::Json(node) => {
                 let map = node.as_object_mut().ok_or(SaveCredentialsError)?;
                 if let Some(value) = value {
-                    map.insert(key.into(), value.clone());
+                    map.insert(key.into(), value);
                 } else {
                     map.remove(key);
                 }
@@ -533,30 +512,66 @@ impl StorageNode<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storages::onedrive::OneDriveConfig;
     use crate::{ConfigDir, ConfigRepository};
     use tempfile::TempDir;
 
     fn renewed_config(generation: u64, access_token: &str) -> CredentialUpdate {
-        let config: OneDriveConfig =
-            serde_json::from_value(serde_json::json!({
-                "access_token": access_token,
-                "refresh_token": "replacement-refresh",
-                "root": "documents",
-                "endpoint": "https://graph.microsoft.com/v1.0",
-            }))
-            .expect("decode provider config");
+        let fields = vec![
+            CredentialField {
+                path: &["access_token"],
+                value: Some(access_token.into()),
+            },
+            CredentialField {
+                path: &["refresh_token"],
+                value: Some("replacement-refresh".into()),
+            },
+            CredentialField {
+                path: &["client_id"],
+                value: None,
+            },
+            CredentialField {
+                path: &["binding", "legacy"],
+                value: None,
+            },
+        ];
         CredentialUpdate {
             generation,
-            config: Box::new(config),
             storage_type: "onedrive",
-            fields: &[
-                &["access_token"],
-                &["refresh_token"],
-                &["client_id"],
-                &["binding", "legacy"],
-            ],
+            fields,
         }
+    }
+
+    #[test]
+    fn json_null_is_distinct_from_explicit_removal() {
+        let original =
+            r#"{"storage":{"type":"test","keep":"old","remove":"old"}}"#;
+        let replacement = replace_storage(
+            ConfigFormat::Json,
+            original,
+            original,
+            CredentialUpdate {
+                generation: 1,
+                storage_type: "test",
+                fields: vec![
+                    CredentialField {
+                        path: &["keep"],
+                        value: Some(serde_json::Value::Null),
+                    },
+                    CredentialField {
+                        path: &["remove"],
+                        value: None,
+                    },
+                ],
+            },
+        )
+        .expect("patch JSON credentials");
+        let saved: serde_json::Value =
+            serde_json::from_str(&replacement).expect("patched JSON");
+        assert_eq!(
+            saved["storage"].get("keep"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(saved["storage"].get("remove"), None);
     }
 
     #[cfg(windows)]

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -6,8 +6,9 @@ use tokio::sync::watch;
 
 use super::mocks::NoOpStorage;
 use crate::domain::{
-    Authorization, AuthorizationError, ConnectStorageError, CredentialUpdate,
-    DeviceAuthorization, RedirectAuthorization, Storage, StorageConfig,
+    Authorization, AuthorizationAttempt, AuthorizationError,
+    ConnectStorageError, CredentialField, CredentialUpdate,
+    DeviceAuthorization, DeviceAuthorizationFlow, Storage, StorageConfig,
     StorageConnector,
 };
 
@@ -31,6 +32,7 @@ impl StorageConfig for FixtureStorageConfig {
         Ok(Arc::new(FixtureStorageConnector {
             saved: self.clone(),
             generation: watch::channel(0).0,
+            attempts: Mutex::new(DeviceAttempts::default()),
         }))
     }
 }
@@ -38,6 +40,13 @@ impl StorageConfig for FixtureStorageConfig {
 struct FixtureStorageConnector {
     saved: FixtureStorageConfig,
     generation: watch::Sender<u64>,
+    attempts: Mutex<DeviceAttempts>,
+}
+
+#[derive(Default)]
+struct DeviceAttempts {
+    last: u64,
+    active: Option<AuthorizationAttempt>,
 }
 
 #[async_trait(?Send)]
@@ -55,32 +64,16 @@ impl StorageConnector for FixtureStorageConnector {
 }
 
 #[async_trait(?Send)]
-impl Authorization for FixtureStorageConnector {
-    async fn begin_redirect(
-        &self,
-        _redirect_uri: &str,
-    ) -> Result<RedirectAuthorization, AuthorizationError> {
-        Err(AuthorizationError::Setup)
-    }
-
-    fn resume_redirect(
-        &self,
-        _continuation: &str,
-    ) -> Result<(), AuthorizationError> {
-        Err(AuthorizationError::Setup)
-    }
-
-    async fn complete_redirect(
-        &self,
-        _callback: &str,
-    ) -> Result<(), AuthorizationError> {
-        Err(AuthorizationError::Setup)
-    }
-
+impl DeviceAuthorizationFlow for FixtureStorageConnector {
     async fn begin_device(
         &self,
     ) -> Result<DeviceAuthorization, AuthorizationError> {
+        let mut attempts = self.attempts.lock().expect("device attempts");
+        attempts.last += 1;
+        let attempt = AuthorizationAttempt::new(attempts.last);
+        attempts.active = Some(attempt);
         Ok(DeviceAuthorization {
+            attempt,
             verification_uri: "https://fixture.example/device".to_owned(),
             user_code: "test-code".to_owned(),
             verification_uri_complete: None,
@@ -88,12 +81,34 @@ impl Authorization for FixtureStorageConnector {
         })
     }
 
-    async fn poll_device(&self) -> Result<(), AuthorizationError> {
+    async fn poll_device(
+        &self,
+        attempt: AuthorizationAttempt,
+    ) -> Result<(), AuthorizationError> {
+        let mut attempts = self.attempts.lock().expect("device attempts");
+        if attempts.active != Some(attempt) {
+            return Err(AuthorizationError::Cancelled);
+        }
+        attempts.active = None;
         self.generation.send_modify(|generation| *generation += 1);
         Ok(())
     }
+}
 
-    fn cancel(&self) {}
+#[async_trait(?Send)]
+impl Authorization for FixtureStorageConnector {
+    fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
+        Some(self)
+    }
+
+    fn cancel(&self, attempt: AuthorizationAttempt) {
+        let mut attempts = self.attempts.lock().expect("device attempts");
+        if attempts.active == Some(attempt) {
+            attempts.active = None;
+        }
+    }
+
+    async fn settle_renewal(&self) {}
 
     fn retry_renewal(&self) -> bool {
         false
@@ -107,14 +122,19 @@ impl Authorization for FixtureStorageConnector {
         if generation <= after_generation {
             return None;
         }
-        let mut config = self.saved.clone();
-        config.password = "rotated-password".to_owned();
-        config.retired_code = None;
         Some(CredentialUpdate {
             generation,
-            config: Box::new(config),
             storage_type: "test",
-            fields: &[&["password"], &["retired_code"]],
+            fields: vec![
+                CredentialField {
+                    path: &["password"],
+                    value: Some("rotated-password".into()),
+                },
+                CredentialField {
+                    path: &["retired_code"],
+                    value: None,
+                },
+            ],
         })
     }
 

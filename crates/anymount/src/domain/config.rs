@@ -1,34 +1,10 @@
-use std::{
-    fmt,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{fmt, path::PathBuf, sync::Arc};
 
 use super::{
     AuthStorageError, AuthorizationError, CredentialUpdate, DriverConfig,
     StartedAuthorization, StorageConnector,
 };
-#[cfg(any(not(target_arch = "wasm32"), test))]
-use super::{Authorization, ConnectStorageError, Storage};
-use crate::drivers::oauth::{RuntimeBounds, SAVED_MOUNT_REQUIRES_OWNERSHIP};
-
-#[cfg(any(not(target_arch = "wasm32"), test))]
-struct OwnedConnector<G> {
-    inner: Arc<dyn StorageConnector>,
-    _guard: G,
-}
-
-#[cfg(any(not(target_arch = "wasm32"), test))]
-#[async_trait::async_trait(?Send)]
-impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
-    fn authorization(&self) -> Option<&dyn Authorization> {
-        self.inner.authorization()
-    }
-
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        self.inner.connect().await
-    }
-}
+use crate::drivers::oauth::SAVED_MOUNT_REQUIRES_OWNERSHIP;
 
 pub struct Config {
     pub mount: MountConfig,
@@ -93,8 +69,7 @@ impl From<Config> for ConfigMetadata {
 
 /// An opaque identity for one loaded record within its repository.
 pub struct ConfigRecordId {
-    _guard: Option<Arc<dyn RuntimeBounds>>,
-    connector: Mutex<Arc<dyn StorageConnector>>,
+    connector: Arc<dyn StorageConnector>,
 }
 
 impl fmt::Debug for ConfigRecordId {
@@ -110,8 +85,6 @@ impl ConfigRecordId {
         after_generation: u64,
     ) -> Option<CredentialUpdate> {
         self.connector
-            .lock()
-            .expect("record connector")
             .authorization()
             .and_then(|auth| auth.credential_snapshot(after_generation))
     }
@@ -176,29 +149,19 @@ impl LoadedConfig {
         })
     }
 
-    /// Creates a record with a fresh identity and an ownership guard.
-    ///
-    /// # Errors
-    ///
-    /// Propagates provider setup errors from connector creation.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Pairs a configuration with a connector that retains record ownership.
     pub fn new_owned(
         config: Config,
-        identity: String,
-        guard: Arc<crate::config_dir::ConfigOwnership>,
-    ) -> Result<Self, AuthorizationError> {
-        let mut record = Self::new(config, identity)?;
-        let guard: Arc<dyn RuntimeBounds> = guard;
-        record.connector.retain_ownership(Arc::clone(&guard));
-        record.connector = Arc::new(OwnedConnector {
-            inner: Arc::clone(&record.connector),
-            _guard: Arc::clone(&guard),
-        });
-        record.record_id = Some(Arc::new(ConfigRecordId {
-            _guard: Some(guard),
-            connector: Mutex::new(Arc::clone(&record.connector)),
+        connector: Arc<dyn StorageConnector>,
+    ) -> Self {
+        let record_id = Some(Arc::new(ConfigRecordId {
+            connector: Arc::clone(&connector),
         }));
-        Ok(record)
+        Self {
+            config,
+            connector,
+            record_id,
+        }
     }
 
     /// Returns the saved configuration.
@@ -233,24 +196,7 @@ impl LoadedConfig {
         self.mount_using(Arc::clone(&self.connector)).await
     }
 
-    /// Mounts while retaining a guard until the driver releases its connector.
-    ///
-    /// # Errors
-    ///
-    /// Returns a driver selection or mount error.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn mount_with_guard(
-        &self,
-        guard: impl RuntimeBounds + 'static,
-    ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
-        self.mount_using(Arc::new(OwnedConnector {
-            inner: Arc::clone(&self.connector),
-            _guard: guard,
-        }))
-        .await
-    }
-
-    async fn mount_using(
+    pub async fn mount_using(
         &self,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
@@ -274,27 +220,8 @@ impl LoadedConfig {
     }
 
     #[cfg(test)]
-    pub fn with_test_connector(
-        mut self,
-        driver: Box<dyn DriverConfig>,
-        connector: Arc<dyn StorageConnector>,
-    ) -> Self {
+    pub fn with_test_driver(mut self, driver: Box<dyn DriverConfig>) -> Self {
         self.config.driver = Some(driver);
-        self.connector = if let Some(guard) =
-            self.record_id.as_ref().and_then(|id| id._guard.as_ref())
-        {
-            connector.retain_ownership(Arc::clone(guard));
-            Arc::new(OwnedConnector {
-                inner: connector,
-                _guard: Arc::clone(guard),
-            })
-        } else {
-            connector
-        };
-        if let Some(id) = &self.record_id {
-            *id.connector.lock().expect("record connector") =
-                Arc::clone(&self.connector);
-        }
         self
     }
 }

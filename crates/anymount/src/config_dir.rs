@@ -8,9 +8,11 @@ use std::{
 };
 
 use crate::domain::{
-    ConfigLookupError, ConfigMetadata, ConfigRecordId, ConfigRepository,
-    CredentialUpdate, LoadedConfig, SaveCredentialsError,
+    Authorization, ConfigLookupError, ConfigMetadata, ConfigRecordId,
+    ConfigRepository, ConnectStorageError, CredentialUpdate, LoadedConfig,
+    SaveCredentialsError, Storage, StorageConnector,
 };
+use crate::drivers::oauth::RuntimeBounds;
 use async_trait::async_trait;
 
 mod config_file;
@@ -20,8 +22,36 @@ use config_file::{ConfigFile, ReadConfigError};
 use config_format::ConfigFormat;
 
 #[derive(Debug)]
-pub struct ConfigOwnership {
+struct ConfigOwnership {
     _file: File,
+}
+
+struct OwnedConnector<G> {
+    inner: Arc<dyn StorageConnector>,
+    _guard: G,
+}
+
+#[async_trait(?Send)]
+impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        self.inner.authorization()
+    }
+
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        self.inner.connect().await
+    }
+}
+
+pub async fn mount_with_guard(
+    record: &LoadedConfig,
+    guard: impl RuntimeBounds + 'static,
+) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
+    record
+        .mount_using(Arc::new(OwnedConnector {
+            inner: Arc::clone(record.connector()),
+            _guard: guard,
+        }))
+        .await
 }
 
 struct Record {
@@ -119,7 +149,7 @@ impl ConfigDir {
     fn load(&self, path: PathBuf) -> Result<LoadedConfig, ConfigLookupError> {
         let file =
             ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
-        let guard = Arc::new(ConfigOwnership {
+        let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
             _file: lock_target(&file.target)?,
         });
         if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
@@ -130,10 +160,21 @@ impl ConfigDir {
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
-        let loaded = LoadedConfig::new_owned(config, identity, guard)
+        let connector = config
+            .mount
+            .storage
+            .create_connector(identity)
             .map_err(|_| ReadConfigError::CannotInitializeConnector)
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
+        connector.retain_ownership(Arc::clone(&guard));
+        let loaded = LoadedConfig::new_owned(
+            config,
+            Arc::new(OwnedConnector {
+                inner: connector,
+                _guard: guard,
+            }),
+        );
         let id = loaded.record_id().expect("owned record");
         self.records
             .lock()
@@ -314,18 +355,14 @@ mod tests {
         let owned = repository
             .find("workspace")
             .expect("unowned attempt did not acquire the record")
-            .with_test_connector(
-                Box::new(NoOpDriverConfig),
-                Arc::clone(record.connector()),
-            );
+            .with_test_driver(Box::new(NoOpDriverConfig));
         assert!(owned.mount().await.is_ok());
     }
 
     #[tokio::test]
     async fn disconnected_handle_retains_ownership_until_unregister() {
         use crate::connected_mount::ConnectedMount;
-        use crate::domain::StorageConfig;
-        use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
+        use crate::test_utils::mocks::NoOpDriverConfig;
 
         let directory = TempDir::new().expect("directory");
         std::fs::write(
@@ -337,12 +374,7 @@ mod tests {
         let record = repository
             .find("workspace")
             .expect("load record")
-            .with_test_connector(
-                Box::new(NoOpDriverConfig),
-                EmptyStorageConfig
-                    .create_connector("workspace".into())
-                    .expect("connector"),
-            );
+            .with_test_driver(Box::new(NoOpDriverConfig));
         let mut mount =
             ConnectedMount::connect(&record, Arc::new(repository.clone()))
                 .await
@@ -506,15 +538,25 @@ storage:
 
         let authorization =
             record.connector().authorization().expect("authorization");
-        authorization.begin_device().await.expect("begin sign-in");
-        authorization.poll_device().await.expect("finish sign-in");
+        let device = authorization.device().expect("device authorization");
+        assert!(authorization.redirect().is_none());
+        let first = device.begin_device().await.expect("begin first sign-in");
+        let attempt =
+            device.begin_device().await.expect("begin sign-in").attempt;
+        authorization.cancel(first.attempt);
+        assert!(device.poll_device(first.attempt).await.is_err());
+        device.poll_device(attempt).await.expect("finish sign-in");
+        assert!(device.poll_device(attempt).await.is_err());
 
         assert!(connector.connect().await.is_ok());
         let snapshot =
             serde_json::to_value(record.config().mount.storage.as_ref())
                 .expect("serialize saved config");
         assert_eq!(snapshot["password"], "");
-        assert!(authorization.credential_snapshot(0).is_some());
+        let update = authorization
+            .credential_snapshot(0)
+            .expect("credential update");
+        assert!(!format!("{update:?}").contains("rotated-password"));
         repository
             .save_credentials(
                 record.record_id().expect("record ID").as_ref(),
@@ -533,8 +575,12 @@ storage:
             original["storage"]["extension"]
         );
         assert!(saved["storage"].get("retired_code").is_none());
-        drop(connector);
         drop(record);
+        assert!(matches!(
+            repository.find("fixture"),
+            Err(ConfigLookupError::Busy)
+        ));
+        drop(connector);
         let reloaded = repository.find("fixture").expect("load saved fixture");
         assert!(reloaded.connector().connect().await.is_ok());
     }
