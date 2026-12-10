@@ -14,7 +14,7 @@ use windows::Win32::{
 };
 
 use super::{ConfigFile, ConfigFormat};
-use crate::domain::{CredentialField, CredentialUpdate, SaveCredentialsError};
+use crate::domain::{CredentialEdit, CredentialUpdate, SaveCredentialsError};
 
 impl ConfigFile {
     pub fn patch(
@@ -356,7 +356,7 @@ fn replace_storage(
 fn compare_credentials<T: PartialEq>(
     baseline: &T,
     current: &T,
-    fields: &[CredentialField],
+    fields: &[CredentialEdit],
     get: impl for<'a> Fn(&'a T, &str) -> Option<&'a T>,
 ) -> Result<(), SaveCredentialsError> {
     let baseline = get(baseline, "storage").ok_or(SaveCredentialsError)?;
@@ -364,7 +364,7 @@ fn compare_credentials<T: PartialEq>(
     if get(baseline, "type") != get(current, "type") {
         return Err(SaveCredentialsError);
     }
-    for CredentialField { path, .. } in fields {
+    for CredentialEdit { path, .. } in fields {
         let value =
             |node| path.iter().try_fold(node, |node, key| get(node, key));
         if value(baseline) != value(current) {
@@ -397,7 +397,7 @@ impl StorageNode<'_> {
         if provider != Some(update.storage_type) {
             return Err(SaveCredentialsError);
         }
-        for CredentialField { path, value } in update.fields {
+        for CredentialEdit { path, value } in update.fields {
             if path.is_empty() || path[0] == "type" {
                 return Err(SaveCredentialsError);
             }
@@ -517,19 +517,19 @@ mod tests {
 
     fn renewed_config(generation: u64, access_token: &str) -> CredentialUpdate {
         let fields = vec![
-            CredentialField {
+            CredentialEdit {
                 path: &["access_token"],
                 value: Some(access_token.into()),
             },
-            CredentialField {
+            CredentialEdit {
                 path: &["refresh_token"],
                 value: Some("replacement-refresh".into()),
             },
-            CredentialField {
+            CredentialEdit {
                 path: &["client_id"],
                 value: None,
             },
-            CredentialField {
+            CredentialEdit {
                 path: &["binding", "legacy"],
                 value: None,
             },
@@ -553,11 +553,11 @@ mod tests {
                 generation: 1,
                 storage_type: "test",
                 fields: vec![
-                    CredentialField {
+                    CredentialEdit {
                         path: &["keep"],
                         value: Some(serde_json::Value::Null),
                     },
-                    CredentialField {
+                    CredentialEdit {
                         path: &["remove"],
                         value: None,
                     },
