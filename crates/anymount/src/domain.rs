@@ -7,7 +7,6 @@ mod mount;
 mod started_authorization;
 mod storage;
 
-#[doc(inline)]
 pub use authorization::{
     Authorization, AuthorizationAttempt, AuthorizationError, CredentialField,
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,

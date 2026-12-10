@@ -1,8 +1,3 @@
-//! Host-owned OAuth interaction and versioned credential updates.
-//!
-//! A host retains one connector per saved record and prevents concurrent
-//! owners across processes or tabs. Storage requests neither open UI nor save.
-
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
 use std::fmt;
