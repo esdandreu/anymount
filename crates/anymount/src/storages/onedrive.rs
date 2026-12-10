@@ -1,7 +1,4 @@
-//! Read-only OneDrive storage. Handles from one connector share credentials.
-
 mod one_drive_connector;
-#[doc(inline)]
 pub use one_drive_connector::{
     OneDriveConnector, OneDriveStatus, RequestCredential,
 };
