@@ -51,7 +51,8 @@ impl AuthCommand {
             }
             result = flow.begin_device() => result?,
         };
-        if let Err(error) = write_instructions(&mut io::stderr().lock(), &device)
+        if let Err(error) =
+            write_instructions(&mut io::stderr().lock(), &device)
         {
             authorization.cancel(device.attempt);
             return Err(error.into());
