@@ -4,6 +4,7 @@ mod counting_writer;
 mod empty_storage_config;
 mod fake_writer;
 mod gated_drop_storage;
+mod gated_read_storage;
 mod memory_write_storage;
 mod mock_storage;
 mod no_op_driver;
@@ -19,6 +20,7 @@ pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;
 pub use fake_writer::FakeWriter;
 pub use gated_drop_storage::GatedDropStorage;
+pub use gated_read_storage::GatedReadStorage;
 pub use memory_write_storage::{
     MemoryWriteStorage, TrailerWriteSession, WriteSessionState,
 };
