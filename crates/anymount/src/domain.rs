@@ -6,7 +6,6 @@ mod driver;
 mod mount;
 mod storage;
 
-#[doc(inline)]
 pub use authorization::{
     Authorization, AuthorizationAttempt, AuthorizationError, CredentialField,
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,

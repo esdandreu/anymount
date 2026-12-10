@@ -1,5 +1,3 @@
-//! Async HTTP, timers, and detached work for portable OAuth providers.
-
 use crate::domain::AuthorizationError;
 use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
