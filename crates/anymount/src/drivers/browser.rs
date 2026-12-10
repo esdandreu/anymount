@@ -6,5 +6,4 @@ pub use browser_driver::{
     FileSystemAccessStorage,
 };
 
-#[doc(inline)]
 pub use one_drive_browser_api::OneDriveBrowserApi;
