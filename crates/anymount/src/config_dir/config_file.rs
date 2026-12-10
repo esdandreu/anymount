@@ -171,7 +171,7 @@ mod tests {
     #[cfg(unix)]
     use crate::{
         ConfigDir,
-        domain::{ConfigRepository, CredentialField, CredentialUpdate},
+        domain::{ConfigRepository, CredentialEdit, CredentialUpdate},
     };
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -302,11 +302,11 @@ error_message = "symlink"
                     generation: 1,
                     storage_type: "onedrive",
                     fields: vec![
-                        CredentialField {
+                        CredentialEdit {
                             path: &["access_token"],
                             value: Some("replacement-access".into()),
                         },
-                        CredentialField {
+                        CredentialEdit {
                             path: &["refresh_token"],
                             value: Some("replacement-refresh".into()),
                         },
@@ -340,7 +340,7 @@ error_message = "symlink"
         let update = CredentialUpdate {
             generation: 2,
             storage_type: "onedrive",
-            fields: vec![CredentialField {
+            fields: vec![CredentialEdit {
                 path: &["refresh_token"],
                 value: None,
             }],
@@ -401,7 +401,7 @@ error_message = "symlink"
                 CredentialUpdate {
                     generation: 1,
                     storage_type: "onedrive",
-                    fields: vec![CredentialField {
+                    fields: vec![CredentialEdit {
                         path: &["access_token"],
                         value: Some("replacement-access".into()),
                     }],
