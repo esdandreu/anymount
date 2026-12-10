@@ -24,7 +24,14 @@ use config_format::ConfigFormat;
 
 #[derive(Debug)]
 struct ConfigOwnership {
-    _file: File,
+    file: File,
+}
+
+impl Drop for ConfigOwnership {
+    fn drop(&mut self) {
+        // A fork can briefly inherit the descriptor before close-on-exec.
+        let _ = self.file.unlock();
+    }
 }
 
 struct OwnedConnector<G> {
@@ -180,7 +187,7 @@ impl ConfigDir {
         let file =
             ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
         let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
-            _file: lock_target(&file.target)?,
+            file: lock_target(&file.target)?,
         });
         if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
             return Err(ConfigLookupError::Invalid);
