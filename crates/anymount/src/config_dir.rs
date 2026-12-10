@@ -8,9 +8,10 @@ use std::{
 };
 
 use crate::domain::{
-    Authorization, ConfigLookupError, ConfigMetadata, ConfigRecordId,
-    ConfigRepository, ConnectStorageError, CredentialUpdate, LoadedConfig,
-    SaveCredentialsError, Storage, StorageConnector,
+    Authorization, AuthorizationError, Config, ConfigLookupError,
+    ConfigMetadata, ConfigRecordId, ConfigRepository, ConnectStorageError,
+    CredentialUpdate, LoadedConfig, SaveCredentialsError, Storage,
+    StorageConnector,
 };
 use crate::drivers::oauth::RuntimeBounds;
 use async_trait::async_trait;
@@ -147,6 +148,35 @@ impl ConfigDir {
     }
 
     fn load(&self, path: PathBuf) -> Result<LoadedConfig, ConfigLookupError> {
+        self.load_with(path, |config, identity| {
+            config.mount.storage.create_connector(identity)
+        })
+    }
+
+    #[cfg(test)]
+    pub fn load_test_record(
+        &self,
+        path: PathBuf,
+        connector: Arc<dyn StorageConnector>,
+    ) -> Result<LoadedConfig, ConfigLookupError> {
+        self.load_with(path, |config, _| {
+            config.driver =
+                Some(Box::new(crate::test_utils::mocks::NoOpDriverConfig));
+            Ok(connector)
+        })
+    }
+
+    fn load_with(
+        &self,
+        path: PathBuf,
+        create_connector: impl FnOnce(
+            &mut Config,
+            String,
+        ) -> Result<
+            Arc<dyn StorageConnector>,
+            AuthorizationError,
+        >,
+    ) -> Result<LoadedConfig, ConfigLookupError> {
         let file =
             ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
         let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
@@ -155,15 +185,12 @@ impl ConfigDir {
         if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
             return Err(ConfigLookupError::Invalid);
         }
-        let (config, contents) = file
+        let (mut config, contents) = file
             .load(true)
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
-        let connector = config
-            .mount
-            .storage
-            .create_connector(identity)
+        let connector = create_connector(&mut config, identity)
             .map_err(|_| ReadConfigError::CannotInitializeConnector)
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
@@ -450,7 +477,6 @@ mod tests {
         let directory = tempfile::TempDir::new().expect("temporary directory");
         write_record(&directory);
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.find("drive").expect("load record");
         let runtime = FakeOAuthRuntime::new(1000);
         runtime.push_json(
             200,
@@ -480,10 +506,12 @@ mod tests {
         )
         .expect("independent session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
-        let record = record.with_test_connector(
-            Box::new(crate::test_utils::mocks::NoOpDriverConfig),
-            Arc::clone(&owner),
-        );
+        let record = repository
+            .load_test_record(
+                directory.path().join("drive.json"),
+                Arc::clone(&owner),
+            )
+            .expect("load record with test connector");
         let other = Arc::clone(&owner);
         let first = owner.connect().await.expect("first connection");
         let second = other.connect().await.expect("second connection");
@@ -543,7 +571,6 @@ mod tests {
         let directory = tempfile::TempDir::new().expect("temporary directory");
         write_record(&directory);
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.find("drive").expect("load record");
         let runtime = FakeOAuthRuntime::new(1000);
         runtime.push_json(
             200,
@@ -567,10 +594,12 @@ mod tests {
         )
         .expect("session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
-        let record = record.with_test_connector(
-            Box::new(crate::test_utils::mocks::NoOpDriverConfig),
-            Arc::clone(&owner),
-        );
+        let record = repository
+            .load_test_record(
+                directory.path().join("drive.json"),
+                Arc::clone(&owner),
+            )
+            .expect("load record with test connector");
         let record_id = record.record_id().expect("record ID").as_ref();
         let authorization = owner.authorization().expect("authorization");
         let storage = owner.connect().await.expect("connection");
