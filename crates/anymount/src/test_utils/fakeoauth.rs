@@ -1,5 +1,3 @@
-//! Deterministic protocol-boundary fakes for OAuth and OneDrive consumers.
-
 use crate::domain::{
     AuthorizationError, ConfigMetadata, ConfigRecordId, ConfigRepository,
     SaveCredentialsError,
