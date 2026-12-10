@@ -4,9 +4,8 @@ use crate::domain::{
     ConfigLookupError, SaveCredentialsError, Storage, StoragePath,
 };
 use crate::storages::onedrive::OneDriveConnector;
-use crate::test_utils::{
-    fakeoauth::{FakeOAuthRuntime, ObservedConfigRepository},
-    mocks::NoOpDriverConfig,
+use crate::test_utils::fakeoauth::{
+    FakeOAuthRuntime, ObservedConfigRepository,
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -23,7 +22,6 @@ const ORIGINAL: &str = r#"{
 fn load(path: &Path) -> (LoadedConfig, ConfigDir, FakeOAuthRuntime) {
     fs::write(path, ORIGINAL).expect("write configuration");
     let repository = ConfigDir::new(path.parent().expect("directory").into());
-    let record = repository.find("drive").expect("record");
     let config: Value = serde_json::from_str(ORIGINAL).expect("json");
     let protocol = FakeOAuthRuntime::new(1000);
     let connector = Arc::new(
@@ -38,8 +36,9 @@ fn load(path: &Path) -> (LoadedConfig, ConfigDir, FakeOAuthRuntime) {
         )
         .expect("session"),
     );
-    let record =
-        record.with_test_connector(Box::new(NoOpDriverConfig), connector);
+    let record = repository
+        .load_test_record(path.into(), connector)
+        .expect("load record with test connector");
     (record, repository, protocol)
 }
 
