@@ -74,14 +74,14 @@ impl fmt::Debug for DeviceAuthorization {
 }
 
 /// A change to one saved credential field.
-pub struct CredentialField {
+pub struct CredentialEdit {
     /// Nonempty object path relative to `storage`, excluding its `type` tag.
     pub path: &'static [&'static str],
     /// Replacement value, or `None` to remove this field.
     pub value: Option<serde_json::Value>,
 }
 
-impl fmt::Debug for CredentialField {
+impl fmt::Debug for CredentialEdit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialField")
             .field("path", &self.path)
@@ -95,7 +95,7 @@ pub struct CredentialUpdate {
     /// Provider tag used to reject updates to a different storage type.
     pub storage_type: &'static str,
     /// Unlisted fields, including siblings of a listed path, are left intact.
-    pub fields: Vec<CredentialField>,
+    pub fields: Vec<CredentialEdit>,
 }
 
 impl fmt::Debug for CredentialUpdate {
@@ -218,7 +218,7 @@ mod tests {
         let update = CredentialUpdate {
             generation: 1,
             storage_type: "test",
-            fields: vec![CredentialField {
+            fields: vec![CredentialEdit {
                 path: &["refresh_token"],
                 value: Some(serde_json::json!("refresh-secret")),
             }],

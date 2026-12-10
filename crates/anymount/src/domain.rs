@@ -7,7 +7,7 @@ mod mount;
 mod storage;
 
 pub use authorization::{
-    Authorization, AuthorizationAttempt, AuthorizationError, CredentialField,
+    Authorization, AuthorizationAttempt, AuthorizationError, CredentialEdit,
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };

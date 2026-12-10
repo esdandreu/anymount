@@ -827,11 +827,11 @@ fn browser_update_distinguishes_null_from_removal() {
         generation: 1,
         storage_type: "onedrive",
         fields: vec![
-            crate::domain::CredentialField {
+            crate::domain::CredentialEdit {
                 path: &["access_token"],
                 value: Some(Value::Null),
             },
-            crate::domain::CredentialField {
+            crate::domain::CredentialEdit {
                 path: &["refresh_token"],
                 value: None,
             },

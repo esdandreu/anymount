@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use super::mocks::NoOpStorage;
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialField, CredentialUpdate,
+    ConnectStorageError, CredentialEdit, CredentialUpdate,
     DeviceAuthorization, DeviceAuthorizationFlow, Storage, StorageConfig,
     StorageConnector,
 };
@@ -126,11 +126,11 @@ impl Authorization for FixtureStorageConnector {
             generation,
             storage_type: "test",
             fields: vec![
-                CredentialField {
+                CredentialEdit {
                     path: &["password"],
                     value: Some("rotated-password".into()),
                 },
-                CredentialField {
+                CredentialEdit {
                     path: &["retired_code"],
                     value: None,
                 },

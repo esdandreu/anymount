@@ -4,7 +4,7 @@ use super::{
 };
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialField, CredentialUpdate,
+    ConnectStorageError, CredentialEdit, CredentialUpdate,
     DeviceAuthorization, DeviceAuthorizationFlow, RedirectAuthorization,
     RedirectAuthorizationFlow, Storage, StorageConnector,
 };
@@ -856,7 +856,7 @@ impl OneDriveConnector {
         let config = &state.config;
         let binding = config.binding.as_ref();
         let string = |value: &String| Value::String(value.clone());
-        let field = |path: &'static [&'static str], value| CredentialField {
+        let field = |path: &'static [&'static str], value| CredentialEdit {
             path,
             value,
         };
