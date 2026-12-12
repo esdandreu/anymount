@@ -1,11 +1,14 @@
 use anymount::{
     ConfigMetadata, ConfigRepository, LoadedConfig,
-    domain::{ConfigLookupError, RuntimeBounds},
+    domain::{
+        ConfigLookupError, ConfigRecordId, RuntimeBounds, SaveCredentialsError,
+    },
 };
 
 #[derive(Debug)]
 pub struct MockConfigRepository<L, F>(pub L, pub F);
 
+#[async_trait::async_trait(?Send)]
 impl<L, F, I> ConfigRepository for MockConfigRepository<L, F>
 where
     L: Fn() -> I + RuntimeBounds,
@@ -19,5 +22,13 @@ where
 
     fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
         (self.1)(name)
+    }
+
+    async fn save_credentials(
+        &self,
+        _: &ConfigRecordId,
+        _: u64,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
+        Err(SaveCredentialsError)
     }
 }
