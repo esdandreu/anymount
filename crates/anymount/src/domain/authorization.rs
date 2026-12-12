@@ -2,6 +2,92 @@ use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
 use std::fmt;
 
+/// Interactive sign-in and credential updates for a live connector.
+#[async_trait(?Send)]
+pub trait Authorization {
+    fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
+        None
+    }
+
+    fn redirect(&self) -> Option<&dyn RedirectAuthorizationFlow> {
+        None
+    }
+
+    /// Cancels only the matching attempt without revoking the existing grant.
+    fn cancel(&self, attempt: AuthorizationAttempt);
+
+    /// Allows the next operation to retry a completed temporary renewal failure.
+    ///
+    /// Returns false for active exchanges and unusable grants. The host must
+    /// choose this explicitly: a lost response may have rotated the grant.
+    fn retry_renewal(&self) -> bool;
+
+    /// Waits for earlier renewals to publish any changed credentials.
+    ///
+    /// The host stops starting storage operations before awaiting this barrier,
+    /// then reads its last snapshot before releasing ownership.
+    async fn settle_renewal(&self);
+
+    /// Returns the latest unsaved credentials without consuming the snapshot.
+    ///
+    /// Zero means since this connector was loaded; a clean load is not an
+    /// update. Changed generations increase and the latest snapshot covers
+    /// skipped generations. Advance the saved cursor only after a durable write.
+    fn credential_snapshot(
+        &self,
+        after_generation: u64,
+    ) -> Option<CredentialUpdate>;
+
+    /// Returns immediately if a newer generation already exists.
+    ///
+    /// Dropping the wait does not consume any update. Compare cursors only
+    /// within the same owned record.
+    async fn wait_for_update(&self, after_generation: u64) -> u64;
+}
+
+/// OAuth device sign-in, when supported by the provider.
+#[async_trait(?Send)]
+pub trait DeviceAuthorizationFlow {
+    async fn begin_device(
+        &self,
+    ) -> Result<DeviceAuthorization, AuthorizationError>;
+
+    /// Polls until completion; a stale attempt cannot install a grant.
+    async fn poll_device(
+        &self,
+        attempt: AuthorizationAttempt,
+    ) -> Result<(), AuthorizationError>;
+}
+
+/// OAuth redirect sign-in, when supported by the provider.
+#[async_trait(?Send)]
+pub trait RedirectAuthorizationFlow {
+    /// Starts PKCE navigation; retain its continuation before leaving the page.
+    async fn begin_redirect(
+        &self,
+        redirect_uri: &str,
+    ) -> Result<RedirectAuthorization, AuthorizationError>;
+
+    fn resume_redirect(
+        &self,
+        continuation: &str,
+    ) -> Result<AuthorizationAttempt, AuthorizationError>;
+
+    /// Claims a matching callback once, without starting its exchange.
+    ///
+    /// A mismatch leaves the active attempt intact. Remove the host's persisted
+    /// continuation before polling the returned future. A dropped or failed
+    /// exchange cannot be replayed, and a superseded attempt cannot install a
+    /// grant.
+    fn claim_redirect(
+        &self,
+        callback: &str,
+    ) -> Result<
+        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
+        AuthorizationError,
+    >;
+}
+
 /// Classifies actionable authorization outcomes without exposing provider data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -104,92 +190,6 @@ impl fmt::Debug for CredentialUpdate {
             .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
-}
-
-/// Interactive sign-in and credential updates for a live connector.
-#[async_trait(?Send)]
-pub trait Authorization {
-    fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
-        None
-    }
-
-    fn redirect(&self) -> Option<&dyn RedirectAuthorizationFlow> {
-        None
-    }
-
-    /// Cancels only the matching attempt without revoking the existing grant.
-    fn cancel(&self, attempt: AuthorizationAttempt);
-
-    /// Allows the next operation to retry a completed temporary renewal failure.
-    ///
-    /// Returns false for active exchanges and unusable grants. The host must
-    /// choose this explicitly: a lost response may have rotated the grant.
-    fn retry_renewal(&self) -> bool;
-
-    /// Waits for earlier renewals to publish any changed credentials.
-    ///
-    /// The host stops starting storage operations before awaiting this barrier,
-    /// then reads its last snapshot before releasing ownership.
-    async fn settle_renewal(&self);
-
-    /// Returns the latest unsaved credentials without consuming the snapshot.
-    ///
-    /// Zero means since this connector was loaded; a clean load is not an
-    /// update. Changed generations increase and the latest snapshot covers
-    /// skipped generations. Advance the saved cursor only after a durable write.
-    fn credential_snapshot(
-        &self,
-        after_generation: u64,
-    ) -> Option<CredentialUpdate>;
-
-    /// Returns immediately if a newer generation already exists.
-    ///
-    /// Dropping the wait does not consume any update. Compare cursors only
-    /// within the same owned record.
-    async fn wait_for_update(&self, after_generation: u64) -> u64;
-}
-
-/// OAuth device sign-in, when supported by the provider.
-#[async_trait(?Send)]
-pub trait DeviceAuthorizationFlow {
-    async fn begin_device(
-        &self,
-    ) -> Result<DeviceAuthorization, AuthorizationError>;
-
-    /// Polls until completion; a stale attempt cannot install a grant.
-    async fn poll_device(
-        &self,
-        attempt: AuthorizationAttempt,
-    ) -> Result<(), AuthorizationError>;
-}
-
-/// OAuth redirect sign-in, when supported by the provider.
-#[async_trait(?Send)]
-pub trait RedirectAuthorizationFlow {
-    /// Starts PKCE navigation; retain its continuation before leaving the page.
-    async fn begin_redirect(
-        &self,
-        redirect_uri: &str,
-    ) -> Result<RedirectAuthorization, AuthorizationError>;
-
-    fn resume_redirect(
-        &self,
-        continuation: &str,
-    ) -> Result<AuthorizationAttempt, AuthorizationError>;
-
-    /// Claims a matching callback once, without starting its exchange.
-    ///
-    /// A mismatch leaves the active attempt intact. Remove the host's persisted
-    /// continuation before polling the returned future. A dropped or failed
-    /// exchange cannot be replayed, and a superseded attempt cannot install a
-    /// grant.
-    fn claim_redirect(
-        &self,
-        callback: &str,
-    ) -> Result<
-        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
-        AuthorizationError,
-    >;
 }
 
 #[cfg(test)]
