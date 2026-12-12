@@ -38,7 +38,7 @@ impl ConnectCommand {
         config_dir: Option<std::path::PathBuf>,
     ) -> color_eyre::Result<()> {
         let mut signals = NativeSignal::new()?;
-        let repository: Arc<dyn ConfigRepository> = Arc::new(
+        let repository: Arc<dyn ConfigRepository + Send + Sync> = Arc::new(
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new),
         );
         let configurations = self.configurations(repository.as_ref())?;
