@@ -198,8 +198,9 @@ impl ConfigDir {
             AuthorizationError,
         >,
     ) -> Result<LoadedConfig, ConfigLookupError> {
-        let file =
-            ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
+        let file = ConfigFile::resolve(path)
+            .inspect_err(|(path, error)| error.warn(path))
+            .map_err(|_| ConfigLookupError::Invalid)?;
         let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
             file: lock_target(&file.target)?,
         });
@@ -207,7 +208,7 @@ impl ConfigDir {
             return Err(ConfigLookupError::Invalid);
         }
         let (mut config, contents) = file
-            .load(true)
+            .read_for_ownership()
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
@@ -308,7 +309,9 @@ impl Default for ConfigDir {
 impl ConfigRepository for ConfigDir {
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         Box::new(self.entries().into_values().flatten().filter_map(|path| {
-            let file = ConfigFile::resolve(path)?;
+            let file = ConfigFile::resolve(path)
+                .inspect_err(|(path, error)| error.warn(path))
+                .ok()?;
             file.read()
                 .inspect_err(|error| error.warn(&file.entry))
                 .ok()
@@ -937,6 +940,9 @@ storage:
         .expect("write config");
         std::fs::hard_link(&original, &alias).expect("hard link");
         let repository = ConfigDir::new(directory.path().to_path_buf());
+        let names: Vec<_> =
+            repository.list().map(|config| config.name).collect();
+        assert_eq!(names, ["alias", "drive"]);
         for name in ["drive", "alias"] {
             assert!(matches!(
                 repository.find(name),
@@ -945,6 +951,41 @@ storage:
         }
         std::fs::remove_file(alias).expect("remove alias");
         assert!(repository.find("drive").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[traced_test]
+    fn dangling_alias_is_skipped_when_listing_and_invalid_when_opened() {
+        let directory = TempDir::new().expect("temporary directory");
+        let alias = directory.path().join("dangling.json");
+        std::os::unix::fs::symlink(
+            directory.path().join("missing.json"),
+            &alias,
+        )
+        .expect("create dangling alias");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+
+        assert!(repository.list().next().is_none());
+        assert!(logs_contain("dangling.json"));
+        assert!(matches!(
+            repository.find("dangling"),
+            Err(ConfigLookupError::Invalid)
+        ));
+        logs_assert(|lines| {
+            let warnings = lines
+                .iter()
+                .filter(|line| {
+                    line.contains("failed to read config")
+                        && line.contains("dangling.json")
+                })
+                .count();
+            if warnings == 2 {
+                Ok(())
+            } else {
+                Err(format!("expected one warning per lookup, got {warnings}"))
+            }
+        });
     }
 
     #[cfg(unix)]
