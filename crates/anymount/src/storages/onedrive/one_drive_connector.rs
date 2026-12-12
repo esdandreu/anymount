@@ -1,3 +1,4 @@
+use super::runtime::{OAuthRuntime, RuntimeFuture};
 use super::{
     ANYMOUNT_AZURE_APP_CLIENT_ID, DEFAULT_TOKEN_EXPIRY_BUFFER_SECS,
     GrantBinding, OneDriveConfig, OneDriveStorage, connect_error,
@@ -6,9 +7,8 @@ use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
     DeviceAuthorizationFlow, RedirectAuthorization, RedirectAuthorizationFlow,
-    Storage, StorageConnector,
+    RuntimeBounds, Storage, StorageConnector,
 };
-use crate::drivers::oauth::{OAuthRuntime, RuntimeBounds, RuntimeFuture};
 use futures::{
     FutureExt,
     channel::oneshot,
@@ -200,7 +200,7 @@ impl OneDriveConnector {
     ///
     /// # Errors
     /// Rejects unsupported resource endpoints and mismatched grant bindings.
-    pub fn with_runtime(
+    pub(in crate::storages::onedrive) fn with_runtime(
         config: OneDriveConfig,
         identity: String,
         runtime: OAuthRuntime,
@@ -258,7 +258,7 @@ impl OneDriveConnector {
             outcome,
         }
     }
-    pub fn runtime(&self) -> &OAuthRuntime {
+    pub(in crate::storages::onedrive) fn runtime(&self) -> &OAuthRuntime {
         &self.0.runtime
     }
 

@@ -1,7 +1,8 @@
 use anymount::{
     ConfigMetadata, ConfigRepository, LoadedConfig,
-    domain::{ConfigLookupError, ConfigRecordId, SaveCredentialsError},
-    drivers::oauth::RuntimeBounds,
+    domain::{
+        ConfigLookupError, ConfigRecordId, RuntimeBounds, SaveCredentialsError,
+    },
 };
 
 #[derive(Debug)]

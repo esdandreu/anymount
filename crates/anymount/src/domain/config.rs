@@ -3,7 +3,6 @@ use std::{fmt, path::PathBuf, sync::Arc};
 use super::{
     AuthorizationError, CredentialUpdate, DriverConfig, StorageConnector,
 };
-use crate::drivers::oauth::SAVED_MOUNT_REQUIRES_OWNERSHIP;
 
 pub struct Config {
     pub mount: MountConfig,
@@ -169,7 +168,7 @@ impl LoadedConfig {
     pub fn ensure_mount_ownership(
         &self,
     ) -> Result<(), crate::mount::MountError> {
-        if SAVED_MOUNT_REQUIRES_OWNERSHIP
+        if cfg!(not(target_arch = "wasm32"))
             && self.record_id.is_none()
             && self.connector.authorization().is_some()
         {

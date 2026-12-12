@@ -1,6 +1,5 @@
 use super::*;
 use crate::domain::{Authorization, AuthorizationError, CredentialUpdate};
-use crate::test_utils::fakeoauth::FakeOAuthRuntime;
 use crate::test_utils::mocks::{BytesWriter, FakeWriter};
 use futures::{FutureExt, StreamExt};
 use serde_json::json;
