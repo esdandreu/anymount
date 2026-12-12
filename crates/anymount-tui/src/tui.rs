@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anymount::ConfigDir;
+use anymount::config_repositories::ConfigDir;
 
 use super::{app::App, mount_service::AnymountMountService};
 
