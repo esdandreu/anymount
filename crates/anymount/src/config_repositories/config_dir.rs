@@ -677,6 +677,28 @@ storage:
         assert!(second.find("drive").is_ok());
     }
 
+    #[test]
+    fn rejects_hard_linked_configurations_for_ownership() {
+        let directory = TempDir::new().expect("temporary directory");
+        let original = directory.path().join("drive.json");
+        let alias = directory.path().join("alias.json");
+        std::fs::write(
+            &original,
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        std::fs::hard_link(&original, &alias).expect("hard link");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        for name in ["drive", "alias"] {
+            assert!(matches!(
+                repository.find(name),
+                Err(ConfigLookupError::Invalid)
+            ));
+        }
+        std::fs::remove_file(alias).expect("remove alias");
+        assert!(repository.find("drive").is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn canonical_aliases_exclude_other_owners_and_release_after_last_handle() {

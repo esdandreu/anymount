@@ -75,37 +75,6 @@ impl ConfigFile {
         sync_directory(&parent).map_err(|_| SaveCredentialsError)?;
         Ok(())
     }
-
-    #[cfg(unix)]
-    pub fn has_single_link(
-        _: &std::fs::File,
-        metadata: &std::fs::Metadata,
-    ) -> std::io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
-        Ok(metadata.nlink() == 1)
-    }
-
-    #[cfg(windows)]
-    pub fn has_single_link(
-        file: &std::fs::File,
-        _: &std::fs::Metadata,
-    ) -> std::io::Result<bool> {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        };
-
-        let mut information = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: The file handle is live and the output points to writable storage.
-        unsafe {
-            GetFileInformationByHandle(
-                HANDLE(file.as_raw_handle()),
-                &mut information,
-            )
-        }
-        .map_err(std::io::Error::other)?;
-        Ok(information.nNumberOfLinks == 1)
-    }
 }
 
 #[cfg(unix)]
@@ -847,18 +816,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn hard_links_cannot_be_loaded_or_saved_as_owned_records() {
+    async fn rejects_hard_links_added_after_load() {
         let directory = TempDir::new().expect("directory");
         let original = directory.path().join("demo.json");
         let alias = directory.path().join("alias.json");
         let config = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","refresh_token":"original"}}"#;
         std::fs::write(&original, config).expect("write config");
-        std::fs::hard_link(&original, &alias).expect("hard link");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        assert!(repository.find("demo").is_err());
-        assert!(repository.find("alias").is_err());
-
-        std::fs::remove_file(&alias).expect("unlink alias");
         let record = repository.find("demo").expect("load single link");
         let id = record.record_id().expect("record ID").as_ref();
         std::fs::hard_link(&original, &alias).expect("hard link after load");
