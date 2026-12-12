@@ -1,4 +1,10 @@
+#[cfg(test)]
+mod fake_oauth_runtime;
 mod one_drive_connector;
+mod runtime;
+
+#[cfg(test)]
+pub use fake_oauth_runtime::FakeOAuthRuntime;
 pub use one_drive_connector::{
     OneDriveConnector, OneDriveStatus, RequestCredential,
 };
@@ -84,7 +90,7 @@ impl OneDriveConfig {
         OneDriveConnector::with_runtime(
             self,
             identity,
-            crate::drivers::oauth::OAuthRuntime::new()?,
+            runtime::OAuthRuntime::new()?,
         )
     }
     fn expected_binding(&self) -> GrantBinding {
@@ -223,8 +229,7 @@ impl OneDriveStorage {
         &self,
         url: &str,
         range: &str,
-    ) -> Result<crate::drivers::oauth::DownloadResponse, AuthorizationError>
-    {
+    ) -> Result<runtime::DownloadResponse, AuthorizationError> {
         let request = oauth2::http::Request::builder()
             .uri(url)
             .method("GET")
