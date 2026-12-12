@@ -546,6 +546,51 @@ storage:
     }
 
     #[test]
+    fn cancelled_save_keeps_record_locked_until_write_finishes() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("fixture.json");
+        std::fs::write(
+            &path,
+            r#"{"path":"/mnt/fixture","storage":{"type":"test","bucket":"files","username":"user","password":""}}"#,
+        )
+        .expect("write fixture");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let competitor = ConfigDir::new(directory.path().to_path_buf());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let record = repository.find("fixture").expect("own record");
+            let device = record
+                .connector()
+                .authorization()
+                .and_then(Authorization::device)
+                .expect("device authorization");
+            let attempt = device.begin_device().await.expect("begin sign-in");
+            device.poll_device(attempt.attempt).await.expect("sign in");
+            let id = record.record_id().expect("record ID").as_ref();
+            let active = repository.record(id).expect("active record");
+            let _writer = active.saved.lock().expect("block writes");
+            let mut save = Box::pin(repository.save_credentials(id, 0));
+            assert!(futures::poll!(&mut save).is_pending());
+            drop(save);
+            drop(record);
+
+            assert!(matches!(
+                competitor.find("fixture"),
+                Err(ConfigLookupError::Busy)
+            ));
+        });
+
+        // Tokio drains detached blocking jobs before the runtime drops.
+        drop(runtime);
+        let reopened = competitor.find("fixture").expect("record unlocked");
+        let storage = serde_json::to_value(&reopened.config().mount.storage)
+            .expect("saved storage config");
+        assert_eq!(storage["password"], "rotated-password");
+    }
+
+    #[test]
     fn lists_configs_in_name_order() {
         let dir = TempDir::new().expect("create temp dir");
         for name in ["zebra", "alpha", "middle"] {
