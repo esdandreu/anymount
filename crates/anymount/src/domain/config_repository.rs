@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
+use super::RuntimeBounds;
 use super::{ConfigMetadata, ConfigRecordId, LoadedConfig};
-use crate::drivers::oauth::RuntimeBounds;
 
 #[async_trait(?Send)]
 pub trait ConfigRepository: RuntimeBounds {

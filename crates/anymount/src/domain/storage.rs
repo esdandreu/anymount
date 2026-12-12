@@ -10,8 +10,8 @@ use std::{ops::Range, pin::Pin, sync::Arc};
 use async_trait::async_trait;
 use futures::{Stream, io::AsyncWrite};
 
+use super::RuntimeBounds;
 use super::{Authorization, AuthorizationError, DirEntry};
-use crate::drivers::oauth::RuntimeBounds;
 
 /// Creates storage handles that share one record's live provider state.
 #[async_trait(?Send)]

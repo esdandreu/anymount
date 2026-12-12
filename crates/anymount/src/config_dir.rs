@@ -7,12 +7,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+use crate::domain::RuntimeBounds;
 use crate::domain::{
     Authorization, ConfigLookupError, ConfigMetadata, ConfigRecordId,
     ConfigRepository, ConnectStorageError, CredentialUpdate, LoadedConfig,
     SaveCredentialsError, Storage, StorageConnector,
 };
-use crate::drivers::oauth::RuntimeBounds;
 use async_trait::async_trait;
 
 mod config_file;
