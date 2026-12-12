@@ -91,7 +91,7 @@ fn open_config_file(
         return Err(ReadConfigError::NotAConfigFile);
     }
 
-    if single_link && !ConfigFile::has_single_link(&file, &metadata)? {
+    if single_link && !has_single_link(&file, &metadata)? {
         return Err(ReadConfigError::MultipleLinks);
     }
 
@@ -107,6 +107,39 @@ fn open_config_file(
     }
 
     Ok(file)
+}
+
+#[cfg(unix)]
+fn has_single_link(
+    _: &File,
+    metadata: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    Ok(metadata.nlink() == 1)
+}
+
+#[cfg(windows)]
+fn has_single_link(
+    file: &File,
+    _: &std::fs::Metadata,
+) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        },
+    };
+
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The file handle is live and the output points to writable storage.
+    unsafe {
+        GetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            &mut information,
+        )
+    }
+    .map_err(std::io::Error::other)?;
+    Ok(information.nNumberOfLinks == 1)
 }
 
 #[derive(serde::Deserialize)]
