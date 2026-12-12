@@ -513,7 +513,7 @@ impl StorageNode<'_> {
 mod tests {
     use super::*;
     use crate::storages::onedrive::ANYMOUNT_AZURE_APP_CLIENT_ID;
-    use crate::{ConfigDir, ConfigRepository};
+    use crate::{ConfigRepository, config_repositories::ConfigDir};
     use tempfile::TempDir;
 
     fn renewed_config(generation: u64, access_token: &str) -> CredentialUpdate {
