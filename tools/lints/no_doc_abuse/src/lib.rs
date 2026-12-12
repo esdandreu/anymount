@@ -1,6 +1,19 @@
+#![feature(rustc_private)]
+#![warn(unused_extern_crates)]
+
+extern crate rustc_errors;
+extern crate rustc_hir;
+extern crate rustc_lexer;
+extern crate rustc_lint;
+extern crate rustc_lint_defs;
+extern crate rustc_session;
+extern crate rustc_span;
+
+use std::fs;
 use std::path::Path;
 
 use rustc_lexer::{FrontmatterAllowed, TokenKind};
+use rustc_lint::{LateContext, LateLintPass, LintContext};
 use syn::parse::Parser;
 use syn::visit::Visit;
 use syn::{
@@ -8,7 +21,87 @@ use syn::{
     punctuated::Punctuated,
 };
 
-pub fn has_prohibited_file_comments(
+dylint_linting::dylint_library!();
+
+rustc_lint_defs::declare_lint!(
+    pub NO_DOC_ABUSE,
+    Deny,
+    "file headers, file documentation, and #[doc(inline)] are restricted"
+);
+rustc_lint_defs::declare_lint_pass!(NoDocAbuse => [NO_DOC_ABUSE]);
+
+#[unsafe(no_mangle)]
+pub fn register_lints(
+    _sess: &rustc_session::Session,
+    lint_store: &mut rustc_lint::LintStore,
+) {
+    lint_store.register_lints(&[NO_DOC_ABUSE]);
+    lint_store.register_late_lint_pass(Box::new(|_| Box::new(NoDocAbuse)));
+}
+
+impl LateLintPass<'_> for NoDocAbuse {
+    fn check_crate(&mut self, cx: &LateContext<'_>) {
+        if cx.tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).as_str()
+            != "anymount"
+        {
+            return;
+        }
+        let Some(root) =
+            Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3)
+        else {
+            return;
+        };
+        if let Err(error) = scan_dir(cx, root, &root.join("crates")) {
+            emit_issue(cx, error);
+        }
+    }
+}
+
+fn scan_dir(
+    cx: &LateContext<'_>,
+    root: &Path,
+    dir: &Path,
+) -> Result<(), String> {
+    let read_error =
+        |error| format!("could not read {}: {error}", dir.display());
+    for entry in fs::read_dir(dir).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        let path = entry.path();
+        if entry.file_type().map_err(read_error)?.is_dir() {
+            scan_dir(cx, root, &path)?;
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            let display = relative.display();
+            let source = fs::read_to_string(&path).map_err(|error| {
+                format!("could not read {display}: {error}")
+            })?;
+            let syntax = syn::parse_file(&source).map_err(|error| {
+                format!("could not inspect {display}: {error}")
+            })?;
+            if has_prohibited_file_comments(relative, &source, &syntax) {
+                emit_issue(
+                    cx,
+                    format!(
+                        "{display}: remove new file headers, file docs or #[doc(inline)]"
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_issue(cx: &LateContext<'_>, message: String) {
+    cx.opt_span_lint(
+        NO_DOC_ABUSE,
+        Some(rustc_span::DUMMY_SP),
+        rustc_errors::DiagDecorator(|diagnostic| {
+            diagnostic.primary_message(message);
+        }),
+    );
+}
+
+fn has_prohibited_file_comments(
     path: &Path,
     source: &str,
     file: &syn::File,
