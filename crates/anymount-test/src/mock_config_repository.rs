@@ -1,8 +1,6 @@
 use anymount::{
     ConfigMetadata, ConfigRepository, LoadedConfig,
-    domain::{
-        ConfigLookupError, ConfigRecordId, RuntimeBounds, SaveCredentialsError,
-    },
+    domain::{ConfigLookupError, ConfigRecordId, SaveCredentialsError},
 };
 
 #[derive(Debug)]
@@ -11,8 +9,8 @@ pub struct MockConfigRepository<L, F>(pub L, pub F);
 #[async_trait::async_trait(?Send)]
 impl<L, F, I> ConfigRepository for MockConfigRepository<L, F>
 where
-    L: Fn() -> I + RuntimeBounds,
-    F: Fn(&str) -> Result<LoadedConfig, ConfigLookupError> + RuntimeBounds,
+    L: Fn() -> I,
+    F: Fn(&str) -> Result<LoadedConfig, ConfigLookupError>,
     I: IntoIterator<Item = ConfigMetadata>,
     I::IntoIter: 'static,
 {

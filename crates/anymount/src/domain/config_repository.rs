@@ -1,10 +1,9 @@
 use async_trait::async_trait;
 
-use super::RuntimeBounds;
 use super::{ConfigMetadata, ConfigRecordId, LoadedConfig};
 
 #[async_trait(?Send)]
-pub trait ConfigRepository: RuntimeBounds {
+pub trait ConfigRepository {
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_>;
 
     fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError>;
