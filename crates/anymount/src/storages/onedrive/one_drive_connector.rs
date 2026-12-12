@@ -342,11 +342,11 @@ impl OneDriveConnector {
             if let Some(flight) = existing {
                 flight
             } else {
-                let refresh = state
-                    .config
-                    .refresh_token
-                    .clone()
-                    .ok_or(AuthorizationError::SignInRequired)?;
+                let Some(refresh) = state.config.refresh_token.clone() else {
+                    let error = AuthorizationError::SignInRequired;
+                    state.refresh_failure = Some((generation, error));
+                    return Err(error);
+                };
                 let oauth = client(&state.config)?;
                 let session = self.clone();
                 let (sender, receiver) = oneshot::channel();
@@ -1048,6 +1048,14 @@ impl Authorization for OneDriveConnector {
         if state.epoch == attempt.get() {
             cancel_attempt(&mut state);
         }
+    }
+    fn renewal_error(&self) -> Option<AuthorizationError> {
+        self.0
+            .state
+            .lock()
+            .expect("session state")
+            .refresh_failure
+            .map(|(_, error)| error)
     }
     fn retry_renewal(&self) -> bool {
         self.retry_renewal()
