@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use anymount::ConfigDir;
+use anymount::config_repositories::ConfigDir;
 use anymount::domain::{
     ConfigRepository, DeviceAuthorization, SaveCredentialsError,
 };

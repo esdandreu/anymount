@@ -1,7 +1,7 @@
 use anymount::connected_mount::{ConnectedMount, disconnect_all};
 use anymount::domain::AuthorizationError;
 use anymount::drivers::native_signal::NativeSignal;
-use anymount::{ConfigDir, ConfigRepository};
+use anymount::{ConfigRepository, config_repositories::ConfigDir};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::eyre;
 use std::{
