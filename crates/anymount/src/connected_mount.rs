@@ -1,3 +1,4 @@
+use crate::config_repositories::config_dir::mount_with_guard;
 use crate::domain::{
     Authorization, ConfigRecordId, ConfigRepository, ConnectMountError,
     DisconnectMountError, LoadedConfig, Mount, SaveCredentialsError,
@@ -36,11 +37,7 @@ impl ConnectedMount {
                         Arc::clone(id),
                         callbacks_stopped,
                     )?;
-                    (
-                        crate::config_repositories::config_dir::mount_with_guard(record, guard)
-                            .await?,
-                        Some(watch),
-                    )
+                    (mount_with_guard(record, guard).await?, Some(watch))
                 }
                 _ => (crate::mount(record).await?, None),
             };
