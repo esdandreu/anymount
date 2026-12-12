@@ -12,8 +12,13 @@ pub use authorization::{
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
-pub use config::{Config, MountConfig, StorageConfig};
-pub use config_repository::{ConfigLookupError, ConfigRepository};
+pub use config::{
+    Config, ConfigMetadata, ConfigRecordId, LoadedConfig, MountConfig,
+    StorageConfig,
+};
+pub use config_repository::{
+    ConfigLookupError, ConfigRepository, SaveCredentialsError,
+};
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{

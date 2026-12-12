@@ -1,30 +1,42 @@
-use super::Config;
+use async_trait::async_trait;
 
-pub trait ConfigRepository {
-    type Iter<'a>: Iterator<Item = Config>
-    where
-        Self: 'a;
+use super::{ConfigMetadata, ConfigRecordId, LoadedConfig};
+use crate::drivers::oauth::RuntimeBounds;
 
-    fn list(&self) -> Self::Iter<'_>;
+#[async_trait(?Send)]
+pub trait ConfigRepository: RuntimeBounds {
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_>;
 
-    /// Finds a mount configuration by name in this repository.
-    fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
-        let mut matches =
-            self.list().filter(|config| config.mount.name == name);
-        let config = matches.next();
-        if matches.next().is_some() {
-            return Err(ConfigLookupError {
-                name: name.to_owned(),
-            });
-        }
-        config.ok_or_else(|| ConfigLookupError {
-            name: name.to_owned(),
-        })
-    }
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError>;
+
+    /// Persists this record's latest credentials after the supplied generation.
+    ///
+    /// Concurrent saves for the same loaded record must be serialized, even
+    /// if an awaiting caller is canceled. An already committed generation
+    /// supersedes requests for the same or an older generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the record is unknown or the update fails to save.
+    async fn save_credentials(
+        &self,
+        record_id: &ConfigRecordId,
+        after_generation: u64,
+    ) -> Result<Option<u64>, SaveCredentialsError>;
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("configuration '{name}' was not found or is ambiguous")]
-pub struct ConfigLookupError {
-    pub name: String,
+pub enum ConfigLookupError {
+    #[error("configuration '{name}' was not found or is ambiguous")]
+    NotFound { name: String },
+    #[error("configuration is invalid")]
+    Invalid,
+    #[error("configuration is already owned by another session")]
+    Busy,
+    #[error("configuration ownership could not be established")]
+    Unavailable,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("could not save the latest credential configuration")]
+pub struct SaveCredentialsError;

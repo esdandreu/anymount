@@ -1,21 +1,20 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 
-use super::{ConnectStorageError, Mount, StorageConnector};
+use super::{ConfigMetadata, ConnectStorageError, Mount, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
 pub trait Driver {
     /// Registers a mount. No-op if a mount was already registered with the same
     /// configuration.
+    ///
+    /// Native drivers must keep the connector until callbacks and background
+    /// work have drained, and release it before reporting disconnect complete.
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
+        config: &ConfigMetadata,
         connector: Arc<dyn StorageConnector>,
     ) -> Result<Box<dyn Mount>, MountError>;
 
@@ -63,15 +62,15 @@ pub enum MountError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::StorageConfig;
+    use crate::domain::{Config, LoadedConfig, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriver, NoOpMount};
 
     #[tokio::test]
     async fn driver_and_mount_work_through_trait_objects() {
         let driver: Box<dyn Driver> = Box::new(NoOpDriver::default());
-        let connector = EmptyStorageConfig.create_connector("local".to_owned());
+        let config = record("local");
         let mount = driver
-            .mount("local", Path::new("/"), connector)
+            .mount(&config.metadata(), Arc::clone(config.connector()))
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("connect should succeed");
@@ -86,11 +85,9 @@ mod tests {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|name, path, _| {
-                name == "test" && path == Path::new("/tmp/test")
-            })
+            .withf(|config, _| config.name == "test")
             .times(1)
-            .returning(|_, _, _| {
+            .returning(|_, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -100,9 +97,9 @@ mod tests {
             .times(1)
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
-        let connector = EmptyStorageConfig.create_connector("test".to_owned());
+        let config = record("test");
         let mount = driver
-            .mount("test", Path::new("/tmp/test"), connector)
+            .mount(&config.metadata(), Arc::clone(config.connector()))
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");
@@ -112,5 +109,20 @@ mod tests {
             .unmount(mount.name())
             .await
             .expect("unmount should succeed");
+    }
+
+    fn record(name: &str) -> LoadedConfig {
+        LoadedConfig::new(
+            Config {
+                mount: MountConfig {
+                    name: name.to_owned(),
+                    path: PathBuf::from("/"),
+                    storage: Box::new(EmptyStorageConfig),
+                },
+                driver: None,
+            },
+            name.to_owned(),
+        )
+        .expect("open storage session")
     }
 }

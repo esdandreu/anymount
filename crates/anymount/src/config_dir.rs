@@ -1,25 +1,256 @@
-use std::{collections::BTreeMap, path::PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+};
 
-use crate::domain::{Config, ConfigRepository};
+use crate::domain::{
+    Authorization, ConfigLookupError, ConfigMetadata, ConfigRecordId,
+    ConfigRepository, ConnectStorageError, CredentialUpdate, LoadedConfig,
+    SaveCredentialsError, Storage, StorageConnector,
+};
+use crate::drivers::oauth::RuntimeBounds;
+use async_trait::async_trait;
 
+mod config_file;
 mod config_format;
-mod read_config;
 
+use config_file::{ConfigFile, ReadConfigError};
 use config_format::ConfigFormat;
-use read_config::{ReadConfigError, read_config};
 
-/// A configuration repository that reads configuration from files within a
-/// folder. The name of the file determines the name of the configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
+struct ConfigOwnership {
+    file: File,
+}
+
+impl Drop for ConfigOwnership {
+    fn drop(&mut self) {
+        // A fork can briefly inherit the descriptor before close-on-exec.
+        let _ = self.file.unlock();
+    }
+}
+
+struct OwnedConnector<G> {
+    inner: Arc<dyn StorageConnector>,
+    _guard: G,
+}
+
+#[async_trait(?Send)]
+impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        self.inner.authorization()
+    }
+
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        self.inner.connect().await
+    }
+}
+
+pub async fn mount_with_guard(
+    record: &LoadedConfig,
+    guard: impl RuntimeBounds + 'static,
+) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
+    record
+        .mount_using(Arc::new(OwnedConnector {
+            inner: Arc::clone(record.connector()),
+            _guard: guard,
+        }))
+        .await
+}
+
+struct Record {
+    id: Weak<ConfigRecordId>,
+    file: ConfigFile,
+    saved: Mutex<SavedRecord>,
+}
+
+struct SavedRecord {
+    contents: String,
+    generation: Option<u64>,
+}
+
+impl Record {
+    fn save(
+        &self,
+        update: CredentialUpdate,
+    ) -> Result<(), SaveCredentialsError> {
+        let mut saved = self.saved.lock().map_err(|_| SaveCredentialsError)?;
+        let generation = update.generation;
+        if saved.generation.is_some_and(|last| last >= generation) {
+            return Ok(());
+        }
+        self.file.patch(&mut saved.contents, update)?;
+        saved.generation = Some(generation);
+        Ok(())
+    }
+}
+
+/// Reads named configurations and preserves their format when saving credentials.
+///
+/// Clones accept the same loaded record IDs. Saves run on Tokio's blocking pool.
+#[derive(Clone)]
 pub struct ConfigDir {
     path: PathBuf,
+    records: Arc<Mutex<Vec<Arc<Record>>>>,
+}
+
+impl std::fmt::Debug for ConfigDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigDir")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ConfigDir {
     /// Creates a repository for an explicit configuration directory.
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            records: Arc::default(),
+        }
     }
+
+    fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
+        self.records
+            .lock()
+            .expect("loaded records")
+            .retain(|record| record.id.strong_count() != 0);
+        let paths = match self.path.canonicalize().and_then(std::fs::read_dir) {
+            Ok(paths) => paths,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    path = %self.path.display(),
+                    "failed to read configuration directory",
+                );
+                return BTreeMap::new();
+            }
+        };
+        let mut entries: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
+        for entry in paths.filter_map(Result::ok) {
+            let path = entry.path();
+            if ConfigFormat::from_path(&path).is_none() {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            else {
+                continue;
+            };
+            entries
+                .entry(name.to_owned())
+                .and_modify(|entry| {
+                    if entry.is_some() {
+                        tracing::warn!(name, "ambiguous configuration name");
+                    }
+                    *entry = None;
+                })
+                .or_insert(Some(path));
+        }
+        entries
+    }
+
+    fn load(&self, path: PathBuf) -> Result<LoadedConfig, ConfigLookupError> {
+        let file =
+            ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
+        let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
+            file: lock_target(&file.target)?,
+        });
+        if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
+            return Err(ConfigLookupError::Invalid);
+        }
+        let (config, contents) = file
+            .load(true)
+            .inspect_err(|error| error.warn(&file.entry))
+            .map_err(|_| ConfigLookupError::Invalid)?;
+        let identity = file.target.to_string_lossy().into_owned();
+        let connector = config
+            .mount
+            .storage
+            .create_connector(identity)
+            .map_err(|_| ReadConfigError::CannotInitializeConnector)
+            .inspect_err(|error| error.warn(&file.entry))
+            .map_err(|_| ConfigLookupError::Invalid)?;
+        connector.retain_ownership(Arc::clone(&guard));
+        let loaded = LoadedConfig::new_owned(
+            config,
+            Arc::new(OwnedConnector {
+                inner: connector,
+                _guard: guard,
+            }),
+        );
+        let id = loaded.record_id().expect("owned record");
+        self.records
+            .lock()
+            .expect("loaded records")
+            .push(Arc::new(Record {
+                id: Arc::downgrade(id),
+                file,
+                saved: Mutex::new(SavedRecord {
+                    contents,
+                    generation: None,
+                }),
+            }));
+        Ok(loaded)
+    }
+
+    fn record(
+        &self,
+        id: &ConfigRecordId,
+    ) -> Result<Arc<Record>, SaveCredentialsError> {
+        self.records
+            .lock()
+            .map_err(|_| SaveCredentialsError)?
+            .iter()
+            .find(|record| std::ptr::eq(record.id.as_ptr(), id))
+            .cloned()
+            .ok_or(SaveCredentialsError)
+    }
+
+    #[cfg(test)]
+    async fn save_update(
+        &self,
+        record_id: &ConfigRecordId,
+        update: CredentialUpdate,
+    ) -> Result<(), SaveCredentialsError> {
+        let record = self.record(record_id)?;
+        let guard = record.id.upgrade().ok_or(SaveCredentialsError)?;
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            record.save(update)
+        })
+        .await
+        .map_err(|_| SaveCredentialsError)?
+    }
+}
+
+fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
+    let mut name = target.as_os_str().to_os_string();
+    name.push(".anymount.lock");
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options
+        .open(PathBuf::from(name))
+        .map_err(|_| ConfigLookupError::Unavailable)?;
+    if !file
+        .metadata()
+        .map_err(|_| ConfigLookupError::Unavailable)?
+        .is_file()
+    {
+        return Err(ConfigLookupError::Unavailable);
+    }
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => ConfigLookupError::Busy,
+        std::fs::TryLockError::Error(_) => ConfigLookupError::Unavailable,
+    })?;
+    Ok(file)
 }
 
 /// Returns the default configuration directory for the application.
@@ -39,74 +270,46 @@ impl Default for ConfigDir {
     }
 }
 
+#[async_trait(?Send)]
 impl ConfigRepository for ConfigDir {
-    type Iter<'a> = ConfigFileIter;
-
-    fn list(&self) -> Self::Iter<'_> {
-        match std::fs::read_dir(&self.path) {
-            Ok(entries) => {
-                let mut paths = BTreeMap::new();
-                for entry in entries.filter_map(Result::ok) {
-                    let path = entry.path();
-                    if ConfigFormat::from_path(&path).is_none() {
-                        continue;
-                    }
-                    let Some(name) =
-                        path.file_stem().and_then(|stem| stem.to_str())
-                    else {
-                        continue;
-                    };
-                    paths
-                        .entry(name.to_owned())
-                        .and_modify(|entry: &mut Option<PathBuf>| {
-                            if entry.is_some() {
-                                tracing::warn!(
-                                    name,
-                                    "ambiguous configuration name"
-                                );
-                            }
-                            *entry = None;
-                        })
-                        .or_insert(Some(path));
-                }
-                ConfigFileIter(
-                    paths
-                        .into_values()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .into_iter(),
-                )
-            }
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    path = %self.path.display(),
-                    "failed to read configuration directory",
-                );
-                ConfigFileIter(Vec::new().into_iter())
-            }
-        }
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+        Box::new(self.entries().into_values().flatten().filter_map(|path| {
+            let file = ConfigFile::resolve(path)?;
+            file.read()
+                .inspect_err(|error| error.warn(&file.entry))
+                .ok()
+                .map(ConfigMetadata::from)
+        }))
     }
-}
 
-pub struct ConfigFileIter(std::vec::IntoIter<PathBuf>);
-
-impl Iterator for ConfigFileIter {
-    type Item = Config;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.find_map(|path| match read_config(&path) {
-            Ok(config) => Some(config),
-            Err(ReadConfigError::NotAConfigFile) => None,
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    path = %path.display(),
-                    "failed to read config",
-                );
-                None
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+        let path = self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
+                name: name.to_owned(),
             }
+        })?;
+        self.load(path)
+    }
+
+    async fn save_credentials(
+        &self,
+        record_id: &ConfigRecordId,
+        after_generation: u64,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
+        let record = self.record(record_id)?;
+        let Some(update) = record_id.credential_snapshot(after_generation)
+        else {
+            return Ok(None);
+        };
+        let generation = update.generation;
+        let guard = record.id.upgrade().ok_or(SaveCredentialsError)?;
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            record.save(update)
         })
+        .await
+        .map_err(|_| SaveCredentialsError)??;
+        Ok(Some(generation))
     }
 }
 
@@ -116,6 +319,123 @@ mod tests {
     use crate::domain::ConnectStorageError;
     use tempfile::TempDir;
     use tracing_test::traced_test;
+
+    #[tokio::test]
+    async fn oauth_mount_requires_repository_ownership() {
+        use crate::connected_mount::{ConnectError, ConnectedMount};
+        use crate::domain::{Config, MountConfig, StorageConfig};
+        use crate::mount::MountError;
+        use crate::test_utils::mocks::NoOpDriverConfig;
+
+        let directory = tempfile::tempdir().expect("directory");
+        std::fs::write(
+            directory.path().join("workspace.json"),
+            r#"{"path":"workspace","storage":{"type":"test","bucket":"bucket","username":"user","password":"secret"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let metadata = repository.list().next().expect("metadata");
+        assert_eq!(metadata.name, "workspace");
+        let storage: Box<dyn StorageConfig> = serde_json::from_str(
+            r#"{"type":"test","bucket":"bucket","username":"user","password":"secret"}"#,
+        )
+        .expect("storage config");
+        let record = LoadedConfig::new(
+            Config {
+                driver: Some(Box::new(NoOpDriverConfig)),
+                mount: MountConfig {
+                    name: metadata.name,
+                    path: metadata.path,
+                    storage,
+                },
+            },
+            "workspace".to_owned(),
+        )
+        .expect("connector");
+        assert!(record.connector().connect().await.is_ok());
+        assert!(matches!(record.mount().await, Err(MountError::Unowned)));
+        assert!(matches!(
+            ConnectedMount::connect(&record, Arc::new(repository.clone()))
+                .await,
+            Err(ConnectError::Mount(MountError::Unowned))
+        ));
+        let owned = repository
+            .find("workspace")
+            .expect("unowned attempt did not acquire the record")
+            .with_test_driver(Box::new(NoOpDriverConfig));
+        assert!(owned.mount().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn disconnected_handle_retains_ownership_until_unregister() {
+        use crate::connected_mount::ConnectedMount;
+        use crate::test_utils::mocks::NoOpDriverConfig;
+
+        let directory = TempDir::new().expect("directory");
+        std::fs::write(
+            directory.path().join("workspace.json"),
+            r#"{"path":"workspace","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository
+            .find("workspace")
+            .expect("load record")
+            .with_test_driver(Box::new(NoOpDriverConfig));
+        let mut mount =
+            ConnectedMount::connect(&record, Arc::new(repository.clone()))
+                .await
+                .expect("mount");
+        drop(record);
+        mount.disconnect().await.expect("disconnect");
+        assert!(matches!(
+            repository.find("workspace"),
+            Err(ConfigLookupError::Busy)
+        ));
+        mount.unregister().await.expect("unregister");
+        assert!(repository.find("workspace").is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn named_records_do_not_require_provider_authorization() {
+        let directory = tempfile::TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("local.json"),
+            r#"{"path":"/mnt/local","storage":{"type":"empty"}}"#,
+        )
+        .expect("write local configuration");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record =
+            repository.find("local").expect("load local configuration");
+        assert!(record.record_id().is_some());
+        assert!(record.connector().authorization().is_none());
+        assert!(record.connector().connect().await.is_ok());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn listing_is_metadata_and_connector_retains_the_record_lock() {
+        let directory = tempfile::TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write configuration");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let metadata = repository.list().next().expect("metadata");
+        assert_eq!(metadata.name, "drive");
+        assert_eq!(metadata.path, Path::new("/mnt/drive"));
+        assert!(!metadata.storage_type.is_empty());
+
+        let record = repository.find("drive").expect("owned record");
+        let connector = Arc::clone(record.connector());
+        drop(record);
+        assert!(matches!(
+            repository.find("drive"),
+            Err(ConfigLookupError::Busy)
+        ));
+        drop(connector);
+        assert!(repository.find("drive").is_ok());
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn reads_toml_config_file() {
@@ -132,9 +452,10 @@ error_message = "toml test"
         .expect("write toml config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let mount = mounts.into_iter().next().expect("read config").mount;
-        assert_eq!(mount.name, "demo");
-        match mount.storage.create_connector(mount.name).connect().await {
+        let record = mounts.into_iter().next().expect("read config");
+        assert_eq!(record.name, "demo");
+        let record = config_dir.find("demo").expect("owned config");
+        match record.connector().connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -160,9 +481,10 @@ error_message = "toml test"
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let mount = mounts.into_iter().next().expect("read config").mount;
-        assert_eq!(mount.name, "demo");
-        match mount.storage.create_connector(mount.name).connect().await {
+        let record = mounts.into_iter().next().expect("read config");
+        assert_eq!(record.name, "demo");
+        let record = config_dir.find("demo").expect("owned config");
+        match record.connector().connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -187,15 +509,87 @@ storage:
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mounts = config_dir.list().collect::<Vec<_>>();
-        let mount = mounts.into_iter().next().expect("read config").mount;
-        assert_eq!(mount.name, "demo");
-        match mount.storage.create_connector(mount.name).connect().await {
+        let record = mounts.into_iter().next().expect("read config");
+        assert_eq!(record.name, "demo");
+        let record = config_dir.find("demo").expect("owned config");
+        match record.connector().connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
             }
             Err(error) => panic!("unexpected connection error: {error}"),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn loads_and_saves_a_non_onedrive_provider_without_host_dispatch() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("fixture.json");
+        let original = serde_json::json!({
+            "path": "/mnt/fixture",
+            "storage": {
+                "type": "test", "bucket": "files", "username": "user",
+                "password": "", "retired_code": "obsolete",
+                "extension": {"arbitrary": [1, true]}
+            }
+        });
+        std::fs::write(&path, original.to_string()).expect("write fixture");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository.find("fixture").expect("load fixture");
+        assert!(repository.find("fixture").is_err());
+        let connector = Arc::clone(record.connector());
+        assert!(matches!(
+            connector.connect().await,
+            Err(ConnectStorageError::NotAuthenticated { .. })
+        ));
+
+        let authorization =
+            record.connector().authorization().expect("authorization");
+        let device = authorization.device().expect("device authorization");
+        assert!(authorization.redirect().is_none());
+        let first = device.begin_device().await.expect("begin first sign-in");
+        let attempt =
+            device.begin_device().await.expect("begin sign-in").attempt;
+        authorization.cancel(first.attempt);
+        assert!(device.poll_device(first.attempt).await.is_err());
+        device.poll_device(attempt).await.expect("finish sign-in");
+        assert!(device.poll_device(attempt).await.is_err());
+
+        assert!(connector.connect().await.is_ok());
+        let snapshot =
+            serde_json::to_value(record.config().mount.storage.as_ref())
+                .expect("serialize saved config");
+        assert_eq!(snapshot["password"], "");
+        let update = authorization
+            .credential_snapshot(0)
+            .expect("credential update");
+        assert!(!format!("{update:?}").contains("rotated-password"));
+        repository
+            .save_credentials(
+                record.record_id().expect("record ID").as_ref(),
+                0,
+            )
+            .await
+            .expect("save rotated fixture credentials");
+        let saved: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path).expect("saved fixture"),
+        )
+        .expect("JSON file");
+        assert_eq!(saved["storage"]["type"], "test");
+        assert_eq!(saved["storage"]["password"], "rotated-password");
+        assert_eq!(
+            saved["storage"]["extension"],
+            original["storage"]["extension"]
+        );
+        assert!(saved["storage"].get("retired_code").is_none());
+        drop(record);
+        assert!(matches!(
+            repository.find("fixture"),
+            Err(ConfigLookupError::Busy)
+        ));
+        drop(connector);
+        let reloaded = repository.find("fixture").expect("load saved fixture");
+        assert!(reloaded.connector().connect().await.is_ok());
     }
 
     #[test]
@@ -212,9 +606,59 @@ storage:
         let repository = ConfigDir::new(dir.path().to_path_buf());
         let names = repository
             .list()
-            .map(|config| config.mount.name)
+            .map(|record| record.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["alpha", "middle", "zebra"]);
+    }
+
+    #[test]
+    fn ownership_survives_the_record_and_releases_with_its_identity() {
+        let directory = TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let first = ConfigDir::new(directory.path().to_path_buf());
+        let second = ConfigDir::new(directory.path().to_path_buf());
+        let record = first.find("drive").expect("first owner");
+        let id = Arc::clone(record.record_id().expect("record ID"));
+        drop(record);
+
+        assert!(matches!(second.find("drive"), Err(ConfigLookupError::Busy)));
+        assert_eq!(second.list().count(), 1);
+        drop(id);
+        assert!(second.find("drive").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_aliases_exclude_other_owners_and_release_after_last_handle() {
+        use std::os::unix::fs::symlink;
+
+        let directory = TempDir::new().expect("temporary directory");
+        let target = directory.path().join("drive.json");
+        std::fs::write(
+            &target,
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        symlink(&target, directory.path().join("alias.json"))
+            .expect("create alias");
+        let first = ConfigDir::new(directory.path().to_path_buf());
+        let second = ConfigDir::new(directory.path().to_path_buf());
+        let record = first.find("drive").expect("first owner");
+        let connector = Arc::clone(record.connector());
+
+        assert!(second.find("alias").is_err());
+        assert_eq!(second.list().count(), 2);
+        drop(record);
+        assert!(second.find("alias").is_err());
+        drop(connector);
+        let alias = second.find("alias").expect("reacquire through alias");
+        assert!(first.find("drive").is_err());
+        drop(alias);
+        assert!(first.find("drive").is_ok());
     }
 
     #[test]
@@ -241,10 +685,22 @@ storage:
         assert!(repository.find("other").is_ok());
         let names = repository
             .list()
-            .map(|config| config.mount.name)
+            .map(|record| record.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["other"]);
         assert!(logs_contain("ambiguous configuration name"));
+
+        std::fs::write(
+            dir.path().join("demo.json"),
+            r#"{"path":"/mnt/second","storage":{"type":"empty"}}"#,
+        )
+        .expect("write valid duplicate");
+        for name in ["demo", "missing"] {
+            assert!(matches!(
+                repository.find(name),
+                Err(ConfigLookupError::NotFound { name: rejected }) if rejected == name
+            ));
+        }
     }
 
     #[test]
@@ -265,7 +721,11 @@ storage:
 
         for (name, _) in cases {
             let path = dir.path().join(name);
-            let error = read_config(&path).err().expect("invalid config");
+            let error = ConfigFile::resolve(path)
+                .expect("config file")
+                .read()
+                .err()
+                .expect("invalid config");
             match error {
                 ReadConfigError::CannotDeserializeAtOffset { offset } => {
                     assert!(offset > 0);
