@@ -24,7 +24,7 @@ impl ConnectedMount {
     /// Returns watcher startup, mount registration, or connection errors.
     pub async fn connect(
         record: &LoadedConfig,
-        repository: Arc<dyn ConfigRepository>,
+        repository: Arc<dyn ConfigRepository + Send + Sync>,
     ) -> Result<Self, ConnectError> {
         record.ensure_mount_ownership()?;
         let (mount, watch) =
@@ -182,7 +182,7 @@ struct CredentialWatch {
 impl CredentialWatch {
     fn start(
         connector: Arc<dyn StorageConnector>,
-        repository: Arc<dyn ConfigRepository>,
+        repository: Arc<dyn ConfigRepository + Send + Sync>,
         id: Arc<ConfigRecordId>,
         callbacks_stopped: oneshot::Receiver<()>,
     ) -> io::Result<Self> {

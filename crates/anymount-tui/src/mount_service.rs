@@ -15,7 +15,7 @@ pub trait MountService {
 }
 
 pub struct AnymountMountService {
-    repository: Arc<dyn ConfigRepository>,
+    repository: Arc<dyn ConfigRepository + Send + Sync>,
     active_mounts: HashMap<String, OwnedMount>,
 }
 
@@ -50,7 +50,9 @@ impl OwnedConnection {
 }
 
 impl AnymountMountService {
-    pub fn new(repository: impl ConfigRepository + 'static) -> Self {
+    pub fn new(
+        repository: impl ConfigRepository + Send + Sync + 'static,
+    ) -> Self {
         Self {
             repository: Arc::new(repository),
             active_mounts: HashMap::new(),
@@ -213,7 +215,7 @@ mod tests {
         ));
     }
 
-    fn workspace_repository() -> impl ConfigRepository {
+    fn workspace_repository() -> impl ConfigRepository + Send + Sync {
         TestCatalog::new(vec![("workspace", "/workspace")]).repository()
     }
 
@@ -233,7 +235,9 @@ mod tests {
             })
         }
 
-        fn repository(self: &Arc<Self>) -> impl ConfigRepository + use<> {
+        fn repository(
+            self: &Arc<Self>,
+        ) -> impl ConfigRepository + Send + Sync + use<> {
             let list = Arc::clone(self);
             let lookup = Arc::clone(self);
             MockConfigRepository(
