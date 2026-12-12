@@ -117,8 +117,6 @@ trait. Each storage implementation defines its own entry type.
 `StorageConnector`; share that handle across connections to share credentials.
 `ConfigDir` lists metadata and opens named configurations under an exclusive
 record lock; hard-linked configurations cannot be opened for ownership.
-`ConfigRepository` saves reject conflicting changes to credential fields and
-preserve unrelated fields, but rewriting a YAML or TOML document removes comments.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at

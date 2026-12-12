@@ -1,8 +1,8 @@
 use std::{fmt, path::PathBuf, sync::Arc};
 
 use super::{
-    AuthStorageError, AuthorizationError, CredentialUpdate, DriverConfig,
-    StartedAuthorization, StorageConnector,
+    AuthStorageError, AuthorizationError, DriverConfig, StartedAuthorization,
+    StorageConnector,
 };
 
 pub struct Config {
@@ -66,29 +66,6 @@ impl From<Config> for ConfigMetadata {
     }
 }
 
-/// An opaque identity for one loaded record within its repository.
-pub struct ConfigRecordId {
-    connector: Arc<dyn StorageConnector>,
-}
-
-impl fmt::Debug for ConfigRecordId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ConfigRecordId")
-    }
-}
-
-impl ConfigRecordId {
-    /// Returns this record's latest changed credentials.
-    pub fn credential_snapshot(
-        &self,
-        after_generation: u64,
-    ) -> Option<CredentialUpdate> {
-        self.connector
-            .authorization()
-            .and_then(|auth| auth.credential_snapshot(after_generation))
-    }
-}
-
 /// A saved configuration paired with its live storage connector.
 ///
 /// ```compile_fail
@@ -107,25 +84,16 @@ impl ConfigRecordId {
 ///     record.connector = connector;
 /// }
 /// ```
-///
-/// ```compile_fail
-/// use anymount::{LoadedConfig, domain::ConfigRecordId};
-/// use std::sync::Arc;
-///
-/// fn replace(record: &mut LoadedConfig, id: Arc<ConfigRecordId>) {
-///     record.record_id = Some(id);
-/// }
-/// ```
 pub struct LoadedConfig {
     config: Config,
     connector: Arc<dyn StorageConnector>,
-    record_id: Option<Arc<ConfigRecordId>>,
+    owned: bool,
 }
 
 impl fmt::Debug for LoadedConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoadedConfig")
-            .field("record_id", &self.record_id)
+            .field("owned", &self.owned)
             .finish_non_exhaustive()
     }
 }
@@ -144,7 +112,7 @@ impl LoadedConfig {
         Ok(Self {
             config,
             connector,
-            record_id: None,
+            owned: false,
         })
     }
 
@@ -153,20 +121,11 @@ impl LoadedConfig {
         config: Config,
         connector: Arc<dyn StorageConnector>,
     ) -> Self {
-        let record_id = Some(Arc::new(ConfigRecordId {
-            connector: Arc::clone(&connector),
-        }));
         Self {
             config,
             connector,
-            record_id,
+            owned: true,
         }
-    }
-
-    /// Returns the saved configuration.
-    #[cfg(test)]
-    pub fn config(&self) -> &Config {
-        &self.config
     }
 
     pub fn metadata(&self) -> ConfigMetadata {
@@ -179,7 +138,7 @@ impl LoadedConfig {
 
     fn ensure_mount_ownership(&self) -> Result<(), crate::mount::MountError> {
         if cfg!(not(target_arch = "wasm32"))
-            && self.record_id.is_none()
+            && !self.owned
             && self.connector.authorization().is_some()
         {
             return Err(crate::mount::MountError::Unowned);
@@ -202,11 +161,6 @@ impl LoadedConfig {
     /// Returns the connector paired with the saved configuration.
     pub fn connector(&self) -> &Arc<dyn StorageConnector> {
         &self.connector
-    }
-
-    /// Returns the identity bound to this record, if owned.
-    pub fn record_id(&self) -> Option<&Arc<ConfigRecordId>> {
-        self.record_id.as_ref()
     }
 
     #[cfg(test)]

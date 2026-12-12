@@ -14,12 +14,9 @@ pub use authorization::{
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
 pub use config::{
-    Config, ConfigMetadata, ConfigRecordId, LoadedConfig, MountConfig,
-    StorageConfig,
+    Config, ConfigMetadata, LoadedConfig, MountConfig, StorageConfig,
 };
-pub use config_repository::{
-    ConfigLookupError, ConfigRepository, SaveCredentialsError,
-};
+pub use config_repository::{ConfigLookupError, ConfigRepository};
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{

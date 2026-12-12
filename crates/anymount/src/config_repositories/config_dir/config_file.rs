@@ -1,5 +1,3 @@
-mod patch;
-
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 #[cfg(unix)]
@@ -34,13 +32,10 @@ impl ConfigFile {
     }
 
     pub fn read(&self) -> Result<Config, ReadConfigError> {
-        self.load(false).map(|(config, _)| config)
+        self.load(false)
     }
 
-    pub fn load(
-        &self,
-        single_link: bool,
-    ) -> Result<(Config, String), ReadConfigError> {
+    pub fn load(&self, single_link: bool) -> Result<Config, ReadConfigError> {
         let name = self
             .entry
             .file_stem()
@@ -48,36 +43,24 @@ impl ConfigFile {
             .ok_or(ReadConfigError::NotAConfigFile)?;
         let directory =
             self.entry.parent().ok_or(ReadConfigError::NotAConfigFile)?;
-        let contents = self.contents(&[directory], single_link)?;
-        let content: ConfigFileContent = self.format.deserialize(&contents)?;
-        Ok((
-            Config {
-                mount: MountConfig {
-                    name: name.to_owned(),
-                    path: content.path,
-                    storage: content.storage,
-                },
-                driver: content.driver,
-            },
-            contents,
-        ))
-    }
-
-    fn contents(
-        &self,
-        owners: &[&Path],
-        single_link: bool,
-    ) -> Result<String, ReadConfigError> {
         let mut contents = String::new();
-        open_config_file(&self.target, owners, single_link)?
+        open_config_file(&self.target, directory, single_link)?
             .read_to_string(&mut contents)?;
-        Ok(contents)
+        let content: ConfigFileContent = self.format.deserialize(&contents)?;
+        Ok(Config {
+            mount: MountConfig {
+                name: name.to_owned(),
+                path: content.path,
+                storage: content.storage,
+            },
+            driver: content.driver,
+        })
     }
 }
 
 fn open_config_file(
     path: &Path,
-    _owner_directories: &[&Path],
+    _owner_directory: &Path,
     single_link: bool,
 ) -> Result<File, ReadConfigError> {
     let mut options = OpenOptions::new();
@@ -96,8 +79,8 @@ fn open_config_file(
     }
 
     #[cfg(unix)]
-    for directory in _owner_directories {
-        let directory_owner = directory.metadata()?.uid();
+    {
+        let directory_owner = _owner_directory.metadata()?.uid();
         if metadata.uid() != directory_owner {
             return Err(ReadConfigError::OwnerMismatch {
                 file_owner: metadata.uid(),
@@ -202,10 +185,7 @@ impl ReadConfigError {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::{
-        config_repositories::ConfigDir,
-        domain::{ConfigRepository, CredentialEdit, CredentialUpdate},
-    };
+    use crate::{config_repositories::ConfigDir, domain::ConfigRepository};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
@@ -314,93 +294,7 @@ error_message = "symlink"
 
         assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
     }
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn saves_symlinked_toml_with_extensionless_target() {
-        let directory = TempDir::new().expect("temporary directory");
-        let target = directory.path().join("credentials");
-        let link = directory.path().join("drive.toml");
-        std::fs::write(
-            &target,
-            "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n",
-        )
-        .expect("write config");
-        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.find("drive").expect("load record");
-        repository
-            .save_update(
-                record.record_id().map(AsRef::as_ref).expect("record ID"),
-                CredentialUpdate {
-                    generation: 1,
-                    storage_type: "onedrive",
-                    fields: vec![
-                        CredentialEdit {
-                            path: &["access_token"],
-                            value: Some("replacement-access".into()),
-                        },
-                        CredentialEdit {
-                            path: &["refresh_token"],
-                            value: Some("replacement-refresh".into()),
-                        },
-                    ],
-                },
-            )
-            .await
-            .expect("save credentials");
 
-        assert!(
-            std::fs::symlink_metadata(&link)
-                .expect("link metadata")
-                .file_type()
-                .is_symlink()
-        );
-        let actual: toml::Value = toml::from_str(
-            &std::fs::read_to_string(&target).expect("read target"),
-        )
-        .expect("toml format retained");
-        assert_eq!(
-            actual["storage"]["refresh_token"].as_str(),
-            Some("replacement-refresh")
-        );
-        assert!(repository.find("drive").is_err());
-
-        let other = directory.path().join("other-credentials");
-        let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\n";
-        std::fs::write(&other, original).expect("write other record");
-        std::fs::remove_file(&link).expect("remove link");
-        std::os::unix::fs::symlink(&other, &link).expect("retarget link");
-        let update = CredentialUpdate {
-            generation: 2,
-            storage_type: "onedrive",
-            fields: vec![CredentialEdit {
-                path: &["refresh_token"],
-                value: None,
-            }],
-        };
-        assert!(
-            repository
-                .save_update(
-                    record.record_id().map(AsRef::as_ref).expect("record ID"),
-                    update
-                )
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            std::fs::read_to_string(other).expect("read other"),
-            original
-        );
-        let retained: toml::Value = toml::from_str(
-            &std::fs::read_to_string(target).expect("read original target"),
-        )
-        .expect("toml");
-        assert_eq!(
-            retained["storage"]["refresh_token"].as_str(),
-            Some("replacement-refresh")
-        );
-        assert!(repository.find("drive").is_ok());
-    }
     #[test]
     fn parse_errors_do_not_expose_configuration_secrets() {
         let directory = TempDir::new().expect("temporary directory");
@@ -414,41 +308,5 @@ error_message = "symlink"
             ReadConfigError::CannotDeserializeAtOffset { .. }
         ));
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
-    }
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn saved_credentials_have_owner_only_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-        let directory = TempDir::new().expect("temporary directory");
-        let path = directory.path().join("demo.json");
-        std::fs::write(
-            &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
-        )
-        .expect("write config");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.find("demo").expect("load record");
-        repository
-            .save_update(
-                record.record_id().map(AsRef::as_ref).expect("record ID"),
-                CredentialUpdate {
-                    generation: 1,
-                    storage_type: "onedrive",
-                    fields: vec![CredentialEdit {
-                        path: &["access_token"],
-                        value: Some("replacement-access".into()),
-                    }],
-                },
-            )
-            .await
-            .expect("save credentials");
-        assert_eq!(
-            std::fs::metadata(path)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
     }
 }
