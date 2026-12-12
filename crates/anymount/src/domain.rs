@@ -1,3 +1,4 @@
+mod authorization;
 mod config;
 mod config_repository;
 mod dir_entry;
@@ -6,6 +7,11 @@ mod mount;
 mod started_authorization;
 mod storage;
 
+pub use authorization::{
+    Authorization, AuthorizationAttempt, AuthorizationError, CredentialEdit,
+    CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
+    RedirectAuthorization, RedirectAuthorizationFlow,
+};
 pub use config::{Config, MountConfig, StorageConfig};
 pub use config_repository::{ConfigLookupError, ConfigRepository};
 pub use dir_entry::DirEntry;
