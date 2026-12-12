@@ -334,3 +334,6 @@ async fn watch(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

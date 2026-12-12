@@ -512,6 +512,7 @@ impl StorageNode<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storages::onedrive::ANYMOUNT_AZURE_APP_CLIENT_ID;
     use crate::{ConfigDir, ConfigRepository};
     use tempfile::TempDir;
 
@@ -524,6 +525,14 @@ mod tests {
             CredentialEdit {
                 path: &["refresh_token"],
                 value: Some("replacement-refresh".into()),
+            },
+            CredentialEdit {
+                path: &["expires_at"],
+                value: Some(2000000000u64.into()),
+            },
+            CredentialEdit {
+                path: &["binding", "client_id"],
+                value: Some(ANYMOUNT_AZURE_APP_CLIENT_ID.into()),
             },
             CredentialEdit {
                 path: &["client_id"],
@@ -669,7 +678,7 @@ mod tests {
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#,
         )
         .expect("write config");
         set_protected_windows_dacl(&path, w!("D:P(A;;FA;;;OW)"));
@@ -707,7 +716,7 @@ mod tests {
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#,
         )
         .expect("write inheriting config");
         let sibling = directory.path().join("sibling.txt");
@@ -778,8 +787,11 @@ mod tests {
             "large_integer": serde_json::from_str::<serde_json::Value>("18446744073709551617").expect("large integer"),
             "driver": {"type": "host-extension", "cache": {"size": 9}},
             "storage": {"type": "onedrive", "access_token": "old",
-                "root": "keep-root", "endpoint": "https://graph.microsoft.com/v1.0", "client_id": "obsolete",
-                "binding": {"client_id": "old", "legacy": "remove", "future": "keep-binding-field"},
+                "root": "keep-root", "client_id": "obsolete",
+                "binding": {"provider":"onedrive", "client_id":"obsolete",
+                    "authority":"https://login.microsoftonline.com/common/oauth2/v2.0",
+                    "resource":"https://graph.microsoft.com/v1.0", "legacy":"remove",
+                    "future":"keep-binding-field"},
                 "future": {"keep": true}}
         });
         let mut readable = original.clone();
@@ -805,7 +817,10 @@ mod tests {
         assert_eq!(actual["large_integer"].to_string(), "18446744073709551617");
         assert_eq!(actual["storage"]["future"]["keep"], true);
         assert_eq!(actual["storage"]["root"], "keep-root");
-        assert_eq!(actual["storage"]["binding"]["client_id"], "old");
+        assert_eq!(
+            actual["storage"]["binding"]["client_id"],
+            ANYMOUNT_AZURE_APP_CLIENT_ID
+        );
         assert!(actual["storage"]["binding"].get("legacy").is_none());
         assert_eq!(
             actual["storage"]["binding"]["future"],
@@ -813,6 +828,7 @@ mod tests {
         );
         assert!(actual["storage"].get("client_id").is_none());
         assert_eq!(actual["storage"]["refresh_token"], "replacement-refresh");
+        assert_eq!(actual["storage"]["expires_at"], 2000000000u64);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -882,7 +898,7 @@ mod tests {
     async fn saves_toml_preserving_mount_driver_and_unknown_fields() {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.toml");
-        std::fs::write(&path, "path = '/mnt/demo'\nlabel = 'untouched'\nwritten_at = 2025-01-20T06:00:00Z\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n[storage.future]\nkeep = true\n")
+        std::fs::write(&path, "path = '/mnt/demo'\nlabel = 'untouched'\nwritten_at = 2025-01-20T06:00:00Z\n[storage]\ntype = 'onedrive'\naccess_token = 'old'\n[storage.future]\nkeep = true\n")
             .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("demo").expect("load record");
@@ -917,7 +933,7 @@ mod tests {
         for extension in ["yaml", "yml"] {
             let directory = TempDir::new().expect("temporary directory");
             let path = directory.path().join(format!("demo.{extension}"));
-            std::fs::write(&path, "path: /mnt/demo\nlabel: untouched\nstorage:\n  type: onedrive\n  root: /\n  endpoint: https://graph.microsoft.com/v1.0\n  access_token: old\n  future: {keep: true, 7: 'numeric key'}\n")
+            std::fs::write(&path, "path: /mnt/demo\nlabel: untouched\nstorage:\n  type: onedrive\n  access_token: old\n  future: {keep: true, 7: 'numeric key'}\n")
                 .expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
             let record = repository.find("demo").expect("load record");
@@ -963,7 +979,7 @@ mod tests {
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#,
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
@@ -988,7 +1004,7 @@ mod tests {
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#,
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
@@ -1027,7 +1043,7 @@ mod tests {
      {
         let first = TempDir::new().expect("first directory");
         let second = TempDir::new().expect("second directory");
-        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#;
+        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#;
         let first_path = first.path().join("demo.json");
         let second_path = second.path().join("demo.json");
         std::fs::write(&first_path, original).expect("first config");
@@ -1061,7 +1077,10 @@ mod tests {
         assert!(first_repo.find("demo").is_err());
         let mut update = renewed_config(2, "right-file");
         update.fields.retain(|field| {
-            matches!(field.path, ["access_token"] | ["refresh_token"])
+            matches!(
+                field.path,
+                ["access_token"] | ["refresh_token"] | ["expires_at"]
+            )
         });
         first_repo
             .clone()

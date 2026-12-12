@@ -289,7 +289,7 @@ error_message = "symlink"
         let link = directory.path().join("drive.toml");
         std::fs::write(
             &target,
-            "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n",
+            "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\naccess_token = 'old'\n",
         )
         .expect("write config");
         std::os::unix::fs::symlink(&target, &link).expect("create symlink");
@@ -333,7 +333,7 @@ error_message = "symlink"
         assert!(repository.find("drive").is_err());
 
         let other = directory.path().join("other-credentials");
-        let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\n";
+        let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\n";
         std::fs::write(&other, original).expect("write other record");
         std::fs::remove_file(&link).expect("remove link");
         std::os::unix::fs::symlink(&other, &link).expect("retarget link");
@@ -390,7 +390,7 @@ error_message = "symlink"
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive"}}"#,
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
