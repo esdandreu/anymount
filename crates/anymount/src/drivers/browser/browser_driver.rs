@@ -1272,8 +1272,7 @@ mod tests {
     #[wasm_bindgen_test]
     async fn onedrive_directory_denials_leave_siblings_accessible() {
         use crate::domain::{ReadDirError, StoragePath};
-        use crate::storages::onedrive::OneDriveConnector;
-        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+        use crate::storages::onedrive::FakeOAuthRuntime;
         use futures::StreamExt;
         use serde_json::json;
 
@@ -1283,12 +1282,9 @@ mod tests {
             "client_id": "test-client", "access_token": "opaque-token"
         }))
         .expect("config");
-        let connector = OneDriveConnector::with_runtime(
-            config,
-            "workspace".into(),
-            fake.runtime(),
-        )
-        .expect("connector");
+        let connector = fake
+            .connector(config, "workspace".into())
+            .expect("connector");
         let storage = super::BrowserWorkspace::new(
             std::rc::Rc::new(connector.connect().expect("connect")),
             None,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+use crate::storages::onedrive::FakeOAuthRuntime;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
@@ -93,12 +93,9 @@ fn fake_api(
     ensure_temporary_storage();
     let config =
         serde_json::from_str(&config_json(access_token)).expect("config");
-    let connector = OneDriveConnector::with_runtime(
-        config,
-        "saved-record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let connector = fake
+        .connector(config, "saved-record".into())
+        .expect("session");
     OneDriveBrowserApi::from_connector(connector)
 }
 
