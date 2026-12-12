@@ -104,8 +104,9 @@ impl ConfigDir {
     }
 
     fn load(path: PathBuf) -> Result<LoadedConfig, ConfigLookupError> {
-        let file =
-            ConfigFile::resolve(path).ok_or(ConfigLookupError::Invalid)?;
+        let file = ConfigFile::resolve(path)
+            .inspect_err(|(path, error)| error.warn(path))
+            .map_err(|_| ConfigLookupError::Invalid)?;
         let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
             file: lock_target(&file.target)?,
         });
@@ -113,7 +114,7 @@ impl ConfigDir {
             return Err(ConfigLookupError::Invalid);
         }
         let config = file
-            .load(true)
+            .read_for_ownership()
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
@@ -181,7 +182,9 @@ impl Default for ConfigDir {
 impl ConfigRepository for ConfigDir {
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         Box::new(self.entries().into_values().flatten().filter_map(|path| {
-            let file = ConfigFile::resolve(path)?;
+            let file = ConfigFile::resolve(path)
+                .inspect_err(|(path, error)| error.warn(path))
+                .ok()?;
             file.read()
                 .inspect_err(|error| error.warn(&file.entry))
                 .ok()
