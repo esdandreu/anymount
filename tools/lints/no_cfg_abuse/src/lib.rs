@@ -177,7 +177,6 @@ fn is_not_wasm(meta: &Meta) -> bool {
     matches!(meta, Meta::List(list) if list.path.is_ident("not") && syn::parse2::<Meta>(list.tokens.clone()).is_ok_and(|inner| is_wasm(&inner)))
 }
 
-
 #[test]
 fn rejects_cfg_even_in_inactive_code() {
     let source = "#[cfg(not(target_arch = \"wasm32\"))] mod native; #[cfg(unix)] fn f() {}";
