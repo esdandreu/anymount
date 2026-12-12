@@ -512,7 +512,7 @@ impl StorageNode<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConfigDir, ConfigRepository};
+    use crate::{ConfigRepository, config_repositories::ConfigDir};
     use tempfile::TempDir;
 
     fn renewed_config(generation: u64, access_token: &str) -> CredentialUpdate {

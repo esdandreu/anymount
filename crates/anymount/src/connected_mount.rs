@@ -37,7 +37,7 @@ impl ConnectedMount {
                         callbacks_stopped,
                     )?;
                     (
-                        crate::config_dir::mount_with_guard(record, guard)
+                        crate::config_repositories::config_dir::mount_with_guard(record, guard)
                             .await?,
                         Some(watch),
                     )

@@ -170,7 +170,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::{
-        ConfigDir,
+        config_repositories::ConfigDir,
         domain::{ConfigRepository, CredentialEdit, CredentialUpdate},
     };
     #[cfg(unix)]
