@@ -49,6 +49,18 @@ impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
     }
 }
 
+pub async fn mount_with_guard(
+    record: &LoadedConfig,
+    guard: impl RuntimeBounds + 'static,
+) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
+    record
+        .mount_using(Arc::new(OwnedConnector {
+            inner: Arc::clone(record.connector()),
+            _guard: guard,
+        }))
+        .await
+}
+
 struct Record {
     id: Weak<ConfigRecordId>,
     file: ConfigFile,
@@ -310,6 +322,7 @@ mod tests {
 
     #[tokio::test]
     async fn oauth_mount_requires_repository_ownership() {
+        use crate::connected_mount::{ConnectError, ConnectedMount};
         use crate::domain::{Config, MountConfig, StorageConfig};
         use crate::mount::MountError;
         use crate::test_utils::mocks::NoOpDriverConfig;
@@ -341,11 +354,46 @@ mod tests {
         .expect("connector");
         assert!(record.connector().connect().await.is_ok());
         assert!(matches!(record.mount().await, Err(MountError::Unowned)));
+        assert!(matches!(
+            ConnectedMount::connect(&record, Arc::new(repository.clone()))
+                .await,
+            Err(ConnectError::Mount(MountError::Unowned))
+        ));
         let owned = repository
             .find("workspace")
             .expect("unowned attempt did not acquire the record")
             .with_test_driver(Box::new(NoOpDriverConfig));
         assert!(owned.mount().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn disconnected_handle_retains_ownership_until_unregister() {
+        use crate::connected_mount::ConnectedMount;
+        use crate::test_utils::mocks::NoOpDriverConfig;
+
+        let directory = TempDir::new().expect("directory");
+        std::fs::write(
+            directory.path().join("workspace.json"),
+            r#"{"path":"workspace","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let record = repository
+            .find("workspace")
+            .expect("load record")
+            .with_test_driver(Box::new(NoOpDriverConfig));
+        let mut mount =
+            ConnectedMount::connect(&record, Arc::new(repository.clone()))
+                .await
+                .expect("mount");
+        drop(record);
+        mount.disconnect().await.expect("disconnect");
+        assert!(matches!(
+            repository.find("workspace"),
+            Err(ConfigLookupError::Busy)
+        ));
+        mount.unregister().await.expect("unregister");
+        assert!(repository.find("workspace").is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]

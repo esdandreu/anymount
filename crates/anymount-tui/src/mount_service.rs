@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::app::MountConfig;
-use anymount::{ConfigRepository, domain::Mount, mount};
+use anymount::ConfigRepository;
+use anymount::connected_mount::ConnectedMount;
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -12,27 +14,52 @@ pub trait MountService {
     async fn shutdown(&mut self) -> color_eyre::Result<()>;
 }
 
-pub struct AnymountMountService<R> {
-    repository: R,
+pub struct AnymountMountService {
+    repository: Arc<dyn ConfigRepository>,
     active_mounts: HashMap<String, OwnedMount>,
 }
 
 struct OwnedMount {
-    mount: Box<dyn Mount>,
+    mount: OwnedConnection,
     config: MountConfig,
 }
 
-impl<R> AnymountMountService<R> {
-    pub fn new(repository: R) -> Self {
+enum OwnedConnection {
+    Connected(ConnectedMount),
+    #[cfg(test)]
+    Fake(Box<dyn anymount::domain::Mount>),
+}
+
+impl OwnedConnection {
+    fn is_connected(&self) -> bool {
+        match self {
+            Self::Connected(mount) => mount.is_connected(),
+            #[cfg(test)]
+            Self::Fake(mount) => mount.is_connected(),
+        }
+    }
+
+    async fn disconnect(&mut self) -> color_eyre::Result<()> {
+        match self {
+            Self::Connected(mount) => mount.disconnect().await?,
+            #[cfg(test)]
+            Self::Fake(mount) => mount.disconnect().await?,
+        }
+        Ok(())
+    }
+}
+
+impl AnymountMountService {
+    pub fn new(repository: impl ConfigRepository + 'static) -> Self {
         Self {
-            repository,
+            repository: Arc::new(repository),
             active_mounts: HashMap::new(),
         }
     }
 }
 
 #[async_trait(?Send)]
-impl<R: ConfigRepository> MountService for AnymountMountService<R> {
+impl MountService for AnymountMountService {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
         let mut mounts: Vec<_> = self
             .repository
@@ -61,7 +88,9 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
             ));
         }
         let record = self.repository.find(name)?;
-        let mount = mount(&record).await?;
+        let mount =
+            ConnectedMount::connect(&record, Arc::clone(&self.repository))
+                .await?;
         let config = record.metadata();
         let config = MountConfig {
             name: config.name,
@@ -69,13 +98,18 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
             storage_type: config.storage_type,
             is_connected: true,
         };
-        self.active_mounts
-            .insert(name.to_owned(), OwnedMount { mount, config });
+        self.active_mounts.insert(
+            name.to_owned(),
+            OwnedMount {
+                mount: OwnedConnection::Connected(mount),
+                config,
+            },
+        );
         Ok(())
     }
 
     async fn disconnect(&mut self, name: &str) -> color_eyre::Result<()> {
-        let mount = self.active_mounts.get(name).ok_or_else(|| {
+        let mount = self.active_mounts.get_mut(name).ok_or_else(|| {
             color_eyre::eyre::eyre!(
                 "mount '{name}' was not connected by this TUI session"
             )
@@ -118,6 +152,7 @@ mod tests {
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
         Config, ConfigMetadata, ConfigRepository, LoadedConfig, MountError,
+        connected_mount::ConnectError,
         domain::{
             ConfigLookupError, ConnectStorageError, Mount, MountConfig,
             MountError as DriverMountError,
@@ -127,7 +162,9 @@ mod tests {
     use anymount_test::MockConfigRepository;
     use ratatui::{Terminal, backend::TestBackend};
 
-    use super::{AnymountMountService, MountService, OwnedMount};
+    use super::{
+        AnymountMountService, MountService, OwnedConnection, OwnedMount,
+    };
 
     fn owned(mount: MockMount) -> OwnedMount {
         let config = crate::app::MountConfig {
@@ -137,7 +174,7 @@ mod tests {
             is_connected: true,
         };
         OwnedMount {
-            mount: Box::new(mount),
+            mount: OwnedConnection::Fake(Box::new(mount)),
             config,
         }
     }
@@ -162,8 +199,8 @@ mod tests {
 
     fn assert_unconfigured_mount(error: &color_eyre::Report) {
         assert!(matches!(
-            error.downcast_ref::<MountError>(),
-            Some(
+            error.downcast_ref::<ConnectError>(),
+            Some(ConnectError::Mount(
                 MountError::DriverSelection(_)
                     | MountError::CannotMount(
                         DriverMountError::CannotConnectStorage(
@@ -172,7 +209,7 @@ mod tests {
                             },
                         ),
                     ),
-            )
+            ))
         ));
     }
 
