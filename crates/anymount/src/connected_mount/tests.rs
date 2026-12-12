@@ -1,5 +1,5 @@
 use super::*;
-use crate::ConfigDir;
+use crate::config_repositories::ConfigDir;
 use crate::domain::{
     ConfigLookupError, SaveCredentialsError, Storage, StoragePath,
 };
