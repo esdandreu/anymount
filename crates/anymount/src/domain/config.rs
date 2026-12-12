@@ -177,9 +177,7 @@ impl LoadedConfig {
         }
     }
 
-    fn ensure_mount_ownership(
-        &self,
-    ) -> Result<(), crate::mount::MountError> {
+    fn ensure_mount_ownership(&self) -> Result<(), crate::mount::MountError> {
         if cfg!(not(target_arch = "wasm32"))
             && self.record_id.is_none()
             && self.connector.authorization().is_some()
