@@ -182,7 +182,7 @@ impl LoadedConfig {
         &self,
     ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
         self.ensure_mount_ownership()?;
-        if SAVED_MOUNT_REQUIRES_OWNERSHIP
+        if cfg!(not(target_arch = "wasm32"))
             && self.connector.authorization().is_some()
         {
             return Err(crate::mount::MountError::RequiresCredentialWatch);
