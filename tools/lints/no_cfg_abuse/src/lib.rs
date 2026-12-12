@@ -127,6 +127,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
         let path = path.to_string_lossy().replace('\\', "/");
         return match path.as_str() {
             "crates/anymount/src/lib.rs"
+            | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
             "crates/anymount/src/drivers.rs" => match &predicate {
@@ -147,7 +148,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/storages/local.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
             }
-            "crates/anymount/src/config_dir/read_config.rs" => {
+            "crates/anymount/src/config_repositories/config_dir/read_config.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix"))
             }
             _ => false,
@@ -206,7 +207,7 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(check_source(Path::new("other.rs"), "#[cfg(feature = \"fuse\")] mod fuse;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(all(unix, feature = \"fuse\"))] mod fuse; #[cfg(target_arch = \"arm\")] mod other;").unwrap(), 2);
     assert_eq!(check_source(Path::new("crates/anymount/src/storages.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod local; #[cfg(not(target_arch = \"arm\"))] mod other;").unwrap(), 1);
-    assert_eq!(check_source(Path::new("crates/anymount/src/lib.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod config_dir; #[cfg(unix)] mod other;").unwrap(), 1);
+    assert_eq!(check_source(Path::new("crates/anymount/src/config_repositories.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod config_dir; #[cfg(unix)] mod other;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(
@@ -218,7 +219,7 @@ fn accepts_only_explicit_exceptions() {
     );
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/config_dir/read_config.rs"),
+            Path::new("crates/anymount/src/config_repositories/config_dir/read_config.rs"),
             "#[cfg(unix)] fn unix() {} #[cfg(windows)] fn windows() {}"
         )
         .unwrap(),

@@ -1,5 +1,4 @@
-#[cfg(not(target_arch = "wasm32"))]
-pub mod config_dir;
+pub mod config_repositories;
 pub mod domain;
 pub mod drivers;
 pub mod mount;
@@ -9,8 +8,6 @@ pub mod storages;
 #[cfg(test)]
 pub mod test_utils;
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use config_dir::ConfigDir;
 pub use domain::{
     Config, ConfigRepository, DirEntry, DirStream, ReadDirError,
     ReadFileAtError, StartWriteFileError, Storage, StoragePath, WriteFileError,
