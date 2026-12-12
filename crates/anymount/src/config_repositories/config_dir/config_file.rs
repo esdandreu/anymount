@@ -19,14 +19,15 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
-    pub fn resolve(entry: PathBuf) -> Option<Self> {
-        let format = ConfigFormat::from_path(&entry)?;
-        let target = entry
-            .canonicalize()
-            .map_err(ReadConfigError::from)
-            .inspect_err(|error| error.warn(&entry))
-            .ok()?;
-        Some(Self {
+    pub fn resolve(entry: PathBuf) -> Result<Self, (PathBuf, ReadConfigError)> {
+        let Some(format) = ConfigFormat::from_path(&entry) else {
+            return Err((entry, ReadConfigError::NotAConfigFile));
+        };
+        let target = match entry.canonicalize() {
+            Ok(target) => target,
+            Err(error) => return Err((entry, error.into())),
+        };
+        Ok(Self {
             entry,
             target,
             format,
@@ -37,7 +38,13 @@ impl ConfigFile {
         self.load(false).map(|(config, _)| config)
     }
 
-    pub fn load(
+    pub fn read_for_ownership(
+        &self,
+    ) -> Result<(Config, String), ReadConfigError> {
+        self.load(true)
+    }
+
+    fn load(
         &self,
         single_link: bool,
     ) -> Result<(Config, String), ReadConfigError> {
@@ -216,7 +223,10 @@ mod tests {
         let path = dir.path().join("demo.txt");
         std::fs::write(&path, "not a config").expect("write config");
 
-        assert!(ConfigFile::resolve(path).is_none());
+        assert!(matches!(
+            ConfigFile::resolve(path),
+            Err((_, ReadConfigError::NotAConfigFile))
+        ));
     }
 
     #[test]
