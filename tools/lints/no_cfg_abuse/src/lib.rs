@@ -129,6 +129,11 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/lib.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
+            "crates/anymount/src/drivers/oauth.rs" => {
+                is_wasm(&predicate)
+                    || is_not_wasm(&predicate)
+                    || is_platform_test(&predicate)
+            }
             "crates/anymount/src/drivers.rs" => match &predicate {
                 Meta::NameValue(value) if value.path.is_ident("target_os") => {
                     matches!(&value.value, syn::Expr::Lit(expr) if matches!(&expr.lit, syn::Lit::Str(s) if s.value() == "windows"))
@@ -175,6 +180,23 @@ fn is_wasm(meta: &Meta) -> bool {
 
 fn is_not_wasm(meta: &Meta) -> bool {
     matches!(meta, Meta::List(list) if list.path.is_ident("not") && syn::parse2::<Meta>(list.tokens.clone()).is_ok_and(|inner| is_wasm(&inner)))
+}
+
+fn is_platform_test(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else { return false };
+    if !list.path.is_ident("all") {
+        return false;
+    }
+    let Ok(parts) = Punctuated::<Meta, Token![,]>::parse_terminated
+        .parse2(list.tokens.clone())
+    else {
+        return false;
+    };
+    parts.len() == 2
+        && matches!(parts.first(), Some(Meta::Path(path)) if path.is_ident("test"))
+        && parts
+            .last()
+            .is_some_and(|part| is_wasm(part) || is_not_wasm(part))
 }
 
 #[test]

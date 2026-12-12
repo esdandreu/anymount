@@ -11,11 +11,16 @@ use futures::{Stream, io::AsyncWrite};
 
 use async_trait::async_trait;
 
-use super::DirEntry;
+use super::{Authorization, DirEntry};
 
 /// Opens storage handles that share a record's live provider state.
 #[async_trait(?Send)]
 pub trait StorageConnector: Send + Sync {
+    /// Exposes sign-in before connecting, when supported by the provider.
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        None
+    }
+
     /// Opens a storage connection.
     ///
     /// # Errors
