@@ -75,6 +75,56 @@ async fn start_failures_are_typed_and_only_permission_denials_disconnect() {
 }
 
 #[wasm_bindgen_test]
+async fn nonlocal_permission_denials_do_not_disconnect_workspace() {
+    for phase in [
+        "rejectGetFileHandle",
+        "rejectWrite",
+        "rejectClose",
+        "rejectAbort",
+    ] {
+        let handle = handle();
+        let workspace = BrowserWorkspace::new(
+            Rc::new(FileSystemAccessStorage::new(handle.clone())),
+            None,
+        );
+        if phase == "rejectGetFileHandle" {
+            set(&handle, phase, JsValue::from_str("NotAllowedError"));
+            assert!(matches!(
+                workspace.start_write_file(path()).await,
+                Err(StartWriteFileError::PermissionDenied)
+            ));
+        } else {
+            let mut session =
+                workspace.start_write_file(path()).await.expect("start");
+            set(&handle, phase, JsValue::from_str("NotAllowedError"));
+            match phase {
+                "rejectWrite" => {
+                    session.write_all(b"data").await.expect("accept");
+                    assert_eq!(
+                        session.flush().await.expect_err("denied").kind(),
+                        io::ErrorKind::PermissionDenied
+                    );
+                }
+                "rejectClose" => assert!(matches!(
+                    session.finish().await,
+                    Err(WriteFileError::PermissionDenied)
+                )),
+                "rejectAbort" => assert!(matches!(
+                    session.abort().await,
+                    Err(WriteFileError::PermissionDenied)
+                )),
+                _ => unreachable!(),
+            }
+        }
+        assert!(workspace.is_connected());
+        set(&handle, phase, JsValue::UNDEFINED);
+        let mut sibling =
+            workspace.start_write_file(path()).await.expect("sibling");
+        sibling.finish().await.expect("finish sibling");
+    }
+}
+
+#[wasm_bindgen_test]
 async fn disconnection_during_start_aborts_the_new_session() {
     let handle = handle();
     set(&handle, "holdStart", JsValue::TRUE);
