@@ -177,7 +177,7 @@ impl LoadedConfig {
         }
     }
 
-    pub fn ensure_mount_ownership(
+    fn ensure_mount_ownership(
         &self,
     ) -> Result<(), crate::mount::MountError> {
         if cfg!(not(target_arch = "wasm32"))
@@ -192,18 +192,11 @@ impl LoadedConfig {
     pub async fn mount(
         &self,
     ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
-        self.mount_using(Arc::clone(&self.connector)).await
-    }
-
-    pub async fn mount_using(
-        &self,
-        connector: Arc<dyn StorageConnector>,
-    ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
         self.ensure_mount_ownership()?;
         let driver =
             crate::drivers::init_driver(self.config.driver.as_deref())?;
         driver
-            .mount(&self.metadata(), connector)
+            .mount(&self.metadata(), Arc::clone(&self.connector))
             .await
             .map_err(crate::mount::MountError::from)
     }
