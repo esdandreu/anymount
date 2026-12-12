@@ -74,6 +74,20 @@ struct SavedRecord {
 }
 
 impl Record {
+    async fn persist(
+        self: Arc<Self>,
+        update: CredentialUpdate,
+    ) -> Result<(), SaveCredentialsError> {
+        let owner = self.id.upgrade().ok_or(SaveCredentialsError)?;
+        tokio::task::spawn_blocking(move || {
+            // Keep the record locked even if the caller cancels the save.
+            let _owner = owner;
+            self.save(update)
+        })
+        .await
+        .map_err(|_| SaveCredentialsError)?
+    }
+
     fn save(
         &self,
         update: CredentialUpdate,
@@ -243,14 +257,7 @@ impl ConfigDir {
         record_id: &ConfigRecordId,
         update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
-        let record = self.record(record_id)?;
-        let guard = record.id.upgrade().ok_or(SaveCredentialsError)?;
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            record.save(update)
-        })
-        .await
-        .map_err(|_| SaveCredentialsError)?
+        self.record(record_id)?.persist(update).await
     }
 }
 
@@ -329,13 +336,7 @@ impl ConfigRepository for ConfigDir {
             return Ok(None);
         };
         let generation = update.generation;
-        let guard = record.id.upgrade().ok_or(SaveCredentialsError)?;
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            record.save(update)
-        })
-        .await
-        .map_err(|_| SaveCredentialsError)??;
+        record.persist(update).await?;
         Ok(Some(generation))
     }
 }
