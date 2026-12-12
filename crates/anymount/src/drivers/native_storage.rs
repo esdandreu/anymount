@@ -431,8 +431,7 @@ mod tests {
 
     #[test]
     fn native_connections_share_refresh() {
-        use crate::storages::onedrive::{OneDriveConfig, OneDriveConnector};
-        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+        use crate::storages::onedrive::{FakeOAuthRuntime, OneDriveConfig};
         let provider: OneDriveConfig =
             serde_json::from_value(serde_json::json!({
                 "root": "/", "endpoint": "https://graph.microsoft.com/v1.0",
@@ -450,12 +449,9 @@ mod tests {
         );
         protocol.push_json(200, serde_json::json!({"value": []}));
         protocol.push_json(200, serde_json::json!({"value": []}));
-        let connector = OneDriveConnector::with_runtime(
-            provider,
-            "drive".to_owned(),
-            protocol.runtime(),
-        )
-        .expect("session");
+        let connector = protocol
+            .connector(provider, "drive".to_owned())
+            .expect("session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
         let first = NativeStorage::open(Arc::clone(&owner))
             .expect("first native mount connection");
@@ -488,8 +484,7 @@ mod tests {
 
     #[test]
     fn shutdown_waits_for_renewal_after_read_is_cancelled() {
-        use crate::storages::onedrive::OneDriveConnector;
-        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+        use crate::storages::onedrive::FakeOAuthRuntime;
         use std::time::Instant;
 
         let provider = serde_json::from_value(serde_json::json!({
@@ -500,12 +495,9 @@ mod tests {
         .expect("provider config");
         let protocol = FakeOAuthRuntime::new(1000);
         let response = protocol.defer_response();
-        let owner = OneDriveConnector::with_runtime(
-            provider,
-            "drive".to_owned(),
-            protocol.runtime(),
-        )
-        .expect("connector");
+        let owner = protocol
+            .connector(provider, "drive".to_owned())
+            .expect("connector");
         let storage =
             NativeStorage::open(Arc::new(owner.clone())).expect("open worker");
         let (reply, mut read) = futures::channel::mpsc::channel(1);
@@ -587,8 +579,7 @@ mod tests {
 
     #[test]
     fn reads_large_range_with_one_provider_request() {
-        use crate::storages::onedrive::{OneDriveConfig, OneDriveConnector};
-        use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+        use crate::storages::onedrive::{FakeOAuthRuntime, OneDriveConfig};
 
         let provider: OneDriveConfig =
             serde_json::from_value(serde_json::json!({
@@ -606,12 +597,9 @@ mod tests {
         );
         let bytes = vec![7; 131_073];
         protocol.push_body(200, bytes.clone());
-        let connector = OneDriveConnector::with_runtime(
-            provider,
-            "drive".to_owned(),
-            protocol.runtime(),
-        )
-        .expect("session");
+        let connector = protocol
+            .connector(provider, "drive".to_owned())
+            .expect("session");
         let storage =
             NativeStorage::open(Arc::new(connector)).expect("connection");
         let mut output = Vec::new();

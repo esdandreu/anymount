@@ -7,13 +7,13 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+use crate::domain::RuntimeBounds;
 use crate::domain::{
     Authorization, AuthorizationError, Config, ConfigLookupError,
     ConfigMetadata, ConfigRecordId, ConfigRepository, ConnectStorageError,
     CredentialUpdate, LoadedConfig, SaveCredentialsError, Storage,
     StorageConnector,
 };
-use crate::drivers::oauth::RuntimeBounds;
 use async_trait::async_trait;
 
 mod config_file;
@@ -344,8 +344,7 @@ impl ConfigRepository for ConfigDir {
 mod tests {
     use super::*;
     use crate::domain::{ConnectStorageError, StorageConnector, StoragePath};
-    use crate::storages::onedrive::{OneDriveConfig, OneDriveConnector};
-    use crate::test_utils::fakeoauth::FakeOAuthRuntime;
+    use crate::storages::onedrive::{FakeOAuthRuntime, OneDriveConfig};
     use tempfile::TempDir;
     use tracing_test::traced_test;
 
@@ -494,24 +493,21 @@ mod tests {
         );
         runtime.push_json(200, serde_json::json!({"value": []}));
         runtime.push_json(200, serde_json::json!({"value": []}));
-        let connector = OneDriveConnector::with_runtime(
-            provider_config(),
-            directory
-                .path()
-                .join("drive.json")
-                .canonicalize()
-                .expect("path")
-                .to_string_lossy()
-                .into_owned(),
-            runtime.runtime(),
-        )
-        .expect("session");
-        let independent = OneDriveConnector::with_runtime(
-            provider_config(),
-            "independent-copy".to_owned(),
-            runtime.runtime(),
-        )
-        .expect("independent session");
+        let connector = runtime
+            .connector(
+                provider_config(),
+                directory
+                    .path()
+                    .join("drive.json")
+                    .canonicalize()
+                    .expect("path")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .expect("session");
+        let independent = runtime
+            .connector(provider_config(), "independent-copy".to_owned())
+            .expect("independent session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
         let record = repository
             .load_test_record(
@@ -588,18 +584,18 @@ mod tests {
         );
         runtime.push_json(200, serde_json::json!({"value": []}));
         runtime.push_json(200, serde_json::json!({"value": []}));
-        let connector = OneDriveConnector::with_runtime(
-            provider_config(),
-            directory
-                .path()
-                .join("drive.json")
-                .canonicalize()
-                .expect("path")
-                .to_string_lossy()
-                .into_owned(),
-            runtime.runtime(),
-        )
-        .expect("session");
+        let connector = runtime
+            .connector(
+                provider_config(),
+                directory
+                    .path()
+                    .join("drive.json")
+                    .canonicalize()
+                    .expect("path")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .expect("session");
         let owner: Arc<dyn StorageConnector> = Arc::new(connector);
         let record = repository
             .load_test_record(
