@@ -1,3 +1,4 @@
+pub mod config;
 pub mod config_repositories;
 pub mod domain;
 pub mod drivers;
@@ -8,10 +9,12 @@ pub mod storages;
 #[cfg(test)]
 pub mod test_utils;
 
+pub use config::{Config, LoadedConfig};
+pub use config_repositories::ConfigRepository;
 pub use domain::{
-    Config, ConfigMetadata, ConfigRepository, DirEntry, DirStream,
-    LoadedConfig, ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StoragePath, WriteFileError, WriteFileSession,
+    ConfigMetadata, DirEntry, DirStream, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StoragePath, WriteFileError,
+    WriteFileSession,
 };
 pub use mount::{MountError, mount};
 pub use read_dir::read_dir;

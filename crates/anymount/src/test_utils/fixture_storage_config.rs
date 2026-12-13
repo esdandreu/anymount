@@ -1,14 +1,18 @@
-use crate::drivers::ConfiguredConnector;
+use crate::drivers::{ConfiguredConnector, OwnershipGuard};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 use super::mocks::NoOpStorage;
-use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
-    DeviceAuthorizationFlow, Storage, StorageConfig, StorageConnector,
+use crate::{
+    config::StorageConfig,
+    domain::{
+        Authorization, AuthorizationAttempt, AuthorizationError,
+        ConnectStorageError, CredentialEdit, CredentialUpdate,
+        DeviceAuthorization, DeviceAuthorizationFlow, Storage,
+        StorageConnector,
+    },
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -27,6 +31,7 @@ impl StorageConfig for FixtureStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
+        _ownership: Option<OwnershipGuard>,
     ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(FixtureStorageConnector {
             saved: self.clone(),

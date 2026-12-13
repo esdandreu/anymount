@@ -1,4 +1,3 @@
-use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
 use std::rc::Rc;
 
@@ -9,11 +8,11 @@ use crate::test_utils::mocks::NoOpMount;
 pub struct NoOpDriver(Rc<()>);
 
 #[async_trait(?Send)]
-impl Driver for NoOpDriver {
+impl<C: 'static> Driver<C> for NoOpDriver {
     async fn mount(
         &self,
         _config: &ConfigMetadata,
-        _connector: ConfiguredConnector,
+        _connector: C,
     ) -> Result<Box<dyn Mount>, MountError> {
         tokio::task::yield_now().await;
         let _ = &self.0;
