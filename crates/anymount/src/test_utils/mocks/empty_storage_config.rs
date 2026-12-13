@@ -1,9 +1,8 @@
-use crate::connector::ConfiguredConnector;
-use std::sync::Arc;
-
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector,
 };
+use crate::drivers::ConfiguredConnector;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EmptyStorageConfig;

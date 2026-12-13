@@ -12,13 +12,13 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::connector::ConfiguredConnector;
 use crate::domain::{
     ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
     Driver, DriverConfig, Mount, MountError, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageConfig, StorageConnector, StoragePath,
     UnregisterMountError, WriteFileError, WriteFileSession,
 };
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
 use futures::{
     StreamExt,

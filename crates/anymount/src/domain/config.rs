@@ -1,7 +1,6 @@
-use crate::connector::ConfiguredConnector;
-use std::path::PathBuf;
-
 use super::{AuthStorageError, DriverConfig, StartedAuthorization};
+use crate::drivers::ConfiguredConnector;
+use std::path::PathBuf;
 
 pub struct Config {
     pub mount: MountConfig,

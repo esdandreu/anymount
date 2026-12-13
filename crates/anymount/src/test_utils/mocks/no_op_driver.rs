@@ -1,7 +1,6 @@
-use crate::connector::ConfiguredConnector;
-use std::{path::Path, rc::Rc};
-
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
+use std::{path::Path, rc::Rc};
 
 use crate::domain::{Driver, Mount, MountError};
 use crate::test_utils::mocks::NoOpMount;
