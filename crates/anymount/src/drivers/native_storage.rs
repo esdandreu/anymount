@@ -1,11 +1,11 @@
 #[cfg(test)]
 use crate::test_utils::mocks::ConnectOnce;
 use crate::{
+    domain::OpenConnector,
     domain::{
         ConnectStorageError, DirEntry, DirStream, ReadDirError,
         ReadFileAtError, Storage, StoragePath,
     },
-    drivers::OpenConnector,
 };
 use futures::{
     Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
