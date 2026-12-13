@@ -1,4 +1,3 @@
-use crate::config_repositories::config_dir::mount_with_guard;
 use crate::domain::{
     Authorization, ConfigRecordId, ConfigRepository, ConnectMountError,
     DisconnectMountError, LoadedConfig, Mount, SaveCredentialsError,
@@ -27,7 +26,8 @@ impl ConnectedMount {
         repository: Arc<dyn ConfigRepository + Send + Sync>,
     ) -> Result<Self, ConnectError> {
         record.ensure_mount_ownership()?;
-        let (mount, watch) =
+        let driver = record.create_driver().map_err(crate::MountError::from)?;
+        let (connector, watch) =
             match (record.record_id(), record.connector().authorization()) {
                 (Some(id), Some(_)) => {
                     let (guard, callbacks_stopped) = oneshot::channel::<()>();
@@ -37,10 +37,14 @@ impl ConnectedMount {
                         Arc::clone(id),
                         callbacks_stopped,
                     )?;
-                    (mount_with_guard(record, guard).await?, Some(watch))
+                    (record.connector_with_guard(guard), Some(watch))
                 }
-                _ => (crate::mount(record).await?, None),
+                _ => (Arc::clone(record.connector()), None),
             };
+        let mount = driver
+            .mount(&record.metadata(), connector)
+            .await
+            .map_err(crate::MountError::from)?;
         if !mount.is_connected() {
             mount.connect().await?;
         }
@@ -275,7 +279,6 @@ async fn watch(
 ) {
     const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
     const MAX_BACKOFF: Duration = Duration::from_secs(5);
-    let mut saved = 0;
     let mut observed = 0;
     let mut retry = None;
     let mut backoff = INITIAL_BACKOFF;
@@ -297,10 +300,9 @@ async fn watch(
         }
         let mut result = Ok(());
         loop {
-            match repository.save_credentials(id, saved).await {
+            match repository.save_credentials(id).await {
                 Ok(Some(generation)) => {
                     observed = observed.max(generation);
-                    saved = generation;
                 }
                 Ok(None) => break,
                 Err(error) => {

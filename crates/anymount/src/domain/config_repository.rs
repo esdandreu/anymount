@@ -8,11 +8,12 @@ pub trait ConfigRepository {
 
     fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError>;
 
-    /// Persists this record's latest credentials after the supplied generation.
+    /// Saves the latest credentials if newer than the last durable save.
     ///
-    /// Concurrent saves for the same loaded record must be serialized, even
-    /// if an awaiting caller is canceled. An already committed generation
-    /// supersedes requests for the same or an older generation.
+    /// Returns the saved generation, or `None` if there was no new update.
+    /// The repository tracks that generation per record and advances it only
+    /// after a durable write. Concurrent saves must be serialized, even if an
+    /// awaiting caller is canceled.
     ///
     /// # Errors
     ///
@@ -20,7 +21,6 @@ pub trait ConfigRepository {
     async fn save_credentials(
         &self,
         record_id: &ConfigRecordId,
-        after_generation: u64,
     ) -> Result<Option<u64>, SaveCredentialsError>;
 }
 
