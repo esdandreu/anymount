@@ -1,7 +1,6 @@
 pub mod config_repositories;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod connected_mount;
-pub mod connector;
 pub mod domain;
 pub mod drivers;
 pub mod mount;

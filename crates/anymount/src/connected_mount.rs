@@ -1,9 +1,9 @@
-use crate::connector::with_guard;
 use crate::domain::{
     Authorization, ConfigRecordId, ConfigRepository, ConnectMountError,
     DisconnectMountError, LoadedConfig, Mount, SaveCredentialsError,
     StorageConnector, UnregisterMountError,
 };
+use crate::drivers::with_guard;
 use std::{io, sync::Arc, thread, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 

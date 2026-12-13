@@ -1,7 +1,6 @@
-use crate::connector::ConfiguredConnector;
-use std::rc::Rc;
-
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
+use std::rc::Rc;
 
 use crate::domain::{ConfigMetadata, Driver, Mount, MountError};
 use crate::test_utils::mocks::NoOpMount;

@@ -1,4 +1,4 @@
-use crate::connector::{ConfiguredConnector, OwnershipGuard, with_guard};
+use crate::drivers::{ConfiguredConnector, OwnershipGuard, with_guard};
 use std::{fmt, path::PathBuf, sync::Arc};
 
 use super::{
@@ -101,7 +101,7 @@ impl ConfigRecordId {
 /// ```
 ///
 /// ```compile_fail
-/// use anymount::{LoadedConfig, connector::ConfiguredConnector};
+/// use anymount::{LoadedConfig, drivers::ConfiguredConnector};
 ///
 /// fn replace(record: &mut LoadedConfig, connector: ConfiguredConnector) {
 ///     record.connector = connector;
@@ -118,7 +118,7 @@ impl ConfigRecordId {
 /// ```
 ///
 /// ```compile_fail
-/// use anymount::{Config, LoadedConfig, connector::ConfiguredConnector};
+/// use anymount::{Config, LoadedConfig, drivers::ConfiguredConnector};
 ///
 /// fn pair(config: Config, unrelated: ConfiguredConnector) {
 ///     LoadedConfig::new_owned(config, unrelated);

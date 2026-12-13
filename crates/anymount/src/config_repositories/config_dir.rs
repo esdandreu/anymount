@@ -1,4 +1,4 @@
-use crate::connector::OwnershipGuard;
+use crate::drivers::OwnershipGuard;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
