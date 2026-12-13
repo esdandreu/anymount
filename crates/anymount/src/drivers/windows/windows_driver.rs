@@ -1,6 +1,6 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
-use crate::drivers::ConfiguredConnector;
+use crate::drivers::OpenConnector;
 use crate::{
     domain::{ConfigMetadata, Driver, Mount, MountError},
     drivers::DriverConfig,
@@ -13,7 +13,7 @@ pub struct WindowsDriverConfig;
 
 #[typetag::serde(name = "windows")]
 impl DriverConfig for WindowsDriverConfig {
-    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
+    fn init(&self) -> Box<dyn Driver<OpenConnector>> {
         Box::new(WindowsDriver)
     }
 }
@@ -29,14 +29,14 @@ inventory::submit! {
 pub struct WindowsDriver;
 
 #[async_trait(?Send)]
-impl Driver<ConfiguredConnector> for WindowsDriver {
+impl Driver<OpenConnector> for WindowsDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        connector: ConfiguredConnector,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         let storage =
-            tokio::task::spawn_blocking(move || NativeStorage::open(connector))
+            tokio::task::spawn_blocking(move || NativeStorage::open(open))
                 .await
                 .map_err(|source| MountError::CannotMountAtPath {
                     path: config.path.clone(),

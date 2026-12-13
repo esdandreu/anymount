@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::app::MountConfig;
-use anymount::ConfigRepository;
 use anymount::connected_mount::ConnectedMount;
+use anymount::{ConfigRepository, LoadedConfig, config::ConfigRecordId};
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -15,7 +15,11 @@ pub trait MountService {
 }
 
 pub struct AnymountMountService {
-    repository: Arc<dyn ConfigRepository + Send + Sync>,
+    repository: Arc<
+        dyn ConfigRepository<Record = LoadedConfig, RecordId = ConfigRecordId>
+            + Send
+            + Sync,
+    >,
     active_mounts: HashMap<String, OwnedMount>,
 }
 
@@ -51,7 +55,12 @@ impl OwnedConnection {
 
 impl AnymountMountService {
     pub fn new(
-        repository: impl ConfigRepository + Send + Sync + 'static,
+        repository: impl ConfigRepository<
+            Record = LoadedConfig,
+            RecordId = ConfigRecordId,
+        > + Send
+        + Sync
+        + 'static,
     ) -> Self {
         Self {
             repository: Arc::new(repository),
@@ -153,9 +162,12 @@ mod tests {
 
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
-        Config, ConfigMetadata, ConfigRepository, LoadedConfig, MountError,
-        config::MountConfig, config_repositories::ConfigLookupError,
-        connected_mount::ConnectError, domain::Mount, storages::OneDriveConfig,
+        Config, ConfigLookupError, ConfigMetadata, ConfigRepository,
+        LoadedConfig, MountError,
+        config::{ConfigRecordId, MountConfig},
+        connected_mount::ConnectError,
+        domain::Mount,
+        storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;
     use ratatui::{Terminal, backend::TestBackend};
@@ -199,7 +211,10 @@ mod tests {
         }
     }
 
-    fn workspace_repository() -> impl ConfigRepository + Send + Sync {
+    fn workspace_repository()
+    -> impl ConfigRepository<Record = LoadedConfig, RecordId = ConfigRecordId>
+    + Send
+    + Sync {
         TestCatalog::new(vec![("workspace", "/workspace")]).repository()
     }
 
@@ -221,7 +236,12 @@ mod tests {
 
         fn repository(
             self: &Arc<Self>,
-        ) -> impl ConfigRepository + Send + Sync + use<> {
+        ) -> impl ConfigRepository<
+            Record = LoadedConfig,
+            RecordId = ConfigRecordId,
+        > + Send
+        + Sync
+        + use<> {
             let list = Arc::clone(self);
             let lookup = Arc::clone(self);
             MockConfigRepository(
