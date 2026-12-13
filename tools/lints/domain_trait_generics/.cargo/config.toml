@@ -1,0 +1,5 @@
+[unstable]
+build-dir-new-layout = false
+
+[target.'cfg(all())']
+rustflags = ["-C", "linker=dylint-link"]
