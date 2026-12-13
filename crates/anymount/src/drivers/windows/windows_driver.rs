@@ -1,7 +1,10 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
-use crate::domain::{Driver, DriverConfig, Mount, MountError};
 use crate::drivers::ConfiguredConnector;
+use crate::{
+    domain::{Driver, Mount, MountError},
+    drivers::DriverConfig,
+};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -12,13 +15,13 @@ pub struct WindowsDriverConfig;
 
 #[typetag::serde(name = "windows")]
 impl DriverConfig for WindowsDriverConfig {
-    fn init(&self) -> Box<dyn Driver> {
+    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
         Box::new(WindowsDriver)
     }
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    crate::drivers::DefaultDriverConfig {
         priority: 0,
         config: &WindowsDriverConfig,
     }
@@ -28,7 +31,7 @@ inventory::submit! {
 pub struct WindowsDriver;
 
 #[async_trait(?Send)]
-impl Driver for WindowsDriver {
+impl Driver<ConfiguredConnector> for WindowsDriver {
     async fn mount(
         &self,
         name: &str,
@@ -58,7 +61,7 @@ impl Driver for WindowsDriver {
 #[cfg(test)]
 mod tests {
     use super::{WindowsDriver, WindowsDriverConfig};
-    use crate::domain::DriverConfig;
+    use crate::drivers::DriverConfig;
 
     #[test]
     fn config_initializes_empty_driver() {

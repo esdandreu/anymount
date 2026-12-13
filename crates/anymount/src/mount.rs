@@ -1,5 +1,5 @@
-use crate::domain::{Config, Mount};
 use crate::drivers::{NoDefaultDriver, init_driver};
+use crate::{config::Config, domain::Mount};
 
 /// Creates a connector and mounts the selected configuration.
 ///
@@ -29,9 +29,8 @@ pub enum MountError {
 mod tests {
     use std::path::PathBuf;
 
-    use crate::domain::{Config, MountConfig};
+    use crate::config::{Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
-
     #[tokio::test]
     async fn mounts_with_an_explicit_driver() {
         let config = Config {

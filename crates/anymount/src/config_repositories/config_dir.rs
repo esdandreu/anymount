@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::domain::{Config, ConfigRepository};
+use crate::{config::Config, config_repositories::ConfigRepository};
 
 mod config_format;
 mod read_config;

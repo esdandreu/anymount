@@ -12,13 +12,17 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::domain::{
-    ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountError, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageConfig, StorageConnector, StoragePath,
-    UnregisterMountError, WriteFileError, WriteFileSession,
-};
 use crate::drivers::ConfiguredConnector;
+use crate::{
+    config::StorageConfig,
+    domain::{
+        ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
+        Driver, Mount, MountError, ReadDirError, ReadFileAtError,
+        StartWriteFileError, Storage, StorageConnector, StoragePath,
+        UnregisterMountError, WriteFileError, WriteFileSession,
+    },
+    drivers::DriverConfig,
+};
 use async_trait::async_trait;
 use futures::{
     StreamExt,
@@ -40,13 +44,13 @@ pub struct BrowserDriverConfig;
 
 #[typetag::serde(name = "browser")]
 impl DriverConfig for BrowserDriverConfig {
-    fn init(&self) -> Box<dyn Driver> {
+    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
         Box::new(BrowserDriver::default())
     }
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    crate::drivers::DefaultDriverConfig {
         priority: 0,
         config: &BrowserDriverConfig,
     }
@@ -222,7 +226,7 @@ impl std::fmt::Debug for BrowserDriver {
 }
 
 #[async_trait(?Send)]
-impl Driver for BrowserDriver {
+impl Driver<ConfiguredConnector> for BrowserDriver {
     async fn mount(
         &self,
         name: &str,
@@ -690,10 +694,13 @@ fn js_message(error: &JsValue) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use crate::domain::{Config, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
         get_default_driver_config,
+    };
+    use crate::{
+        config::{Config, MountConfig, StorageConfig},
+        domain::Storage,
     };
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsValue;
@@ -714,9 +721,9 @@ mod tests {
     #[wasm_bindgen_test]
     fn browser_driver_is_public_and_implements_driver() {
         let driver = BrowserDriver::default();
-        let _: &dyn crate::domain::Driver = &driver;
+        let _: &dyn crate::domain::Driver<crate::drivers::ConfiguredConnector> =
+            &driver;
     }
-
     #[wasm_bindgen_test]
     fn browser_driver_is_the_default() {
         let config =

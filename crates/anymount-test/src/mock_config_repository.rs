@@ -20,7 +20,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use anymount::{domain::MountConfig, storages::OneDriveConfig};
+    use anymount::{config::MountConfig, storages::OneDriveConfig};
 
     use super::{Config, ConfigRepository, MockConfigRepository};
 

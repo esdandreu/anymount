@@ -5,8 +5,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::config_format::ConfigFormat;
-use crate::domain::DriverConfig;
-use crate::domain::{Config, MountConfig, StorageConfig};
+use crate::config::{Config, MountConfig, StorageConfig};
+use crate::drivers::DriverConfig;
 
 pub fn read_config(path: &Path) -> Result<Config, ReadConfigError> {
     let name = path
