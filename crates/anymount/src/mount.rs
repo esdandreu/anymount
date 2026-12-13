@@ -7,14 +7,8 @@ use crate::drivers::{DriverInitError, init_driver};
 ///
 /// Propagates driver selection and mount errors.
 pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
-    let mount = &config.mount;
-    let storage = mount.storage.clone();
-    let identity = mount.name.clone();
-    let open = Box::new(move || {
-        crate::storages::create_connector(storage.as_ref(), identity)
-    });
     init_driver(config.driver.as_deref())?
-        .mount(&mount.name, &mount.path, open)
+        .mount(&config.mount)
         .await
         .map_err(MountError::from)
 }

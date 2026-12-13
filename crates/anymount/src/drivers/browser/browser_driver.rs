@@ -12,12 +12,12 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::domain::OpenConnector;
 use crate::domain::{
     ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountError, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageConfig, StorageConnector, StoragePath,
-    UnregisterMountError, WriteFileError, WriteFileSession,
+    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
+    StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
+    WriteFileSession,
 };
 use crate::drivers::DriverAdapter;
 use crate::storages::{StorageAdapter, StorageProvider};
@@ -236,13 +236,15 @@ impl std::fmt::Debug for BrowserDriver {
 impl Driver for BrowserDriver {
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
-        open: OpenConnector,
+        mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let storage = open()?.connect().await.map_err(|error| {
+        let connector = crate::storages::create_connector(
+            mount.storage.as_ref(),
+            mount.name.clone(),
+        )?;
+        let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
-                path: path.to_path_buf(),
+                path: mount.path.clone(),
                 message: error.to_string(),
             }
         })?;
@@ -254,8 +256,8 @@ impl Driver for BrowserDriver {
             .map(|storage| storage.handle.clone());
         let storage = Rc::from(storage);
         Ok(Box::new(self.register(
-            name.to_owned(),
-            path.to_path_buf(),
+            mount.name.clone(),
+            mount.path.clone(),
             storage,
             handle,
         )))
@@ -701,7 +703,7 @@ fn js_message(error: &JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use crate::drivers::{
         browser::BrowserDriverConfig, get_default_driver_config, init_driver,
@@ -830,13 +832,11 @@ mod tests {
         let driver =
             init_driver(Some(&BrowserDriverConfig)).expect("configured driver");
         let result = driver
-            .mount(
-                "workspace",
-                Path::new("workspace"),
-                Box::new(move || {
-                    create_connector(rejecting.as_ref(), "workspace".into())
-                }),
-            )
+            .mount(&MountConfig {
+                name: "workspace".into(),
+                path: "workspace".into(),
+                storage: rejecting,
+            })
             .await;
         assert!(
             matches!(result, Err(error) if error.to_string().contains("connector rejected"))
@@ -860,13 +860,11 @@ mod tests {
 
         let driver = init_driver(Some(&BrowserDriverConfig)).expect("driver");
         let mount = driver
-            .mount(
-                "other",
-                Path::new("other"),
-                Box::new(|| {
-                    create_connector(&EmptyStorageConfig, "other".to_owned())
-                }),
-            )
+            .mount(&MountConfig {
+                name: "other".into(),
+                path: "other".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
             .await
             .expect("mount");
         assert!(mount.is_connected());
@@ -875,13 +873,11 @@ mod tests {
         mount.connect().await.expect("reconnect");
         assert!(mount.is_connected());
         let second = driver
-            .mount(
-                "second",
-                Path::new("second"),
-                Box::new(|| {
-                    create_connector(&EmptyStorageConfig, "second".to_owned())
-                }),
-            )
+            .mount(&MountConfig {
+                name: "second".into(),
+                path: "second".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
             .await
             .expect("reuse initialized driver for a second mount");
         driver.unmount("other").await.expect("unmount");

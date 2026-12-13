@@ -1,6 +1,6 @@
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError, Storage,
-    StoragePath,
+    ConnectStorageError, DirEntry, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
 use futures::{
     Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
@@ -10,6 +10,7 @@ use std::{
     io::{self, Write},
     ops::Range,
     pin::Pin,
+    rc::Rc,
     sync::mpsc,
     task::{Context, Poll},
     thread::JoinHandle,
@@ -223,8 +224,26 @@ impl AsyncWrite for ChunkWriter {
 }
 
 impl NativeStorage {
-    pub fn open(
-        open: crate::domain::OpenConnector,
+    pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
+        let identity = config.name.clone();
+        let storage = config.storage.clone();
+        tokio::task::spawn_blocking(move || {
+            Self::open(move || {
+                crate::storages::create_connector(storage.as_ref(), identity)
+            })
+        })
+        .await
+        .map_err(|error| MountError::CannotMountAtPath {
+            path: config.path.clone(),
+            message: error.to_string(),
+        })?
+        .map_err(MountError::from)
+    }
+
+    fn open(
+        open: impl FnOnce() -> Result<Rc<dyn StorageConnector>, ConnectStorageError>
+        + Send
+        + 'static,
     ) -> Result<Self, ConnectStorageError> {
         Self::start(move || Box::pin(async move { open()?.connect().await }))
     }
@@ -758,7 +777,7 @@ mod tests {
 
     #[test]
     fn worker_serves_requests_from_a_local_connector() {
-        let worker = NativeStorage::open(Box::new(|| {
+        let worker = NativeStorage::open(|| {
             let mut storage = MockStorage::new();
             storage.expect_read_dir().returning(|_| {
                 Ok(vec![Box::new(TestDirEntry {
@@ -769,7 +788,7 @@ mod tests {
                 })])
             });
             Ok(std::rc::Rc::new(LocalStorageConnector::new(storage)))
-        }))
+        })
         .expect("open worker-local storage");
         let mut entries =
             worker.read_dir(StoragePath::root()).expect("list root");
@@ -778,18 +797,21 @@ mod tests {
             "worker-local"
         );
     }
-    #[test]
-    fn reports_initialization_failure() {
-        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
+    #[tokio::test]
+    async fn reports_initialization_failure() {
+        let storage = toml::from_str(
             "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
         )
         .expect("test config");
-        let result = NativeStorage::open(Box::new(move || {
-            crate::storages::create_connector(config.as_ref(), "test".into())
-        }));
+        let mount = MountConfig {
+            name: "test".into(),
+            path: "/tmp/test".into(),
+            storage,
+        };
+        let result = NativeStorage::open_mount(&mount).await;
         assert!(matches!(
             result,
-            Err(ConnectStorageError::Failed { message, .. }) if message == "unavailable"
+            Err(MountError::CannotConnectStorage(ConnectStorageError::Failed { message, .. })) if message == "unavailable"
         ));
     }
 }
