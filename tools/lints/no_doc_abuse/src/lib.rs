@@ -150,7 +150,6 @@ fn grandfathered_doc<'a>(
     let text = [
         ("crates/anymount-tui/src/lib.rs", " Provides the anymount terminal user interface."),
         ("crates/anymount-tui/src/tui.rs", " Configures and runs the terminal user interface."),
-        ("crates/anymount/src/domain/started_authorization.rs", " Defines storage authorization flows and errors."),
         ("crates/anymount/src/domain/storage/path.rs", " Defines validated storage-relative paths."),
         ("crates/anymount/src/drivers/browser/browser_driver.rs", " Implements the browser workspace driver using user-authorized directory handles."),
         ("crates/anymount/src/storages/onedrive.rs", " Implements OneDrive storage and authorization."),

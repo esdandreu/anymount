@@ -8,8 +8,10 @@ use std::{
     sync::Arc,
 };
 
-use crate::domain::{
-    ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
+use crate::{
+    config::LoadedConfig,
+    config_repositories::{ConfigLookupError, ConfigRepository},
+    domain::ConfigMetadata,
 };
 
 mod config_file;
@@ -197,7 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn oauth_mount_requires_repository_ownership() {
-        use crate::domain::{Config, MountConfig, StorageConfig};
+        use crate::config::{Config, MountConfig, StorageConfig};
         use crate::mount::MountError;
         use crate::test_utils::mocks::NoOpDriverConfig;
 

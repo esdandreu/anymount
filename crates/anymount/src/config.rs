@@ -1,9 +1,12 @@
+mod started_authorization;
+
+pub use started_authorization::{AuthStorageError, StartedAuthorization};
+
 use crate::drivers::{ConfiguredConnector, OwnershipGuard, with_guard};
 use std::{fmt, path::PathBuf, sync::Arc};
 
-use super::{
-    AuthStorageError, AuthorizationError, DriverConfig, StartedAuthorization,
-};
+use crate::domain::{AuthorizationError, ConfigMetadata};
+use crate::drivers::DriverConfig;
 
 pub struct Config {
     pub mount: MountConfig,
@@ -22,6 +25,7 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
     ///
     /// Use the same host-selected `identity` when resuming authorization.
     /// Clone the handle rather than creating another connector to share state.
+    /// Retain `ownership` during detached work that uses the record.
     ///
     /// # Errors
     ///
@@ -29,6 +33,7 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
     fn create_connector(
         &self,
         identity: String,
+        ownership: Option<OwnershipGuard>,
     ) -> Result<ConfiguredConnector, AuthorizationError>;
 
     fn kind(&self) -> &'static str {
@@ -48,13 +53,6 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
 }
 
 dyn_clone::clone_trait_object!(StorageConfig);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfigMetadata {
-    pub name: String,
-    pub path: PathBuf,
-    pub storage_type: String,
-}
 
 impl From<Config> for ConfigMetadata {
     fn from(config: Config) -> Self {
@@ -115,7 +113,8 @@ impl LoadedConfig {
         config: Config,
         identity: String,
     ) -> Result<Self, AuthorizationError> {
-        let connector = config.mount.storage.create_connector(identity)?;
+        let connector =
+            config.mount.storage.create_connector(identity, None)?;
         Ok(Self {
             config,
             connector,
@@ -135,8 +134,10 @@ impl LoadedConfig {
         identity: String,
         guard: OwnershipGuard,
     ) -> Result<Self, AuthorizationError> {
-        let connector = config.mount.storage.create_connector(identity)?;
-        connector.retain_ownership(Arc::clone(&guard));
+        let connector = config
+            .mount
+            .storage
+            .create_connector(identity, Some(Arc::clone(&guard)))?;
         Ok(Self {
             config,
             connector: with_guard(connector, guard),
@@ -164,7 +165,7 @@ impl LoadedConfig {
 
     pub async fn mount(
         &self,
-    ) -> Result<Box<dyn super::Mount>, crate::mount::MountError> {
+    ) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
         self.ensure_mount_ownership()?;
         let driver =
             crate::drivers::init_driver(self.config.driver.as_deref())?;
@@ -209,7 +210,7 @@ mod tests {
             serialized
         );
         let connector = cloned
-            .create_connector("fixture".to_owned())
+            .create_connector("fixture".to_owned(), None)
             .expect("create connector");
         assert!(matches!(
             connector.connect().await,

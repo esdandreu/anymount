@@ -129,7 +129,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/lib.rs"
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
-            "crates/anymount/src/domain/config.rs" => {
+            "crates/anymount/src/config.rs" => {
                 is_not_wasm(&predicate) || is_native_or_test(&predicate)
             }
             "crates/anymount/src/storages/onedrive.rs" => {
@@ -300,7 +300,7 @@ fn accepts_only_explicit_exceptions() {
     );
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/domain/config.rs"),
+            Path::new("crates/anymount/src/config.rs"),
             r#"#[cfg(any(not(target_arch = "wasm32"), test))] struct Owned;
                #[cfg(not(target_arch = "wasm32"))] fn load() {}
                #[cfg(any(target_arch = "wasm32", test))] struct Unexpected;"#

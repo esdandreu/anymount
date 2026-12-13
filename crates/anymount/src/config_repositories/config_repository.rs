@@ -1,4 +1,5 @@
-use super::{ConfigMetadata, LoadedConfig};
+use crate::config::LoadedConfig;
+use crate::domain::ConfigMetadata;
 
 pub trait ConfigRepository {
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_>;

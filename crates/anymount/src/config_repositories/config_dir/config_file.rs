@@ -4,8 +4,8 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::domain::DriverConfig;
-use crate::domain::{Config, MountConfig, StorageConfig};
+use crate::config::{Config, MountConfig, StorageConfig};
+use crate::drivers::DriverConfig;
 
 use super::config_format::ConfigFormat;
 
@@ -190,7 +190,7 @@ impl ReadConfigError {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::{config_repositories::ConfigDir, domain::ConfigRepository};
+    use crate::config_repositories::{ConfigDir, ConfigRepository};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;

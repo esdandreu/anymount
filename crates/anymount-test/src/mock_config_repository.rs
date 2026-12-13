@@ -1,5 +1,6 @@
 use anymount::{
-    ConfigMetadata, ConfigRepository, LoadedConfig, domain::ConfigLookupError,
+    ConfigMetadata, ConfigRepository, LoadedConfig,
+    config_repositories::ConfigLookupError,
 };
 
 #[derive(Debug)]
