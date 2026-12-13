@@ -7,13 +7,12 @@ pub use write_file_session::{WriteFileError, WriteFileSession};
 
 use std::{ops::Range, pin::Pin};
 
+use async_trait::async_trait;
 use futures::{Stream, io::AsyncWrite};
 
-use async_trait::async_trait;
+use super::{Authorization, AuthorizationError, DirEntry};
 
-use super::{Authorization, DirEntry};
-
-/// Opens storage handles that share a record's live provider state.
+/// Creates storage handles that share one record's live provider state.
 ///
 /// A connector can keep state on the thread that creates it.
 ///
@@ -42,16 +41,15 @@ pub trait StorageConnector {
         None
     }
 
-    /// Opens a storage connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns a provider error if storage cannot be opened.
+    /// Connects without starting sign-in or saving configuration.
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError>;
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectStorageError {
+    #[error("mount requires a credential persistence owner")]
+    CredentialPersistenceRequired,
+
     #[error("{kind} storage is not authenticated")]
     NotAuthenticated { kind: &'static str },
 
@@ -142,6 +140,8 @@ impl<T: Storage + ?Sized> Storage for Box<T> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadDirError {
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
     #[error("invalid storage path")]
     InvalidPath(#[from] InvalidStoragePath),
 
@@ -182,6 +182,8 @@ impl From<std::io::Error> for ReadDirError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadFileAtError {
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
     #[error("invalid storage path")]
     InvalidPath(#[from] InvalidStoragePath),
 
@@ -251,8 +253,7 @@ impl From<std::io::Error> for ReadFileAtError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::test_utils::mocks::NoOpStorage;
-
+    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpStorage};
     #[tokio::test(flavor = "current_thread")]
     async fn writes_are_unsupported_by_default() {
         let storage: Box<dyn Storage> = Box::new(NoOpStorage);
@@ -260,5 +261,11 @@ mod test {
             storage.start_write_file(StoragePath::root()).await,
             Err(StartWriteFileError::NotSupported)
         ));
+    }
+
+    #[test]
+    fn connector_has_no_authorization_by_default() {
+        let connector: &dyn StorageConnector = &EmptyStorageConfig;
+        assert!(connector.authorization().is_none());
     }
 }

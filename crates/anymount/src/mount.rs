@@ -1,37 +1,44 @@
-use crate::domain::{Config, Mount};
-use crate::drivers::{DriverInitError, init_driver};
+use crate::drivers::DriverInitError;
+use crate::{domain::Mount, loaded_config::LoadedConfig};
 
 /// Creates a connector and mounts the selected configuration.
 ///
 /// # Errors
 ///
 /// Propagates driver selection and mount errors.
-pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
-    let mount = &config.mount;
-    let storage = mount.storage.clone();
-    let identity = mount.name.clone();
-    let open = Box::new(move || {
-        crate::storages::create_connector(storage.as_ref(), identity)
-    });
-    init_driver(config.driver.as_deref())?
-        .mount(&mount.name, &mount.path, open)
-        .await
-        .map_err(MountError::from)
+pub async fn mount(
+    record: &LoadedConfig,
+) -> Result<Box<dyn Mount>, MountError> {
+    record.mount().await
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum MountError {
+    #[error("saved authorization requires an owned configuration")]
+    Unowned,
+
     #[error(transparent)]
     DriverSelection(#[from] DriverInitError),
 
     #[error("failed to mount: {0}")]
-    CannotMount(#[from] crate::domain::MountError),
+    CannotMount(crate::domain::MountError),
 }
 
+impl From<crate::domain::MountError> for MountError {
+    fn from(error: crate::domain::MountError) -> Self {
+        match error {
+            crate::domain::MountError::CannotConnectStorage(
+                crate::domain::ConnectStorageError::CredentialPersistenceRequired,
+            ) => Self::Unowned,
+            error => Self::CannotMount(error),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use super::LoadedConfig;
     use crate::domain::{Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
     #[tokio::test]
@@ -45,7 +52,9 @@ mod tests {
             },
         };
 
-        let mount = super::mount(&config).await.expect("mount should succeed");
+        let record = LoadedConfig::new(config, "workspace".to_owned())
+            .expect("open storage session");
+        let mount = super::mount(&record).await.expect("mount should succeed");
 
         assert_eq!(mount.name(), "no-op");
     }

@@ -1,8 +1,7 @@
 use async_trait::async_trait;
-use std::path::Path;
 
 use crate::domain::OpenConnector;
-use crate::domain::{Driver, Mount, MountError};
+use crate::domain::{ConfigMetadata, Driver, Mount, MountError};
 use crate::test_utils::mocks::NoOpMount;
 
 pub struct NoOpDriver;
@@ -11,8 +10,7 @@ pub struct NoOpDriver;
 impl Driver for NoOpDriver {
     async fn mount(
         &self,
-        _name: &str,
-        _path: &Path,
+        _config: &ConfigMetadata,
         open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         open()?;

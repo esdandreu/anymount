@@ -1,8 +1,11 @@
+use crate::drivers::OwnershipGuard;
 use crate::{
-    domain::{ConnectStorageError, Storage, StorageConfig, StorageConnector},
+    domain::{
+        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+        StorageConnector,
+    },
     storages::StorageProvider,
 };
-use std::rc::Rc;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CannotConnectStorageConfig {
@@ -17,8 +20,12 @@ inventory::submit! {
 }
 
 impl StorageProvider for CannotConnectStorageConfig {
-    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
-        Rc::new(self.clone())
+    fn create_connector(
+        &self,
+        _identity: String,
+        _ownership: Option<OwnershipGuard>,
+    ) -> Result<std::rc::Rc<dyn StorageConnector>, AuthorizationError> {
+        Ok(std::rc::Rc::new(self.clone()))
     }
 }
 

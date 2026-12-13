@@ -2,12 +2,12 @@ use crate::domain::OpenConnector;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use crate::{
-    domain::{Driver, DriverConfig, Mount, MountError},
+    domain::{ConfigMetadata, Driver, DriverConfig, Mount, MountError},
     drivers::DriverAdapter,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 pub struct FuseDriverConfig;
@@ -37,10 +37,11 @@ pub struct FuseDriver;
 impl Driver for FuseDriver {
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
+        config: &ConfigMetadata,
         open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
+        let name = &config.name;
+        let path = &config.path;
         let storage = tokio::task::spawn_blocking(move || {
             super::native_storage::NativeStorage::open(open)
         })

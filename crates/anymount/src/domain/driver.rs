@@ -1,20 +1,18 @@
 use async_trait::async_trait;
-use std::{
-    any::Any,
-    path::{Path, PathBuf},
-    rc::Rc,
-};
+use std::{any::Any, path::PathBuf, rc::Rc};
 
-use super::{ConnectStorageError, Mount, StorageConnector};
+use super::{ConfigMetadata, ConnectStorageError, Mount, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
 pub trait Driver {
     /// Registers a mount using the configured storage.
+    ///
+    /// Drivers must keep the connector until callbacks and background
+    /// work have drained, and release it before reporting disconnect complete.
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
+        config: &ConfigMetadata,
         open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError>;
     /// Unregisters a mount. No-op if the mount is not registered.
@@ -62,11 +60,9 @@ mod tests {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|name, path, _| {
-                name == "test" && path == Path::new("/tmp/test")
-            })
+            .withf(|config, _| config.name == "test")
             .times(1)
-            .returning(|_, _, _| {
+            .returning(|_, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -76,12 +72,9 @@ mod tests {
             .times(1)
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
+        let config = metadata("test");
         let mount = driver
-            .mount(
-                "test",
-                Path::new("/tmp/test"),
-                Box::new(|| Ok(Rc::new(EmptyStorageConfig))),
-            )
+            .mount(&config, Box::new(|| Ok(Rc::new(EmptyStorageConfig))))
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");
@@ -91,5 +84,13 @@ mod tests {
             .unmount(mount.name())
             .await
             .expect("unmount should succeed");
+    }
+
+    fn metadata(name: &str) -> ConfigMetadata {
+        ConfigMetadata {
+            name: name.to_owned(),
+            path: PathBuf::from("/"),
+            storage_type: "empty".to_owned(),
+        }
     }
 }

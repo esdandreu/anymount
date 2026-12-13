@@ -2,12 +2,11 @@ use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
 use crate::domain::OpenConnector;
 use crate::{
-    domain::{Driver, DriverConfig, Mount, MountError},
+    domain::{ConfigMetadata, Driver, DriverConfig, Mount, MountError},
     drivers::DriverAdapter,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 /// Configuration for the Windows CloudFilter driver.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
@@ -38,21 +37,20 @@ pub struct WindowsDriver;
 impl Driver for WindowsDriver {
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
+        config: &ConfigMetadata,
         open: OpenConnector,
-    ) -> std::result::Result<Box<dyn Mount>, MountError> {
+    ) -> Result<Box<dyn Mount>, MountError> {
         let storage =
             tokio::task::spawn_blocking(move || NativeStorage::open(open))
                 .await
                 .map_err(|source| MountError::CannotMountAtPath {
-                    path: path.to_path_buf(),
+                    path: config.path.clone(),
                     message: source.to_string(),
                 })??;
-        WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
+        WindowsMount::new(config.name.clone(), config.path.clone(), storage)
             .map(|mount| Box::new(mount) as Box<dyn Mount>)
             .map_err(|source| MountError::CannotMountAtPath {
-                path: path.to_path_buf(),
+                path: config.path.clone(),
                 message: source.to_string(),
             })
     }

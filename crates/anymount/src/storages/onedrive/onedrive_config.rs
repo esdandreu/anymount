@@ -1,16 +1,18 @@
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
-use std::{rc::Rc, sync::Arc};
-
+use crate::drivers::OwnershipGuard;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, SystemTime};
+use std::{path::PathBuf, sync::Arc};
 use thiserror::Error;
 
 use super::authorization::OneDriveAuthorization;
 use super::token_source::{self, OneDriveTokenSource, jwt_expires_at};
 use super::{DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, OneDriveStorage, UreqHttpGet};
 use crate::{
-    domain::{ConnectStorageError, Storage, StorageConfig, StorageConnector},
+    domain::{
+        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+        StorageConnector,
+    },
     storages::{AuthStorageError, StartedAuthorization, StorageProvider},
 };
 
@@ -126,8 +128,15 @@ inventory::submit! {
 }
 
 impl StorageProvider for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
-        Rc::new(OneDriveConnector::new(self.clone()))
+    fn create_connector(
+        &self,
+        _identity: String,
+        _ownership: Option<OwnershipGuard>,
+    ) -> std::result::Result<
+        std::rc::Rc<dyn StorageConnector>,
+        AuthorizationError,
+    > {
+        Ok(std::rc::Rc::new(OneDriveConnector::new(self.clone())))
     }
     fn start_authorization(
         self: Box<Self>,
@@ -209,7 +218,7 @@ endpoint = "https://graph.microsoft.com/v1.0"
         .expect("deserialize OneDrive config");
 
         let connector =
-            create_connector(config.as_ref(), "workspace".to_owned())
+            create_connector(config.as_ref(), "workspace".to_owned(), None)
                 .expect("create OneDrive connector");
         assert!(matches!(
             connector.connect().await,

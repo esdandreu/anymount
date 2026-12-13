@@ -1,9 +1,13 @@
-use std::any::{Any, TypeId};
+use std::{
+    any::{Any, TypeId},
+    rc::Rc,
+    sync::Arc,
+};
 
 use super::get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
-use crate::domain::{Driver, DriverConfig};
+use crate::domain::{Driver, DriverConfig, StorageConnector};
 
 /// Initializes the configured driver or the default driver.
 ///
@@ -37,6 +41,41 @@ pub enum DriverInitError {
     /// The chosen configuration has no registered driver adapter.
     #[error("no driver adapter is registered for {kind}")]
     UnregisteredAdapter { kind: &'static str },
+}
+
+/// Keeps a native record's lease alive during detached provider work.
+pub type OwnershipGuard = Arc<dyn Send + Sync>;
+
+/// Holds `guard` until this connector handle is released.
+pub fn with_guard(
+    connector: Rc<dyn StorageConnector>,
+    guard: OwnershipGuard,
+) -> Rc<dyn StorageConnector> {
+    Rc::new(GuardedConnector {
+        connector,
+        _guard: guard,
+    })
+}
+
+struct GuardedConnector {
+    connector: Rc<dyn StorageConnector>,
+    _guard: OwnershipGuard,
+}
+
+#[async_trait::async_trait(?Send)]
+impl StorageConnector for GuardedConnector {
+    fn authorization(&self) -> Option<&dyn crate::domain::Authorization> {
+        self.connector.authorization()
+    }
+
+    async fn connect(
+        &self,
+    ) -> Result<
+        Box<dyn crate::domain::Storage>,
+        crate::domain::ConnectStorageError,
+    > {
+        self.connector.connect().await
+    }
 }
 
 /// Registers runtime construction for a concrete driver configuration.

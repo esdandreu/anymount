@@ -1,11 +1,17 @@
-use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError, Storage,
-    StoragePath,
+#[cfg(test)]
+use crate::test_utils::mocks::ConnectOnce;
+use crate::{
+    domain::OpenConnector,
+    domain::{
+        ConnectStorageError, DirEntry, DirStream, ReadDirError,
+        ReadFileAtError, Storage, StoragePath,
+    },
 };
 use futures::{
-    Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
-    stream::FuturesUnordered,
+    Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
 };
+#[cfg(test)]
+use std::rc::Rc;
 use std::{
     io::{self, Write},
     ops::Range,
@@ -31,16 +37,14 @@ impl Drop for StorageWorker {
     }
 }
 
+type DirRequest = mpsc::Sender<Option<Result<Box<dyn DirEntry>, ReadDirError>>>;
+
 enum Request {
     ReadDir(
         StoragePath,
         mpsc::Sender<
             Result<
-                tokio::sync::mpsc::UnboundedSender<
-                    mpsc::Sender<
-                        Option<Result<Box<dyn DirEntry>, ReadDirError>>,
-                    >,
-                >,
+                tokio::sync::mpsc::UnboundedSender<DirRequest>,
                 ReadDirError,
             >,
         >,
@@ -53,35 +57,16 @@ enum Request {
     ),
 }
 
-async fn handle_request(storage: &dyn Storage, request: Request) {
+async fn handle_request(
+    storage: &dyn Storage,
+    request: Request,
+) -> Option<(DirStream, tokio::sync::mpsc::UnboundedReceiver<DirRequest>)> {
     match request {
         Request::ReadDir(path, reply) => match storage.read_dir(path).await {
-            Ok(mut entries) => {
-                let (next, mut requests) = tokio::sync::mpsc::unbounded_channel::<
-                    mpsc::Sender<
-                        Option<Result<Box<dyn DirEntry>, ReadDirError>>,
-                    >,
-                >();
+            Ok(entries) => {
+                let (next, requests) = tokio::sync::mpsc::unbounded_channel();
                 if reply.send(Ok(next)).is_ok() {
-                    tokio::task::spawn_local(async move {
-                        while let Some(reply) = requests.recv().await {
-                            let item = entries.next().await.map(|result| {
-                                result.and_then(|entry| {
-                                    if entry.size().is_none()
-                                        || entry.accessed().is_none()
-                                    {
-                                        Err(ReadDirError::NotSupported)
-                                    } else {
-                                        Ok(entry)
-                                    }
-                                })
-                            });
-                            let done = !matches!(item, Some(Ok(_)));
-                            if reply.send(item).is_err() || done {
-                                break;
-                            }
-                        }
-                    });
+                    return Some((entries, requests));
                 }
             }
             Err(error) => {
@@ -96,7 +81,7 @@ async fn handle_request(storage: &dyn Storage, request: Request) {
             };
             let result = tokio::select! {
                 biased;
-                _ = cancelled => return,
+                _ = cancelled => return None,
                 result = storage.read_file_at(path, &mut writer, range) => result,
             };
             let result = result.and_then(|count| {
@@ -111,6 +96,55 @@ async fn handle_request(storage: &dyn Storage, request: Request) {
             let _ = writer.sender.send(RangeResponse::Done(result)).await;
         }
     }
+    None
+}
+
+async fn serve_directory(
+    mut entries: DirStream,
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<DirRequest>,
+) {
+    while let Some(reply) = requests.recv().await {
+        let item = entries.next().await.map(|result| {
+            result.and_then(|entry| {
+                if entry.size().is_none() || entry.accessed().is_none() {
+                    Err(ReadDirError::NotSupported)
+                } else {
+                    Ok(entry)
+                }
+            })
+        });
+        let done = !matches!(item, Some(Ok(_)));
+        if reply.send(item).is_err() || done {
+            break;
+        }
+    }
+}
+
+async fn serve_requests(
+    storage: Box<dyn Storage>,
+    mut receiver: tokio::sync::mpsc::Receiver<Request>,
+) {
+    const MAX_ACTIVE_REQUESTS: usize = 4;
+    let mut accepting = true;
+    let mut active = FuturesUnordered::new();
+    let mut directories = FuturesUnordered::new();
+    while accepting || !active.is_empty() {
+        tokio::select! {
+            Some(directory) = active.next(), if !active.is_empty() => {
+                if let Some((entries, requests)) = directory {
+                    directories.push(serve_directory(entries, requests));
+                }
+            }
+            _ = directories.next(), if !directories.is_empty() => {}
+            request = receiver.recv(), if accepting && active.len() < MAX_ACTIVE_REQUESTS => {
+                if let Some(request) = request {
+                    active.push(handle_request(storage.as_ref(), request));
+                } else {
+                    accepting = false;
+                }
+            }
+        }
+    }
 }
 
 enum RangeResponse {
@@ -118,9 +152,7 @@ enum RangeResponse {
     Done(Result<u64, ReadFileAtError>),
 }
 struct NativeDir {
-    requests: tokio::sync::mpsc::UnboundedSender<
-        mpsc::Sender<Option<Result<Box<dyn DirEntry>, ReadDirError>>>,
-    >,
+    requests: tokio::sync::mpsc::UnboundedSender<DirRequest>,
     done: bool,
 }
 
@@ -223,33 +255,8 @@ impl AsyncWrite for ChunkWriter {
 }
 
 impl NativeStorage {
-    pub fn open(
-        open: crate::domain::OpenConnector,
-    ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open()?.connect().await }))
-    }
-
-    #[cfg(test)]
-    pub fn from_factory<
-        T: crate::domain::Storage + 'static,
-        F: FnOnce() -> T + Send + 'static,
-    >(
-        factory: F,
-    ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || {
-            Box::pin(async move { Ok(Box::new(factory()) as Box<dyn Storage>) })
-        })
-    }
-
-    fn start<F>(factory: F) -> Result<Self, ConnectStorageError>
-    where
-        F: FnOnce() -> LocalBoxFuture<
-                'static,
-                Result<Box<dyn Storage>, ConnectStorageError>,
-            > + Send
-            + 'static,
-    {
-        let (requests, mut receiver) = tokio::sync::mpsc::channel(16);
+    pub fn open(open: OpenConnector) -> Result<Self, ConnectStorageError> {
+        let (requests, receiver) = tokio::sync::mpsc::channel(16);
         let (started, ready) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
             .name("anymount-storage".to_owned())
@@ -270,30 +277,26 @@ impl NativeStorage {
                             return;
                         }
                     };
-                let local = tokio::task::LocalSet::new();
-                local.block_on(&runtime, async move {
-                    let storage = match factory().await {
-                        Ok(storage) => {
-                            let _ = started.send(Ok(()));
-                            storage
-                        }
+                tokio::task::LocalSet::new().block_on(&runtime, async move {
+                    let connector = match open() {
+                        Ok(connector) => connector,
                         Err(error) => {
                             let _ = started.send(Err(error));
                             return;
                         }
                     };
-                    const MAX_ACTIVE_REQUESTS: usize = 4;
-                    let mut active = FuturesUnordered::new();
-                    loop {
-                        tokio::select! {
-                            _ = active.next(), if !active.is_empty() => {}
-                            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
-                                let Some(request) = request else { break };
-                                active.push(handle_request(storage.as_ref(), request));
-                            }
+                    match connector.connect().await {
+                        Ok(storage) => {
+                            let _ = started.send(Ok(()));
+                            serve_requests(storage, receiver).await;
+                        }
+                        Err(error) => {
+                            let _ = started.send(Err(error));
                         }
                     }
-                    while active.next().await.is_some() {}
+                    if let Some(auth) = connector.authorization() {
+                        auth.settle_renewal().await;
+                    }
                 });
             })
             .map_err(|error| ConnectStorageError::Failed {
@@ -309,6 +312,22 @@ impl NativeStorage {
             _worker: StorageWorker(Some(worker)),
         })
     }
+
+    #[cfg(test)]
+    pub fn from_factory<
+        T: Storage + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    >(
+        factory: F,
+    ) -> Result<Self, ConnectStorageError> {
+        Self::open(Box::new(move || {
+            let connector = Rc::new(ConnectOnce::new(move || async move {
+                Ok(Box::new(factory()) as Box<dyn Storage>)
+            }));
+            Ok(connector)
+        }))
+    }
+
     pub fn read_dir(
         &self,
         path: StoragePath,
@@ -407,8 +426,7 @@ impl NativeStorage {
 mod tests {
     use super::*;
     use crate::test_utils::mocks::{
-        GatedDropStorage, GatedReadStorage, LocalStorageConnector, MockStorage,
-        TestDirEntry,
+        GatedDropStorage, GatedReadStorage, MockStorage, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -697,20 +715,28 @@ mod tests {
 
     #[test]
     fn worker_owns_non_send_state() {
-        let storage = NativeStorage::from_factory(|| {
-            let counter = std::rc::Rc::new(std::cell::Cell::new(0));
-            let mut storage = MockStorage::new();
-            storage.expect_read_dir().returning_st(move |_| {
-                counter.set(counter.get() + 1);
-                Ok(vec![Box::new(TestDirEntry {
-                    name: counter.get().to_string(),
-                    is_directory: false,
-                    size: Some(0),
-                    accessed: Some(SystemTime::UNIX_EPOCH),
-                })])
+        let storage = NativeStorage::open(Box::new(|| {
+            let counter = Rc::new(std::cell::Cell::new(0));
+            let setup_counter = Rc::clone(&counter);
+            let setup = tokio::task::spawn_local(async move {
+                setup_counter.set(40);
             });
-            storage
-        })
+            let connector = Rc::new(ConnectOnce::new(move || async move {
+                setup.await.expect("initialize local state");
+                let mut storage = MockStorage::new();
+                storage.expect_read_dir().returning_st(move |_| {
+                    counter.set(counter.get() + 1);
+                    Ok(vec![Box::new(TestDirEntry {
+                        name: counter.get().to_string(),
+                        is_directory: false,
+                        size: Some(0),
+                        accessed: Some(SystemTime::UNIX_EPOCH),
+                    })])
+                });
+                Ok(Box::new(storage) as Box<dyn Storage>)
+            }));
+            Ok(connector)
+        }))
         .expect("create worker");
         let first = storage
             .read_dir(StoragePath::root())
@@ -724,8 +750,8 @@ mod tests {
             .next()
             .expect("second entry")
             .expect("entry succeeds");
-        assert_eq!(first.file_name(), "1");
-        assert_eq!(second.file_name(), "2");
+        assert_eq!(first.file_name(), "41");
+        assert_eq!(second.file_name(), "42");
     }
 
     #[test]
@@ -757,35 +783,15 @@ mod tests {
     }
 
     #[test]
-    fn worker_serves_requests_from_a_local_connector() {
-        let worker = NativeStorage::open(Box::new(|| {
-            let mut storage = MockStorage::new();
-            storage.expect_read_dir().returning(|_| {
-                Ok(vec![Box::new(TestDirEntry {
-                    name: "worker-local".into(),
-                    is_directory: false,
-                    size: Some(0),
-                    accessed: Some(SystemTime::UNIX_EPOCH),
-                })])
-            });
-            Ok(std::rc::Rc::new(LocalStorageConnector::new(storage)))
-        }))
-        .expect("open worker-local storage");
-        let mut entries =
-            worker.read_dir(StoragePath::root()).expect("list root");
-        assert_eq!(
-            entries.next().unwrap().unwrap().file_name(),
-            "worker-local"
-        );
-    }
-    #[test]
     fn reports_initialization_failure() {
-        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
-            "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
-        )
-        .expect("test config");
-        let result = NativeStorage::open(Box::new(move || {
-            crate::storages::create_connector(config.as_ref(), "test".into())
+        let result = NativeStorage::open(Box::new(|| {
+            let connector = Rc::new(ConnectOnce::new(|| async {
+                Err(ConnectStorageError::Failed {
+                    kind: "test",
+                    message: "unavailable".into(),
+                })
+            }));
+            Ok(connector)
         }));
         assert!(matches!(
             result,

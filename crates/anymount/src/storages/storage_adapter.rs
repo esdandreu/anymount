@@ -3,17 +3,29 @@ use std::{
     rc::Rc,
 };
 
-use crate::domain::{ConnectStorageError, StorageConfig, StorageConnector};
+use crate::{
+    domain::{AuthorizationError, StorageConfig, StorageConnector},
+    drivers::OwnershipGuard,
+};
 
 use super::{AuthStorageError, StartedAuthorization};
 
 /// Supplies runtime behavior for a saved storage configuration.
 pub trait StorageProvider: StorageConfig {
-    /// Creates a connector for the host's stable record `identity`.
+    /// Creates a connector with independent live state for a saved record.
     ///
-    /// Clone the returned handle rather than creating another connector to
-    /// share live state.
-    fn create_connector(&self, identity: String) -> Rc<dyn StorageConnector>;
+    /// Use the same host-selected `identity` when resuming authorization.
+    /// Clone the handle rather than creating another connector to share state.
+    /// Retain `ownership` during detached work that uses the record.
+    ///
+    /// # Errors
+    ///
+    /// Returns a setup error when the provider cannot use this configuration.
+    fn create_connector(
+        &self,
+        identity: String,
+        ownership: Option<OwnershipGuard>,
+    ) -> Result<Rc<dyn StorageConnector>, AuthorizationError>;
 
     /// Starts authorization for this storage configuration.
     ///
@@ -27,7 +39,12 @@ pub trait StorageProvider: StorageConfig {
     }
 }
 
-type CreateConnector = fn(&dyn Any, String) -> Rc<dyn StorageConnector>;
+type CreateConnector =
+    fn(
+        &dyn Any,
+        String,
+        Option<OwnershipGuard>,
+    ) -> Result<Rc<dyn StorageConnector>, AuthorizationError>;
 type StartAuthorization =
     fn(Box<dyn Any>) -> Result<Box<dyn StartedAuthorization>, AuthStorageError>;
 
@@ -44,10 +61,10 @@ impl StorageAdapter {
     pub const fn new<T: StorageProvider>() -> Self {
         Self {
             type_id: TypeId::of::<T>(),
-            create_connector: |config, identity| {
+            create_connector: |config, identity, ownership| {
                 let config =
                     config.downcast_ref::<T>().expect("adapter type matches");
-                config.create_connector(identity)
+                config.create_connector(identity, ownership)
             },
             start_authorization: |config| {
                 let config =
@@ -71,17 +88,15 @@ fn find_adapter(config: &dyn Any) -> Option<&'static StorageAdapter> {
 ///
 /// # Errors
 ///
-/// Returns an error if no adapter is registered for the configuration type.
+/// Returns a setup error if no adapter is registered for the configuration type,
+/// or propagates a provider error.
 pub fn create_connector(
     config: &dyn StorageConfig,
     identity: String,
-) -> Result<Rc<dyn StorageConnector>, ConnectStorageError> {
-    let adapter =
-        find_adapter(config).ok_or_else(|| ConnectStorageError::Failed {
-            kind: config.kind(),
-            message: "no storage adapter is registered".into(),
-        })?;
-    Ok((adapter.create_connector)(config, identity))
+    ownership: Option<OwnershipGuard>,
+) -> Result<Rc<dyn StorageConnector>, AuthorizationError> {
+    let adapter = find_adapter(config).ok_or(AuthorizationError::Setup)?;
+    (adapter.create_connector)(config, identity, ownership)
 }
 
 /// Starts authorization through the registered storage provider.
