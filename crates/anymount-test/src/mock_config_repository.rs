@@ -1,7 +1,7 @@
 use anymount::{
-    ConfigMetadata, ConfigRepository, LoadedConfig,
-    config::ConfigRecordId,
-    config_repositories::{ConfigLookupError, SaveCredentialsError},
+    ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
+    SaveCredentialsError, config::ConfigRecordId,
+    domain::RecordCredentialUpdate,
 };
 
 #[derive(Debug)]
@@ -15,6 +15,9 @@ where
     I: IntoIterator<Item = ConfigMetadata>,
     I::IntoIter: 'static,
 {
+    type Record = LoadedConfig;
+    type RecordId = ConfigRecordId;
+
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         Box::new((self.0)().into_iter())
     }
@@ -25,7 +28,7 @@ where
 
     async fn save_credentials(
         &self,
-        _: &ConfigRecordId,
+        _: RecordCredentialUpdate<ConfigRecordId>,
     ) -> Result<Option<u64>, SaveCredentialsError> {
         Err(SaveCredentialsError)
     }

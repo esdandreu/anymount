@@ -3,7 +3,7 @@ use crate::config_repositories::ConfigDir;
 use crate::storages::onedrive::FakeOAuthRuntime;
 use crate::test_utils::observed_config_repository::ObservedConfigRepository;
 use crate::{
-    config_repositories::{ConfigLookupError, SaveCredentialsError},
+    domain::{ConfigLookupError, SaveCredentialsError},
     domain::{Storage, StoragePath},
 };
 use futures::StreamExt;
@@ -18,7 +18,14 @@ const ORIGINAL: &str = r#"{
                 "refresh_token": "old-refresh", "expires_at": 1}
 }"#;
 
-fn load(path: &Path) -> (LoadedConfig, ConfigDir, FakeOAuthRuntime) {
+fn load(
+    path: &Path,
+) -> (
+    LoadedConfig,
+    ConfigDir,
+    FakeOAuthRuntime,
+    Arc<crate::storages::onedrive::OneDriveConnector>,
+) {
     fs::write(path, ORIGINAL).expect("write configuration");
     let repository = ConfigDir::new(path.parent().expect("directory").into());
     let config: Value = serde_json::from_str(ORIGINAL).expect("json");
@@ -36,9 +43,9 @@ fn load(path: &Path) -> (LoadedConfig, ConfigDir, FakeOAuthRuntime) {
             .expect("session"),
     );
     let record = repository
-        .load_test_record(path.into(), connector)
+        .load_test_record(path.into(), connector.clone())
         .expect("load record with test connector");
-    (record, repository, protocol)
+    (record, repository, protocol, connector)
 }
 
 fn refresh(protocol: &FakeOAuthRuntime, token: &str) {
@@ -68,7 +75,7 @@ async fn read_root(storage: &dyn Storage) {
 async fn saves_catch_up_without_blocking_reads() {
     let directory = tempdir().expect("directory");
     let path = directory.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let (repository, outcomes) = ObservedConfigRepository::new(repository);
     let (started, release) = repository.pause_next_save();
     refresh(&protocol, "first");
@@ -82,17 +89,21 @@ async fn saves_catch_up_without_blocking_reads() {
         .await
         .expect("host connection");
     let release = release;
-    let storage = record.connector().connect().await.expect("storage");
-    read_root(storage.as_ref()).await;
+    let storage = connector.connect().expect("storage");
+    read_root(&storage).await;
     assert_eq!(
         started.recv_timeout(TIMEOUT).expect("first save started"),
         1
     );
-    read_root(storage.as_ref()).await;
+    read_root(&storage).await;
     assert!(outcomes.try_recv().is_err());
     release.send(()).expect("release save");
     assert_eq!(
         outcomes.recv_timeout(TIMEOUT).expect("first save"),
+        (1, Ok(()))
+    );
+    assert_eq!(
+        outcomes.recv_timeout(TIMEOUT).expect("newest save"),
         (2, Ok(()))
     );
     let saved: Value =
@@ -107,7 +118,7 @@ async fn failed_save_leaves_storage_usable_and_retries_before_host_exit() {
     for exit in ["disconnect", "unregister", "drop"] {
         let directory = tempdir().expect("directory");
         let path = directory.path().join("drive.json");
-        let (record, repository, protocol) = load(&path);
+        let (record, repository, protocol, connector) = load(&path);
         let (repository, outcomes) = ObservedConfigRepository::new(repository);
         refresh(&protocol, "renewed");
         protocol.push_json(200, json!({"value": []}));
@@ -116,13 +127,13 @@ async fn failed_save_leaves_storage_usable_and_retries_before_host_exit() {
         let mut host = ConnectedMount::connect(&record, Arc::new(repository))
             .await
             .expect("host connection");
-        let storage = record.connector().connect().await.expect("storage");
-        read_root(storage.as_ref()).await;
+        let storage = connector.connect().expect("storage");
+        read_root(&storage).await;
         assert_eq!(
             outcomes.recv_timeout(TIMEOUT).expect("background save"),
             (1, Err(SaveCredentialsError))
         );
-        read_root(storage.as_ref()).await;
+        read_root(&storage).await;
         fs::write(&path, ORIGINAL).expect("repair persistence");
         match exit {
             "disconnect" => host.disconnect().await.expect("disconnect"),
@@ -148,7 +159,7 @@ async fn failed_save_leaves_storage_usable_and_retries_before_host_exit() {
 async fn final_save_failure_keeps_owner_for_retry() {
     let directory = tempdir().expect("directory");
     let path = directory.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let contender = repository.clone();
     let (repository, outcomes) = ObservedConfigRepository::new(repository);
     refresh(&protocol, "renewed");
@@ -157,9 +168,10 @@ async fn final_save_failure_keeps_owner_for_retry() {
     let mut host = ConnectedMount::connect(&record, Arc::new(repository))
         .await
         .expect("host connection");
-    let storage = record.connector().connect().await.expect("storage");
-    read_root(storage.as_ref()).await;
+    let storage = connector.connect().expect("storage");
+    read_root(&storage).await;
     drop(storage);
+    drop(connector);
     drop(record);
     assert_eq!(
         outcomes.recv_timeout(TIMEOUT).expect("background save"),
@@ -174,7 +186,7 @@ async fn final_save_failure_keeps_owner_for_retry() {
     assert!(!host.is_connected());
     assert!(matches!(
         contender.find("drive"),
-        Err(crate::config_repositories::ConfigLookupError::Busy)
+        Err(crate::domain::ConfigLookupError::Busy)
     ));
 
     fs::write(&path, ORIGINAL).expect("repair persistence");
@@ -193,7 +205,7 @@ async fn final_save_failure_keeps_owner_for_retry() {
 async fn cancelled_disconnect_retains_failed_drain_for_retry() {
     let directory = tempdir().expect("directory");
     let path = directory.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let (repository, outcomes) = ObservedConfigRepository::new(repository);
     let repository = Arc::new(repository);
     refresh(&protocol, "renewed");
@@ -202,8 +214,8 @@ async fn cancelled_disconnect_retains_failed_drain_for_retry() {
     let mut host = ConnectedMount::connect(&record, repository.clone())
         .await
         .expect("host connection");
-    let storage = record.connector().connect().await.expect("storage");
-    read_root(storage.as_ref()).await;
+    let storage = connector.connect().expect("storage");
+    read_root(&storage).await;
     assert_eq!(
         outcomes.recv_timeout(TIMEOUT).expect("background save"),
         (1, Err(SaveCredentialsError))
@@ -215,26 +227,16 @@ async fn cancelled_disconnect_retains_failed_drain_for_retry() {
             .is_err()
     );
     assert_eq!(started.recv_timeout(TIMEOUT).expect("drain started"), 1);
-    let (reply, result) = oneshot::channel();
-    host.watch
-        .as_ref()
-        .expect("watch")
-        .stop
-        .as_ref()
-        .expect("stop sender")
-        .send(reply)
-        .expect("worker running");
     release.send(()).expect("release drain");
     assert_eq!(
-        result.await.expect("drain result"),
-        Err(SaveCredentialsError)
+        outcomes.recv_timeout(TIMEOUT).expect("drain result"),
+        (1, Err(SaveCredentialsError))
     );
-
-    fs::write(&path, ORIGINAL).expect("repair persistence");
     assert!(matches!(
         host.disconnect().await,
         Err(DisconnectError::Save(_))
     ));
+    fs::write(&path, ORIGINAL).expect("repair persistence");
     host.disconnect().await.expect("retry final save");
     let saved: Value =
         serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
@@ -245,18 +247,19 @@ async fn cancelled_disconnect_retains_failed_drain_for_retry() {
 async fn disconnect_waits_for_abandoned_rotation_and_keeps_registration() {
     let directory = tempdir().expect("directory");
     let path = directory.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let response = protocol.defer_response();
     let mut host =
         ConnectedMount::connect(&record, Arc::new(repository.clone()))
             .await
             .expect("host connection");
-    let storage = record.connector().connect().await.expect("storage");
+    let storage = connector.connect().expect("storage");
     let mut read = Box::pin(storage.read_dir(StoragePath::root()));
     assert!(futures::poll!(&mut read).is_pending());
     drop(read);
     tokio::task::yield_now().await;
     drop(storage);
+    drop(connector);
     drop(record);
 
     assert!(
@@ -279,18 +282,6 @@ async fn disconnect_waits_for_abandoned_rotation_and_keeps_registration() {
                 .expect("response"),
         )
         .expect("exchange remains active");
-    tokio::time::timeout(TIMEOUT, async {
-        while !host
-            .watch
-            .as_ref()
-            .and_then(|watch| watch.worker.as_ref())
-            .is_some_and(thread::JoinHandle::is_finished)
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("successful drain stops worker");
     host.disconnect().await.expect("retry disconnect");
     let saved: Value =
         serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
@@ -309,22 +300,23 @@ async fn disconnect_waits_for_abandoned_rotation_and_keeps_registration() {
 async fn drop_keeps_lease_until_abandoned_rotation_is_saved() {
     let directory = tempdir().expect("directory");
     let path = directory.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let response = protocol.defer_response();
     let host = ConnectedMount::connect(&record, Arc::new(repository.clone()))
         .await
         .expect("host connection");
-    let storage = record.connector().connect().await.expect("storage");
+    let storage = connector.connect().expect("storage");
     let mut read = Box::pin(storage.read_dir(StoragePath::root()));
     assert!(futures::poll!(&mut read).is_pending());
     drop(read);
     tokio::task::yield_now().await;
     drop(storage);
+    drop(connector);
     drop(record);
     drop(host);
     assert!(matches!(
         repository.find("drive"),
-        Err(crate::config_repositories::ConfigLookupError::Busy)
+        Err(crate::domain::ConfigLookupError::Busy)
     ));
     response
         .send(
@@ -360,26 +352,25 @@ async fn drop_keeps_lease_until_abandoned_rotation_is_saved() {
 async fn final_save_waits_for_renewal_started_by_a_delayed_callback() {
     let dir = tempdir().expect("directory");
     let path = dir.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
-    let (guard, stopped) = oneshot::channel();
-    let mut watch = CredentialWatch::start(
-        Arc::clone(record.connector()),
+    let (record, repository, protocol, connector) = load(&path);
+    let (open, mut saves) = CredentialSaves::attach(
+        record.take_mount_connector().expect("unopened record"),
         Arc::new(repository),
         Arc::clone(record.record_id().expect("owned record")),
-        stopped,
-    )
-    .expect("watch");
-    let mut finish = Box::pin(watch.finish());
+    );
+    let worker = crate::drivers::native_storage::NativeStorage::open(open)
+        .expect("worker");
+    let mut finish = Box::pin(saves.finish());
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut finish)
             .await
             .is_err()
     );
     refresh(&protocol, "after-stop");
-    let storage = record.connector().connect().await.expect("storage");
-    read_root(storage.as_ref()).await;
+    let storage = connector.connect().expect("storage");
+    read_root(&storage).await;
     drop(storage);
-    drop(guard);
+    drop(worker);
     tokio::time::timeout(TIMEOUT, finish)
         .await
         .expect("wait for callbacks")
@@ -393,11 +384,11 @@ async fn final_save_waits_for_renewal_started_by_a_delayed_callback() {
 async fn deliberate_retry_renews_credentials_without_remounting() {
     let dir = tempdir().expect("directory");
     let path = dir.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let mut host = ConnectedMount::connect(&record, Arc::new(repository))
         .await
         .expect("host connection");
-    let storage = record.connector().connect().await.expect("storage");
+    let storage = connector.connect().expect("storage");
     protocol.push_error(crate::domain::AuthorizationError::Temporary);
     assert!(matches!(
         storage.read_dir(StoragePath::root()).await,
@@ -408,7 +399,7 @@ async fn deliberate_retry_renews_credentials_without_remounting() {
     assert!(host.retry_renewal());
     assert_eq!(protocol.requests().len(), 1);
     refresh(&protocol, "recovered");
-    read_root(storage.as_ref()).await;
+    read_root(&storage).await;
     host.disconnect().await.expect("save recovered credentials");
     let saved: Value =
         serde_json::from_slice(&fs::read(path).expect("file")).expect("json");
@@ -419,7 +410,7 @@ async fn deliberate_retry_renews_credentials_without_remounting() {
 async fn failed_background_save_retries_without_another_update() {
     let directory = tempdir().expect("directory");
     let path = directory.path().join("drive.json");
-    let (record, repository, protocol) = load(&path);
+    let (record, repository, protocol, connector) = load(&path);
     let (repository, outcomes) = ObservedConfigRepository::new(repository);
     refresh(&protocol, "renewed");
     fs::write(&path, "invalid json").expect("make persistence fail");
@@ -427,8 +418,8 @@ async fn failed_background_save_retries_without_another_update() {
     let mut host = ConnectedMount::connect(&record, Arc::new(repository))
         .await
         .expect("host connection");
-    let storage = record.connector().connect().await.expect("storage");
-    read_root(storage.as_ref()).await;
+    let storage = connector.connect().expect("storage");
+    read_root(&storage).await;
     assert_eq!(
         outcomes.recv_timeout(TIMEOUT).expect("failed save"),
         (1, Err(SaveCredentialsError))

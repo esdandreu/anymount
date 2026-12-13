@@ -1,16 +1,23 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError, CredentialUpdate,
-    ReadDirError, ReadFileAtError, RedirectAuthorizationFlow, Storage,
-    StoragePath,
+    DirStream, ReadDirError, ReadFileAtError, RedirectAuthorizationFlow,
+    Storage, StoragePath,
 };
 use crate::storages::onedrive::{
     OneDriveConfig, OneDriveConnector, OneDriveStorage,
 };
-use futures::StreamExt;
+use futures::{
+    StreamExt,
+    channel::oneshot,
+    future::{Either, select},
+    io::AsyncWrite,
+};
+use gloo_timers::future::TimeoutFuture;
 use js_sys::{Function, Promise};
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -19,8 +26,10 @@ use wasm_bindgen_futures::JsFuture;
 #[wasm_bindgen]
 pub struct OneDriveBrowserApi {
     connector: OneDriveConnector,
-    saves: Rc<BrowserSaves>,
+    saves: Rc<BrowserSaveOwner>,
+    opened: Cell<bool>,
     storage: RefCell<Option<OneDriveStorage>>,
+    reads: Rc<BrowserReads>,
     continuation: RefCell<Option<String>>,
     device_attempt: RefCell<Option<String>>,
     observed_continuation: RefCell<Option<String>>,
@@ -86,13 +95,7 @@ impl OneDriveBrowserApi {
             return Err(authorization_error(AuthorizationError::Cancelled));
         }
         let generation = self.connector.status().generation;
-        if generation
-            != self
-                .saves
-                .committed
-                .get()
-                .unwrap_or(self.saves.initial_generation)
-        {
+        if generation != self.saves.state.saved_generation() {
             return Err(host_save_error(HostSaveError));
         }
         if self.load_continuation()? != *self.observed_continuation.borrow() {
@@ -340,25 +343,21 @@ impl OneDriveBrowserApi {
         Ok(())
     }
 
-    /// Connects without prompting or saving configuration.
+    /// Connects without prompting or waiting for the host writer.
     ///
     /// # Errors
     ///
     /// Returns `SignInRequiredError` if no credentials are available, or
     /// `SetupError` if the provider configuration cannot connect.
     pub fn connect(&self) -> Result<(), JsValue> {
-        let storage =
-            self.connector.connect().map_err(|error| match error {
-                crate::domain::ConnectStorageError::NotAuthenticated {
-                    ..
-                } => authorization_error(AuthorizationError::SignInRequired),
-                _ => authorization_error(AuthorizationError::Setup),
-            })?;
-        *self.storage.borrow_mut() = Some(storage);
+        *self.storage.borrow_mut() = Some(self.open_storage()?);
         Ok(())
     }
 
-    /// Disconnects this host handle without cancelling authorization or saves.
+    /// Stops admitting direct reads without cancelling authorization or saves.
+    ///
+    /// Call `flushPending` to drain reads and await durable persistence with
+    /// a registered writer.
     pub fn disconnect(&self) {
         self.storage.borrow_mut().take();
     }
@@ -368,6 +367,7 @@ impl OneDriveBrowserApi {
     pub async fn read_dir(&self, path: &str) -> Result<String, JsValue> {
         let storage = self.connected_storage()?;
         let path = storage_path(path)?;
+        let _read = self.reads.begin(&self.saves);
         let mut stream =
             storage.read_dir(path).await.map_err(read_dir_error)?;
         let mut entries = Vec::new();
@@ -402,6 +402,7 @@ impl OneDriveBrowserApi {
         let end = offset
             .checked_add(u64::from(length))
             .ok_or_else(|| js_error("RangeError", "invalid file range"))?;
+        let _read = self.reads.begin(&self.saves);
         let mut writer = Vec::with_capacity(length as usize);
         storage
             .read_file_at(path, &mut writer, offset..end)
@@ -412,27 +413,33 @@ impl OneDriveBrowserApi {
 
     /// Returns the latest unsaved credential snapshot JSON, or no value.
     ///
-    /// Contains secrets. Use `savePending` to save and acknowledge the update.
+    /// Contains secrets. Use `flushPending` with a registered writer, or
+    /// `savePending` for an explicit write.
     ///
     /// # Errors
     ///
     /// Returns `HostSaveError` if the snapshot cannot be serialized.
     #[wasm_bindgen(js_name = pendingUpdate)]
     pub fn pending_update(&self) -> Result<Option<String>, JsValue> {
-        self.connector
-            .credential_snapshot(self.saves.committed.get().unwrap_or(0))
-            .map(|update| update_json(&update).map_err(host_save_error))
+        self.saves
+            .state
+            .snapshot()
+            .map(|update| {
+                update_json(self.connector.identity(), &update)
+                    .map_err(host_save_error)
+            })
             .transpose()
     }
 
     #[wasm_bindgen(js_name = saveStatus)]
     pub fn save_status(&self) -> Result<String, JsValue> {
         let generation = self.connector.status().generation;
-        let value = if self.saves.committed.get() == Some(generation) {
+        let saves = &self.saves.state;
+        let value = if saves.committed.get() == Some(generation) {
             json!({"state": "saved", "generation": generation})
-        } else if self.saves.failed.get() == Some(generation) {
+        } else if saves.failed.get() == Some(generation) {
             json!({"state": "failed", "generation": generation})
-        } else if generation > self.saves.initial_generation {
+        } else if generation > saves.initial_generation {
             json!({"state": "pending", "generation": generation})
         } else {
             json!({"state": "clean"})
@@ -440,34 +447,71 @@ impl OneDriveBrowserApi {
         encode(value)
     }
 
-    /// Saves pending configuration through a host-owned promise callback.
+    /// Registers the durable writer for this saved OneDrive record.
     ///
-    /// The callback receives JSON `{generation, storage_type, fields}`. Apply
-    /// each `{path, value}` to the saved storage. An omitted `value` removes
-    /// the field. Resolve only after the external write finishes.
-    /// Writes are serialized per host and continue if the caller stops
-    /// awaiting them. Storage operations neither invoke nor await them.
+    /// Register once before connecting or mounting. The callback receives
+    /// secret JSON `{identity, generation, storage_type, fields}`. Verify the
+    /// record identity and storage type before applying each `{path, value}`.
+    /// An omitted `value` removes the field. Resolve only after the write
+    /// succeeds. Writes are serialized and failed updates are retried.
     ///
     /// # Errors
     ///
-    /// Returns `HostSaveError` on callback throws, promise rejection, or encoding
-    /// failure. Callback rejection details are deliberately not exposed.
+    /// Returns `HostSaveError` if already connected, already registered, or
+    /// an explicit save is in progress.
+    #[wasm_bindgen(js_name = setSaveCallback)]
+    pub fn set_save_callback(&self, callback: Function) -> Result<(), JsValue> {
+        if self.opened.get() {
+            return Err(host_save_error(HostSaveError));
+        }
+        let saves = Rc::clone(&self.saves.state);
+        let writer = saves
+            .writer
+            .try_lock()
+            .ok_or_else(|| host_save_error(HostSaveError))?;
+        saves
+            .callback
+            .set(callback)
+            .map_err(|_| host_save_error(HostSaveError))?;
+        let (stop, stopped) = oneshot::channel();
+        self.saves.stop.set(stop).ok().expect("unregistered writer");
+        drop(writer);
+        wasm_bindgen_futures::spawn_local(async move {
+            saves.watch(stopped).await;
+        });
+        Ok(())
+    }
+
+    /// Drains direct reads and saves through the registered writer.
+    ///
+    /// Disconnect first to prevent new direct reads during shutdown.
+    /// A failed write remains pending for retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns `HostSaveError` if no writer is registered or the write fails.
+    #[wasm_bindgen(js_name = flushPending)]
+    pub async fn flush_pending(&self) -> Result<(), JsValue> {
+        self.saves.state.flush(&self.reads).await
+    }
+
+    /// Saves pending configuration through a host-owned promise callback.
+    ///
+    /// The callback receives the same JSON as `setSaveCallback`. If a writer
+    /// is registered, use `flushPending` or pass that same callback.
+    /// Writes continue even if the caller stops awaiting them.
+    ///
+    /// # Errors
+    ///
+    /// Returns `HostSaveError` for a different registered callback, callback
+    /// throws, promise rejection, or encoding failure. Callback rejection
+    /// details are deliberately not exposed.
     #[wasm_bindgen(js_name = savePending)]
     pub async fn save_pending(
         &self,
         callback: Function,
     ) -> Result<(), JsValue> {
-        let connector = self.connector.clone();
-        let saves = Rc::clone(&self.saves);
-        let (sender, receiver) = futures::channel::oneshot::channel();
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = saves.save(&connector, &callback).await;
-            let _ = sender.send(result);
-        });
-        receiver
-            .await
-            .map_err(|_| host_save_error(HostSaveError))?
-            .map_err(host_save_error)
+        self.saves.state.save_detached(callback).await
     }
 }
 
@@ -475,12 +519,21 @@ impl OneDriveBrowserApi {
     fn from_connector(connector: OneDriveConnector) -> Self {
         let initial_generation = connector.status().generation;
         let api = Self {
-            connector,
-            saves: Rc::new(BrowserSaves {
-                initial_generation,
-                ..BrowserSaves::default()
+            saves: Rc::new(BrowserSaveOwner {
+                state: Rc::new(BrowserSaves {
+                    connector: connector.clone(),
+                    initial_generation,
+                    committed: Cell::new(None),
+                    failed: Cell::new(None),
+                    callback: OnceCell::new(),
+                    writer: futures::lock::Mutex::new(()),
+                }),
+                stop: OnceCell::new(),
             }),
+            connector,
+            opened: Cell::new(false),
             storage: RefCell::new(None),
+            reads: Rc::new(BrowserReads::default()),
             continuation: RefCell::new(None),
             device_attempt: RefCell::new(None),
             observed_continuation: RefCell::new(None),
@@ -498,8 +551,29 @@ impl OneDriveBrowserApi {
         api
     }
 
-    pub fn connector(&self) -> OneDriveConnector {
-        self.connector.clone()
+    pub(in crate::drivers::browser) fn open_mount(
+        &self,
+    ) -> Result<MountedOneDrive, JsValue> {
+        if self.saves.state.callback.get().is_none() {
+            return Err(host_save_error(HostSaveError));
+        }
+        Ok(MountedOneDrive {
+            storage: self.open_storage()?,
+            saves: Rc::clone(&self.saves),
+            reads: Rc::new(BrowserReads::default()),
+        })
+    }
+
+    fn open_storage(&self) -> Result<OneDriveStorage, JsValue> {
+        let storage =
+            self.connector.connect().map_err(|error| match error {
+                crate::domain::ConnectStorageError::NotAuthenticated {
+                    ..
+                } => authorization_error(AuthorizationError::SignInRequired),
+                _ => authorization_error(AuthorizationError::Setup),
+            })?;
+        self.opened.set(true);
+        Ok(storage)
     }
 
     fn storage_key(&self) -> String {
@@ -592,27 +666,184 @@ impl OneDriveBrowserApi {
     }
 }
 
+pub(in crate::drivers::browser) struct MountedOneDrive {
+    storage: OneDriveStorage,
+    saves: Rc<BrowserSaveOwner>,
+    reads: Rc<BrowserReads>,
+}
+
+impl MountedOneDrive {
+    pub(in crate::drivers::browser) async fn flush(
+        &self,
+    ) -> Result<(), JsValue> {
+        self.saves.state.flush(&self.reads).await
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl Storage for MountedOneDrive {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    async fn read_dir(
+        &self,
+        path: StoragePath,
+    ) -> Result<DirStream, ReadDirError> {
+        let read = self.reads.begin(&self.saves);
+        let stream = self.storage.read_dir(path).await?;
+        Ok(Box::pin(stream.map(move |entry| {
+            let _read = &read;
+            entry
+        })))
+    }
+
+    async fn read_file_at(
+        &self,
+        path: StoragePath,
+        writer: &mut (dyn AsyncWrite + Unpin),
+        range: Range<u64>,
+    ) -> Result<u64, ReadFileAtError> {
+        let _read = self.reads.begin(&self.saves);
+        self.storage.read_file_at(path, writer, range).await
+    }
+}
+
 struct HostSaveError;
 
+struct BrowserSaveOwner {
+    state: Rc<BrowserSaves>,
+    // Dropped after the host, mounts, and their outstanding reads are gone.
+    stop: OnceCell<oneshot::Sender<()>>,
+}
+
 #[derive(Default)]
+struct BrowserReads {
+    active: Cell<usize>,
+    drained: RefCell<Vec<oneshot::Sender<()>>>,
+}
+
+impl BrowserReads {
+    fn begin(self: &Rc<Self>, owner: &Rc<BrowserSaveOwner>) -> BrowserRead {
+        self.active.set(self.active.get() + 1);
+        BrowserRead {
+            reads: Rc::clone(self),
+            _owner: Rc::clone(owner),
+        }
+    }
+
+    async fn drain(&self) {
+        if self.active.get() != 0 {
+            let (sender, drained) = oneshot::channel();
+            self.drained.borrow_mut().push(sender);
+            let _ = drained.await;
+        }
+    }
+}
+
+struct BrowserRead {
+    reads: Rc<BrowserReads>,
+    _owner: Rc<BrowserSaveOwner>,
+}
+
+impl Drop for BrowserRead {
+    fn drop(&mut self) {
+        let active = self.reads.active.get() - 1;
+        self.reads.active.set(active);
+        if active == 0 {
+            self.reads.drained.borrow_mut().clear();
+        }
+    }
+}
+
 struct BrowserSaves {
+    connector: OneDriveConnector,
     initial_generation: u64,
     committed: Cell<Option<u64>>,
     failed: Cell<Option<u64>>,
+    callback: OnceCell<Function>,
     writer: futures::lock::Mutex<()>,
 }
 
 impl BrowserSaves {
-    async fn save(
-        &self,
-        connector: &OneDriveConnector,
-        callback: &Function,
-    ) -> Result<(), HostSaveError> {
+    fn saved_generation(&self) -> u64 {
+        self.committed.get().unwrap_or(self.initial_generation)
+    }
+
+    fn snapshot(&self) -> Option<CredentialUpdate> {
+        self.connector.credential_snapshot(self.saved_generation())
+    }
+
+    async fn flush(
+        self: &Rc<Self>,
+        reads: &BrowserReads,
+    ) -> Result<(), JsValue> {
+        let callback = self
+            .callback
+            .get()
+            .ok_or_else(|| host_save_error(HostSaveError))?;
+        reads.drain().await;
+        self.connector.settle_renewal().await;
+        self.save_detached(callback.clone()).await
+    }
+
+    async fn save_detached(
+        self: &Rc<Self>,
+        callback: Function,
+    ) -> Result<(), JsValue> {
+        let saves = Rc::clone(self);
+        let (sender, receiver) = oneshot::channel();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = sender.send(saves.save(&callback).await);
+        });
+        receiver
+            .await
+            .map_err(|_| host_save_error(HostSaveError))?
+            .map_err(host_save_error)
+    }
+
+    async fn watch(&self, mut stopped: oneshot::Receiver<()>) {
+        const INITIAL_RETRY_MS: u32 = 100;
+        const MAX_RETRY_MS: u32 = 5_000;
+        let callback = self.callback.get().expect("registered writer");
+        let mut retry = None;
+        loop {
+            let ready = async move {
+                if let Some(delay) = retry {
+                    TimeoutFuture::new(delay).await;
+                } else {
+                    self.connector
+                        .wait_for_update(self.saved_generation())
+                        .await;
+                }
+            };
+            futures::pin_mut!(ready);
+            if let Either::Left(_) = select(&mut stopped, ready).await {
+                break;
+            }
+            retry = if self.save(callback).await.is_err() {
+                Some(retry.map_or(INITIAL_RETRY_MS, |delay| {
+                    (delay * 2).min(MAX_RETRY_MS)
+                }))
+            } else {
+                None
+            };
+        }
+        self.connector.settle_renewal().await;
+        let _ = self.save(callback).await;
+    }
+
+    async fn save(&self, callback: &Function) -> Result<(), HostSaveError> {
         let _writer = self.writer.lock().await;
-        while let Some(update) =
-            connector.credential_snapshot(self.committed.get().unwrap_or(0))
+        if let Some(registered) = self.callback.get()
+            && !js_sys::Object::is(callback.as_ref(), registered.as_ref())
         {
-            if let Err(error) = save_update(callback, &update).await {
+            return Err(HostSaveError);
+        }
+        while let Some(update) = self.snapshot() {
+            if let Err(error) =
+                save_update(self.connector.identity(), callback, &update).await
+            {
                 self.failed.set(Some(update.generation));
                 return Err(error);
             }
@@ -624,10 +855,11 @@ impl BrowserSaves {
 }
 
 async fn save_update(
+    identity: &str,
     callback: &Function,
     update: &CredentialUpdate,
 ) -> Result<(), HostSaveError> {
-    let encoded = update_json(update)?;
+    let encoded = update_json(identity, update)?;
     let result = callback
         .call1(&JsValue::UNDEFINED, &JsValue::from_str(&encoded))
         .map_err(|_| HostSaveError)?;
@@ -639,6 +871,7 @@ async fn save_update(
 
 #[derive(serde::Serialize)]
 struct BrowserCredentialUpdate<'a> {
+    identity: &'a str,
     generation: u64,
     storage_type: &'static str,
     fields: Vec<BrowserCredentialField<'a>>,
@@ -670,8 +903,12 @@ impl OneDriveBrowserApi {
     }
 }
 
-fn update_json(update: &CredentialUpdate) -> Result<String, HostSaveError> {
+fn update_json(
+    identity: &str,
+    update: &CredentialUpdate,
+) -> Result<String, HostSaveError> {
     serde_json::to_string(&BrowserCredentialUpdate {
+        identity,
         generation: update.generation,
         storage_type: update.storage_type,
         fields: update

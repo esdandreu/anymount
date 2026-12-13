@@ -192,6 +192,31 @@ async fn renew(api: &OneDriveBrowserApi, fake: &FakeOAuthRuntime, token: &str) {
         .expect("renew");
 }
 
+fn refresh_response(token: &str) -> oauth2::HttpResponse {
+    oauth2::http::Response::builder()
+        .status(200)
+        .header("content-type", "application/json")
+        .body(
+            serde_json::to_vec(&json!({
+                "access_token": token,
+                "refresh_token": "rotated-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            }))
+            .expect("encode refresh response"),
+        )
+        .expect("refresh response")
+}
+
+async fn observed_save(snapshot: oneshot::Receiver<Value>) -> Value {
+    let deadline = TimeoutFuture::new(2_000);
+    futures::pin_mut!(deadline);
+    match select(snapshot, deadline).await {
+        Either::Left((snapshot, _)) => snapshot.expect("save snapshot"),
+        Either::Right(_) => panic!("automatic save did not run"),
+    }
+}
+
 #[wasm_bindgen_test]
 fn constructor_accepts_legacy_opaque_credentials_without_exposing_them() {
     let api = OneDriveBrowserApi::new(
@@ -554,6 +579,16 @@ async fn denied_file_does_not_disconnect_mounted_onedrive() {
     let fake = FakeOAuthRuntime::new(1_700_000_000);
     let api = fake_api(&fake, Some("opaque-token"));
     let driver = crate::drivers::browser::BrowserDriverApi::new();
+    assert_eq!(
+        error_name(
+            driver
+                .mount_onedrive("drive".into(), "drive".into(), &api)
+                .expect_err("configured mount requires a writer"),
+        ),
+        "HostSaveError",
+    );
+    api.set_save_callback(Function::new_no_args("return Promise.resolve()"))
+        .expect("register writer");
     driver
         .mount_onedrive("drive".into(), "drive".into(), &api)
         .expect("mount");
@@ -610,10 +645,12 @@ async fn denied_file_does_not_disconnect_mounted_onedrive() {
 }
 
 #[wasm_bindgen_test]
-async fn multiple_browser_mounts_share_authorized_credentials_without_saving() {
+async fn multiple_browser_mounts_share_authorization_and_its_writer() {
     let fake = FakeOAuthRuntime::new(1_700_000_000);
     let api = fake_api(&fake, None);
     sign_in(&api, &fake, "shared-access").await;
+    api.set_save_callback(Function::new_no_args("return Promise.resolve()"))
+        .expect("register writer");
     let driver = crate::drivers::browser::BrowserDriverApi::new();
     driver
         .mount_onedrive("first".into(), "first".into(), &api)
@@ -636,10 +673,10 @@ async fn multiple_browser_mounts_share_authorized_credentials_without_saving() {
         driver
             .read_text("second".into(), "note".into())
             .await
-            .expect("other mount reads without save"),
+            .expect("other mount still reads"),
         "shared"
     );
-    assert!(api.pending_update().expect("pending update").is_some());
+    assert!(api.pending_update().expect("pending update").is_none());
     assert!(
         fake.requests()[1]
             .headers
@@ -647,6 +684,188 @@ async fn multiple_browser_mounts_share_authorized_credentials_without_saving() {
             .any(|(name, value)| name == "authorization"
                 && value == "Bearer shared-access")
     );
+}
+
+#[wasm_bindgen_test]
+async fn reconnected_browser_mount_saves_rotation_after_read_is_dropped() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    sign_in(&api, &fake, "first-access").await;
+    api.save_pending(Function::new_no_args("return Promise.resolve()"))
+        .await
+        .expect("persist initial grant before mounting");
+
+    let (saved, snapshot) = oneshot::channel();
+    let mut saved = Some(saved);
+    let writer =
+        Closure::<dyn FnMut(String) -> JsValue>::new(move |encoded: String| {
+            saved
+                .take()
+                .expect("one rotated snapshot")
+                .send(parse_json(&encoded))
+                .expect("report save");
+            Promise::resolve(&JsValue::UNDEFINED).into()
+        });
+    api.set_save_callback(writer.as_ref().unchecked_ref::<Function>().clone())
+        .expect("register writer");
+    let driver = crate::drivers::browser::BrowserDriverApi::new();
+    driver
+        .mount_onedrive("drive".into(), "drive".into(), &api)
+        .expect("mount");
+    driver
+        .disconnect_workspace("drive".into())
+        .await
+        .expect("disconnect");
+    assert!(
+        driver
+            .connect_workspace("drive".into(), false)
+            .await
+            .expect("reconnect")
+    );
+    fake.push_json(401, json!({}));
+    let refresh = fake.defer_response();
+    let mut read = Box::pin(driver.read_text("drive".into(), "note".into()));
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    drop(read);
+    refresh
+        .send(refresh_response("rotated-access"))
+        .expect("complete detached renewal");
+
+    let update = observed_save(snapshot).await;
+    assert_eq!(update["identity"], "saved-record");
+    assert_eq!(field(&update, &["access_token"]), "rotated-access");
+    assert_eq!(field(&update, &["refresh_token"]), "rotated-refresh");
+    api.flush_pending().await.expect("finish durable write");
+    assert!(api.pending_update().expect("snapshot").is_none());
+}
+
+#[wasm_bindgen_test]
+async fn registered_writer_retries_the_unacknowledged_generation() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    sign_in(&api, &fake, "pending-access").await;
+    let (first, failed) = oneshot::channel();
+    let (second, retried) = oneshot::channel();
+    let mut first = Some(first);
+    let mut second = Some(second);
+    let mut resolve = None;
+    let deferred = Promise::new(&mut |resolver, _| resolve = Some(resolver));
+    let writer =
+        Closure::<dyn FnMut(String) -> JsValue>::new(move |encoded: String| {
+            if let Some(first) = first.take() {
+                first.send(parse_json(&encoded)).expect("failed snapshot");
+                Promise::reject(&JsValue::from_str("secret-writer-error"))
+                    .into()
+            } else {
+                second
+                    .take()
+                    .expect("one retry")
+                    .send(parse_json(&encoded))
+                    .expect("retried snapshot");
+                deferred.clone().into()
+            }
+        });
+    api.set_save_callback(writer.as_ref().unchecked_ref::<Function>().clone())
+        .expect("register writer");
+    assert_eq!(
+        error_name(
+            api.set_save_callback(Function::new_no_args(
+                "return Promise.resolve()"
+            ))
+            .expect_err("cannot replace registered writer")
+        ),
+        "HostSaveError",
+    );
+    let driver = crate::drivers::browser::BrowserDriverApi::new();
+    driver
+        .mount_onedrive("drive".into(), "drive".into(), &api)
+        .expect("mount");
+    let failed = observed_save(failed).await;
+    let retried = observed_save(retried).await;
+    assert_eq!(
+        parse_json(&api.save_status().expect("status")),
+        json!({"state": "failed", "generation": failed["generation"]}),
+    );
+    assert_eq!(retried, failed);
+    assert_eq!(field(&retried, &["access_token"]), "pending-access");
+    resolve
+        .expect("resolver")
+        .call0(&JsValue::UNDEFINED)
+        .expect("commit retry");
+    api.flush_pending().await.expect("wait for durable retry");
+    assert!(api.pending_update().expect("snapshot").is_none());
+    assert_eq!(
+        error_name(
+            api.save_pending(Function::new_no_args("return Promise.resolve()"))
+                .await
+                .expect_err("manual save cannot change the writer")
+        ),
+        "HostSaveError",
+    );
+}
+
+#[wasm_bindgen_test]
+async fn browser_unmount_drains_reads_before_settling_renewal_and_flushing() {
+    let fake = FakeOAuthRuntime::new(1_700_000_000);
+    let api = fake_api(&fake, None);
+    sign_in(&api, &fake, "first-access").await;
+    api.save_pending(Function::new_no_args("return Promise.resolve()"))
+        .await
+        .expect("persist initial grant before mounting");
+
+    let writable = Rc::new(Cell::new(false));
+    let allow_write = writable.clone();
+    let writer =
+        Closure::<dyn FnMut(String) -> JsValue>::new(move |encoded: String| {
+            let update = parse_json(&encoded);
+            assert_eq!(field(&update, &["access_token"]), "rotated-access");
+            if allow_write.get() {
+                Promise::resolve(&JsValue::UNDEFINED).into()
+            } else {
+                Promise::reject(&JsValue::from_str("temporary write failure"))
+                    .into()
+            }
+        });
+    api.set_save_callback(writer.as_ref().unchecked_ref::<Function>().clone())
+        .expect("register writer");
+    let driver = crate::drivers::browser::BrowserDriverApi::new();
+    driver
+        .mount_onedrive("drive".into(), "drive".into(), &api)
+        .expect("mount");
+    let metadata = fake.defer_response();
+    let refresh = fake.defer_response();
+    let mut read = Box::pin(driver.read_text("drive".into(), "note".into()));
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    let unmount = driver.unmount_workspace("drive".into());
+    futures::pin_mut!(unmount);
+    assert!(futures::poll!(unmount.as_mut()).is_pending());
+    TimeoutFuture::new(0).await;
+    assert!(futures::poll!(unmount.as_mut()).is_pending());
+    assert!(driver.is_connected("drive".into()).is_err());
+
+    metadata
+        .send(
+            oauth2::http::Response::builder()
+                .status(401)
+                .body(Vec::new())
+                .expect("unauthorized response"),
+        )
+        .expect("reject access token");
+    assert!(futures::poll!(read.as_mut()).is_pending());
+    drop(read);
+    assert!(futures::poll!(unmount.as_mut()).is_pending());
+    refresh
+        .send(refresh_response("rotated-access"))
+        .expect("complete detached renewal");
+
+    assert_eq!(
+        error_name(unmount.await.expect_err("report failed shutdown write")),
+        "HostSaveError",
+    );
+    assert!(api.pending_update().expect("snapshot").is_some());
+    writable.set(true);
+    api.flush_pending().await.expect("retry from original host");
+    assert!(api.pending_update().expect("snapshot").is_none());
 }
 
 #[wasm_bindgen_test]
@@ -834,8 +1053,11 @@ fn browser_update_distinguishes_null_from_removal() {
             },
         ],
     };
-    let encoded =
-        parse_json(&update_json(&update).ok().expect("encode update"));
+    let encoded = parse_json(
+        &update_json("saved-record", &update)
+            .ok()
+            .expect("encode update"),
+    );
     assert_eq!(
         credential_field(&encoded, &["access_token"]).get("value"),
         Some(&Value::Null)

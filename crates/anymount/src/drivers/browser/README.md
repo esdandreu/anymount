@@ -50,7 +50,8 @@ is not promised.
 The download origin must expose `Content-Range` on partial responses; the
 browser cannot verify the returned bytes if that header is hidden.
 
-Before sign-in, save pending credentials with `savePending`. Await
+Before sign-in, flush pending credentials with `flushPending` if a writer is
+registered, or `savePending` for standalone sign-in. Await
 `beginRedirect(redirectUri)` and parse its JSON for the authorization URL,
 expiry, and opaque `attempt` handle. The URI must use the current origin and
 HTTP(S). Navigate only after success. The API stores its sensitive continuation
@@ -69,25 +70,23 @@ handle. Pass that handle to `pollDevice(attempt)` or `cancel(attempt)`.
 Handles are scoped to one API instance. A stale handle cannot poll or cancel
 a newer attempt.
 
-`BrowserDriverApi.mount_onedrive(name, path, authorizationHost)` uses that
-host's connector. Workspaces share renewal; disconnecting one does not
-invalidate another.
+Register one writer with `api.setSaveCallback(async updateJson => { ... })`
+before calling `BrowserDriverApi.mount_onedrive(name, path, api)`. Workspaces
+using the same API share the connector, credential renewal, and writer. The host
+must prevent concurrent owners of the same saved configuration across tabs.
 
-Successful sign-in and renewal update in-memory credentials immediately.
-`pendingUpdate()` returns sensitive JSON `{generation, storage_type, fields}`,
-or no value; it is not a manual save acknowledgement. Independently call
-`await api.savePending(async updateJson => { ... })`. Verify that `storage_type`
-matches the saved storage type. For each `{path, value}` in `fields`, write
-the value at the storage-relative path, or delete the field if `value` is omitted.
-Leave unlisted fields and siblings untouched. Resolve only when the write
-succeeds; throwing or rejecting reports `HostSaveError` without exposing
-callback details. Saves run in order and catch up to newer generations.
-Once started, the save task owns its callback until completion even if the
-caller stops awaiting its promise; another save cannot overtake that write.
-`saveStatus()` reports the browser host's clean, pending, saved, or failed state.
-Retry `savePending`, not authorization, after a save failure. Reads neither
-invoke nor wait for this callback. Hosts should schedule saving after sign-in
-and after operations that may renew credentials.
+The writer receives sensitive JSON with the record identity, generation,
+storage type, and field edits. Verify the record identity and storage type.
+For each `{path, value}` in `fields`, write the value at the storage-relative
+path, or delete the field if `value` is omitted. Leave unlisted fields and
+siblings untouched. Resolve only after the write succeeds. A rejected write stays
+pending and retries without another sign-in. Reads do not await configuration
+writes, and canceling a read does not discard a credential update.
+
+Await `disconnect_workspace` or `unmount_workspace` for an orderly drain and
+final save. If that save fails, use `flushPending()` with the same registered
+writer. `saveStatus()` reports clean, pending, saved, or failed. Tab closure
+does not guarantee an asynchronous final save.
 
 Long-lived configuration contains credentials and must be treated as secret.
 Reloading before a successful save can lose rotated credentials and require

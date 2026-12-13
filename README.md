@@ -132,7 +132,7 @@ returns the newest changed credentials without consuming them. Hosts can retry
 failed saves without refreshing again. The repository serializes in-flight
 writes, even if the original caller stops waiting.
 
-Browser hosts use `OneDriveBrowserApi` and its `savePending` callback. See the
+Browser mounts use `OneDriveBrowserApi` with a registered save callback. See the
 [browser driver contract](crates/anymount/src/drivers/browser/README.md) for
 the public client registration, redirect, and storage requirements.
 

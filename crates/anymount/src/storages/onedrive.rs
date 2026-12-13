@@ -1,4 +1,4 @@
-use crate::drivers::{ConfiguredConnector, OwnershipGuard};
+use crate::{domain::StorageConnector, drivers::OwnershipGuard};
 #[cfg(test)]
 mod fake_oauth_runtime;
 mod one_drive_connector;
@@ -25,7 +25,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     path::{Component, PathBuf},
-    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -147,16 +146,20 @@ fn connect_error(error: AuthorizationError) -> ConnectStorageError {
 }
 #[typetag::serde(name = "onedrive")]
 impl StorageConfig for OneDriveConfig {
+    fn validate(&self) -> Result<(), AuthorizationError> {
+        OneDriveConfig::validate(self)
+    }
+
     fn create_connector(
         &self,
         identity: String,
         ownership: Option<OwnershipGuard>,
-    ) -> Result<ConfiguredConnector, AuthorizationError> {
+    ) -> Result<std::rc::Rc<dyn StorageConnector>, AuthorizationError> {
         let connector = self.clone().into_connector(identity)?;
         if let Some(ownership) = ownership {
             connector.retain_ownership(ownership);
         }
-        Ok(Arc::new(connector))
+        Ok(std::rc::Rc::new(connector))
     }
 }
 

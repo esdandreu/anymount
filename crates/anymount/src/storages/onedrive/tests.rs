@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::domain::{Authorization, AuthorizationError, CredentialUpdate};
 use crate::test_utils::mocks::{BytesWriter, FakeWriter};

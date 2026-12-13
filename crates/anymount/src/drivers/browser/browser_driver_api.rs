@@ -6,7 +6,9 @@ use crate::domain::{
     Driver, Mount, MountError, StartWriteFileError, Storage, StoragePath,
     WriteFileError,
 };
-use crate::drivers::browser::OneDriveBrowserApi;
+use crate::drivers::browser::{
+    OneDriveBrowserApi, one_drive_browser_api::MountedOneDrive,
+};
 use futures::io::AsyncWriteExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -32,18 +34,15 @@ impl BrowserDriverApi {
     ///
     /// # Errors
     ///
-    /// Returns `SignInRequiredError` when the connector has no credentials.
+    /// Returns `HostSaveError` if the host has no registered writer or
+    /// `SignInRequiredError` when the connector has no credentials.
     pub fn mount_onedrive(
         &self,
         name: String,
         path: String,
         authorization: &OneDriveBrowserApi,
     ) -> Result<(), JsValue> {
-        let storage = authorization.connector().connect().map_err(|_| {
-            let error = js_sys::Error::new("sign-in is required");
-            error.set_name("SignInRequiredError");
-            JsValue::from(error)
-        })?;
+        let storage = authorization.open_mount()?;
         self.driver
             .register(name, PathBuf::from(path), Rc::new(storage), None);
         Ok(())
@@ -150,24 +149,31 @@ impl BrowserDriverApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if the workspace is not mounted or disconnect fails.
+    /// Returns an error if the workspace is not mounted or OneDrive saves fail.
     pub async fn disconnect_workspace(
         &self,
         name: String,
     ) -> Result<(), JsValue> {
-        self.workspace(&name)?.disconnect();
-        Ok(())
+        let workspace = self.workspace(&name)?;
+        workspace.disconnect();
+        flush_onedrive(&workspace).await
     }
 
-    /// Unregisters a browser workspace.
+    /// Unregisters a browser workspace and flushes pending OneDrive credentials.
     ///
     /// # Errors
     ///
-    /// Returns an error if disconnection fails.
+    /// Returns an error if disconnection or saving fails. Retry a failed save
+    /// with `flushPending` on the original authorization host.
     pub async fn unmount_workspace(&self, name: String) -> Result<(), JsValue> {
+        let workspace = self.driver.mounts.borrow().get(&name).cloned();
         Driver::unmount(&self.driver, &name)
             .await
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        if let Some(workspace) = workspace {
+            flush_onedrive(&workspace).await?;
+        }
+        Ok(())
     }
 
     /// Reads UTF-8 text from a file in the connected workspace.
@@ -280,6 +286,17 @@ impl BrowserDriverApi {
                 JsValue::from_str("browser workspace is not mounted")
             })
     }
+}
+
+async fn flush_onedrive(workspace: &BrowserWorkspace) -> Result<(), JsValue> {
+    if let Some(storage) = workspace
+        .storage
+        .as_any()
+        .and_then(|storage| storage.downcast_ref::<MountedOneDrive>())
+    {
+        storage.flush().await?;
+    }
+    Ok(())
 }
 
 fn connect_js_error(error: ConnectPermissionError) -> JsValue {

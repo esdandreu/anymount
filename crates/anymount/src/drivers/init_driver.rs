@@ -1,14 +1,14 @@
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use super::get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
-use crate::domain::{Driver, StorageConnector};
+use crate::domain::{ConnectStorageError, Driver, StorageConnector};
 
 /// Initializes the configured driver or the default driver.
 pub fn init_driver(
     config: Option<&dyn DriverConfig>,
-) -> Result<Box<dyn Driver<ConfiguredConnector>>, NoDefaultDriver> {
+) -> Result<Box<dyn Driver<OpenConnector>>, NoDefaultDriver> {
     let config = match config {
         Some(config) => config,
         None => get_default_driver_config()?,
@@ -16,35 +16,44 @@ pub fn init_driver(
     Ok(config.init())
 }
 
-/// The connector handle passed to the selected host's mount driver.
-#[cfg(not(target_arch = "wasm32"))]
-pub type ConfiguredConnector = Arc<dyn StorageConnector + Send + Sync>;
+/// Creates the connector on the driver's owning executor.
+pub type OpenConnector =
+    Box<dyn FnOnce() -> Result<OpenedConnector, ConnectStorageError> + Send>;
 
-/// The connector handle passed to the selected host's mount driver.
-#[cfg(target_arch = "wasm32")]
-pub type ConfiguredConnector = Arc<dyn StorageConnector>;
+pub struct OpenedConnector {
+    pub connector: Rc<dyn StorageConnector>,
+    pub observe: Option<
+        Box<
+            dyn FnOnce(
+                Rc<dyn StorageConnector>,
+                futures::channel::oneshot::Receiver<()>,
+            )
+                -> futures::future::LocalBoxFuture<'static, ()>,
+        >,
+    >,
+}
 
 /// Keeps a native record's lease alive during detached provider work.
 pub type OwnershipGuard = Arc<dyn Send + Sync>;
 
 /// Holds `guard` until this connector handle is released.
 pub fn with_guard(
-    connector: ConfiguredConnector,
-    guard: impl Send + Sync + 'static,
-) -> ConfiguredConnector {
-    Arc::new(GuardedConnector {
+    connector: Rc<dyn StorageConnector>,
+    guard: OwnershipGuard,
+) -> Rc<dyn StorageConnector> {
+    Rc::new(GuardedConnector {
         connector,
         _guard: guard,
     })
 }
 
-struct GuardedConnector<G> {
-    connector: ConfiguredConnector,
-    _guard: G,
+struct GuardedConnector {
+    connector: Rc<dyn StorageConnector>,
+    _guard: OwnershipGuard,
 }
 
 #[async_trait::async_trait(?Send)]
-impl<G> StorageConnector for GuardedConnector<G> {
+impl StorageConnector for GuardedConnector {
     fn authorization(&self) -> Option<&dyn crate::domain::Authorization> {
         self.connector.authorization()
     }
@@ -61,7 +70,7 @@ impl<G> StorageConnector for GuardedConnector<G> {
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync {
-    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>>;
+    fn init(&self) -> Box<dyn Driver<OpenConnector>>;
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()

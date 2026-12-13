@@ -12,7 +12,7 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::drivers::{ConfiguredConnector, OwnershipGuard};
+use crate::drivers::{OpenConnector, OwnershipGuard};
 use crate::{
     config::StorageConfig,
     domain::{
@@ -35,7 +35,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -45,7 +44,7 @@ pub struct BrowserDriverConfig;
 
 #[typetag::serde(name = "browser")]
 impl DriverConfig for BrowserDriverConfig {
-    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
+    fn init(&self) -> Box<dyn Driver<OpenConnector>> {
         Box::new(BrowserDriver::default())
     }
 }
@@ -235,12 +234,13 @@ impl std::fmt::Debug for BrowserDriver {
 }
 
 #[async_trait(?Send)]
-impl Driver<ConfiguredConnector> for BrowserDriver {
+impl Driver<OpenConnector> for BrowserDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        connector: ConfiguredConnector,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
+        let connector = open()?.connector;
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
                 path: config.path.clone(),
@@ -616,8 +616,8 @@ impl StorageConfig for BrowserStorageConfig {
         &self,
         _identity: String,
         _ownership: Option<OwnershipGuard>,
-    ) -> Result<ConfiguredConnector, AuthorizationError> {
-        Ok(Arc::new(*self))
+    ) -> Result<Rc<dyn StorageConnector>, AuthorizationError> {
+        Ok(Rc::new(*self))
     }
 }
 
@@ -704,7 +704,7 @@ fn js_message(error: &JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, sync::Arc};
+    use std::path::PathBuf;
 
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
@@ -733,7 +733,7 @@ mod tests {
     #[wasm_bindgen_test]
     fn browser_driver_is_public_and_implements_driver() {
         let driver = BrowserDriver::default();
-        let _: &dyn crate::domain::Driver<crate::drivers::ConfiguredConnector> =
+        let _: &dyn crate::domain::Driver<crate::drivers::OpenConnector> =
             &driver;
     }
     #[wasm_bindgen_test]
@@ -850,9 +850,20 @@ mod tests {
         let result = driver
             .mount(
                 &config,
-                rejecting
-                    .create_connector("workspace".into(), None)
-                    .expect("connector"),
+                Box::new(move || {
+                    let connector = rejecting
+                        .create_connector("workspace".into(), None)
+                        .map_err(|error| {
+                            crate::domain::ConnectStorageError::Failed {
+                                kind: "browser",
+                                message: error.to_string(),
+                            }
+                        })?;
+                    Ok(crate::drivers::OpenedConnector {
+                        connector: connector,
+                        observe: None,
+                    })
+                }),
             )
             .await;
         assert!(
@@ -888,7 +899,10 @@ mod tests {
         let record = LoadedConfig::new(config, "other".to_owned())
             .expect("open storage session");
         let mount = driver
-            .mount(&record.metadata(), Arc::clone(record.connector()))
+            .mount(
+                &record.metadata(),
+                record.take_mount_connector().expect("mount connector"),
+            )
             .await
             .expect("mount");
         assert!(mount.is_connected());

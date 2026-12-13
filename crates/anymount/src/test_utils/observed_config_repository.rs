@@ -1,7 +1,6 @@
 use crate::{
-    config::ConfigRecordId,
-    config_repositories::{ConfigRepository, SaveCredentialsError},
-    domain::ConfigMetadata,
+    ConfigLookupError, ConfigMetadata, ConfigRepository, SaveCredentialsError,
+    config::ConfigRecordId, domain::RecordCredentialUpdate,
 };
 use futures::channel::oneshot;
 use std::sync::Mutex;
@@ -41,37 +40,31 @@ impl<R> ObservedConfigRepository<R> {
 }
 
 #[async_trait::async_trait(?Send)]
-impl<R: ConfigRepository> ConfigRepository for ObservedConfigRepository<R> {
+impl<R: ConfigRepository<RecordId = ConfigRecordId>> ConfigRepository
+    for ObservedConfigRepository<R>
+{
+    type Record = R::Record;
+    type RecordId = R::RecordId;
+
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         self.repository.list()
     }
 
-    fn find(
-        &self,
-        name: &str,
-    ) -> Result<
-        crate::config::LoadedConfig,
-        crate::config_repositories::ConfigLookupError,
-    > {
+    fn find(&self, name: &str) -> Result<Self::Record, ConfigLookupError> {
         self.repository.find(name)
     }
 
     async fn save_credentials(
         &self,
-        record_id: &ConfigRecordId,
+        update: RecordCredentialUpdate<ConfigRecordId>,
     ) -> Result<Option<u64>, SaveCredentialsError> {
-        let generation = record_id
-            .credential_snapshot(0)
-            .map(|update| update.generation);
-        let Some(generation) = generation else {
-            return self.repository.save_credentials(record_id).await;
-        };
+        let generation = update.update.generation;
         let pause = self.pause.lock().expect("pause").take();
         if let Some((started, release)) = pause {
             let _ = started.send(generation);
             let _ = release.await;
         }
-        let outcome = self.repository.save_credentials(record_id).await;
+        let outcome = self.repository.save_credentials(update).await;
         if outcome != Ok(None) {
             let reported = outcome.ok().flatten().unwrap_or(generation);
             let _ = self.outcomes.send((reported, outcome.map(|_| ())));
