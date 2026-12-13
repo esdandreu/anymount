@@ -1,5 +1,8 @@
 use async_trait::async_trait;
-use std::path::{Path, PathBuf};
+use std::{
+    any::Any,
+    path::{Path, PathBuf},
+};
 
 use super::{ConnectStorageError, Mount};
 
@@ -15,6 +18,13 @@ pub trait Driver {
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
 
+    fn kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+}
+
+#[typetag::serde(tag = "type")]
+pub trait DriverConfig: Send + Sync + Any {
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
