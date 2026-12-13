@@ -1,5 +1,5 @@
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:10:23
+  --> $DIR/domain_traits_fixture.rs:10:23
    |
 LL |     pub trait Direct: Transfer {}
    |                       ^^^^^^^^
@@ -7,43 +7,43 @@ LL |     pub trait Direct: Transfer {}
    = note: `#[deny(domain_trait_thread_bounds)]` on by default
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:11:26
+  --> $DIR/domain_traits_fixture.rs:11:26
    |
 LL |     pub trait Inherited: crate::AliasedBound {}
    |                          ^^^^^^^^^^^^^^^^^^^
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:14:20
+  --> $DIR/domain_traits_fixture.rs:14:20
    |
 LL |         type Item: Sync;
    |                    ^^^^
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:15:52
+  --> $DIR/domain_traits_fixture.rs:15:52
    |
 LL |         fn accept(&self, value: Box<dyn FnOnce() + Transfer>);
    |                                                    ^^^^^^^^
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:16:35
+  --> $DIR/domain_traits_fixture.rs:16:35
    |
 LL |         fn run<T>(&self) where T: Sync;
    |                                   ^^^^
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:17:55
+  --> $DIR/domain_traits_fixture.rs:17:55
    |
 LL |         fn start(&self) -> impl Future<Output = ()> + Transfer;
    |                                                       ^^^^^^^^
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:37:36
+  --> $DIR/domain_traits_fixture.rs:37:36
    |
 LL |             fn added_constraint<T: Send>(&self);
    |                                    ^^^^
 
 error: `Send` and `Sync` bounds belong outside domain traits
-  --> $DIR/domain_traits.rs:42:37
+  --> $DIR/domain_traits_fixture.rs:42:37
    |
 LL |         pub trait StorageConnector: Send {}
    |                                     ^^^^
