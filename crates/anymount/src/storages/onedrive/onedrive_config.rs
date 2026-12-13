@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -123,8 +124,7 @@ impl StorageConfig for OneDriveConfig {
     fn create_connector(
         &self,
         _identity: String,
-    ) -> std::result::Result<Arc<dyn StorageConnector>, AuthorizationError>
-    {
+    ) -> std::result::Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(OneDriveConnector::new(self.clone())))
     }
 
