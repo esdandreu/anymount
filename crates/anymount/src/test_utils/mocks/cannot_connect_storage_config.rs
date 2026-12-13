@@ -1,9 +1,8 @@
-use crate::drivers::ConfiguredConnector;
 use crate::{
     config::StorageConfig,
     domain::{ConnectStorageError, Storage, StorageConnector},
 };
-use std::sync::Arc;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CannotConnectStorageConfig {
@@ -12,8 +11,8 @@ pub struct CannotConnectStorageConfig {
 
 #[typetag::serde(name = "cannot-connect")]
 impl StorageConfig for CannotConnectStorageConfig {
-    fn create_connector(&self, _identity: String) -> ConfiguredConnector {
-        Arc::new(self.clone())
+    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
+        Rc::new(self.clone())
     }
 }
 

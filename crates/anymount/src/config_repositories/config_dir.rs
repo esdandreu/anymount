@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::{config::Config, config_repositories::ConfigRepository};
+use crate::{config::Config, domain::ConfigRepository};
 
 mod config_format;
 mod read_config;
@@ -40,7 +40,12 @@ impl Default for ConfigDir {
 }
 
 impl ConfigRepository for ConfigDir {
+    type Config = Config;
     type Iter<'a> = ConfigFileIter;
+
+    fn config_name(config: &Self::Config) -> &str {
+        &config.mount.name
+    }
 
     fn list(&self) -> Self::Iter<'_> {
         match std::fs::read_dir(&self.path) {

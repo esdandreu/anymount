@@ -2,9 +2,10 @@ mod started_authorization;
 
 pub use started_authorization::{AuthStorageError, StartedAuthorization};
 
-use crate::drivers::ConfiguredConnector;
 use crate::drivers::DriverConfig;
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
+
+use crate::domain::StorageConnector;
 
 pub struct Config {
     pub mount: MountConfig,
@@ -23,7 +24,7 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
     ///
     /// The caller supplies the record's stable `identity`. Clone the returned
     /// handle rather than creating another connector to share live state.
-    fn create_connector(&self, identity: String) -> ConfiguredConnector;
+    fn create_connector(&self, identity: String) -> Rc<dyn StorageConnector>;
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
