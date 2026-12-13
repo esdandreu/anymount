@@ -16,8 +16,8 @@ rustc_lint_defs::declare_lint!(
 
 rustc_lint_defs::declare_lint!(
     pub DOMAIN_TRAIT_GENERICS,
-    Warn,
-    "public domain traits with type or const parameters require review"
+    Deny,
+    "public domain traits must not have type or const parameters"
 );
 
 pub fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
@@ -57,7 +57,7 @@ pub fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
                     DOMAIN_TRAIT_GENERICS,
                     Some(param.span),
                     rustc_errors::DiagDecorator(|diagnostic| {
-                        diagnostic.primary_message("review the type or const parameter on this public domain trait");
+                        diagnostic.primary_message("public domain traits must not have type or const parameters");
                     }),
                 );
             }

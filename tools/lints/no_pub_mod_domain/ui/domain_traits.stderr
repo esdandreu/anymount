@@ -36,15 +36,15 @@ error: `Send` and `Sync` bounds belong outside domain traits
 LL |         fn start(&self) -> impl Future<Output = ()> + Transfer;
    |                                                       ^^^^^^^^
 
-warning: review the type or const parameter on this public domain trait
+error: public domain traits must not have type or const parameters
   --> $DIR/domain_traits.rs:20:27
    |
 LL |     pub trait Generic<'a, T, const N: usize> {}
    |                           ^
    |
-   = note: `#[warn(domain_trait_generics)]` on by default
+   = note: `#[deny(domain_trait_generics)]` on by default
 
-warning: review the type or const parameter on this public domain trait
+error: public domain traits must not have type or const parameters
   --> $DIR/domain_traits.rs:20:30
    |
 LL |     pub trait Generic<'a, T, const N: usize> {}
@@ -62,5 +62,5 @@ error: `Send` and `Sync` bounds belong outside domain traits
 LL |         pub trait StorageConnector: Send {}
    |                                     ^^^^
 
-error: aborting due to 8 previous errors; 2 warnings emitted
+error: aborting due to 10 previous errors
 
