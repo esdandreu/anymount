@@ -1,5 +1,5 @@
 #[cfg(test)]
-use crate::drivers::OpenedConnector;
+use crate::domain::OpenedConnector;
 use crate::drivers::OwnershipGuard;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
