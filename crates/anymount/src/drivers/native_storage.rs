@@ -228,9 +228,7 @@ impl NativeStorage {
         let identity = config.name.clone();
         let storage = config.storage.clone();
         tokio::task::spawn_blocking(move || {
-            Self::open(move || {
-                crate::storages::create_connector(storage.as_ref(), identity)
-            })
+            Self::open(move || storage.create_connector(identity))
         })
         .await
         .map_err(|error| MountError::CannotMountAtPath {
@@ -241,11 +239,9 @@ impl NativeStorage {
     }
 
     fn open(
-        open: impl FnOnce() -> Result<Rc<dyn StorageConnector>, ConnectStorageError>
-        + Send
-        + 'static,
+        open: impl FnOnce() -> Rc<dyn StorageConnector> + Send + 'static,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open()?.connect().await }))
+        Self::start(move || Box::pin(async move { open().connect().await }))
     }
 
     #[cfg(test)]
@@ -787,7 +783,7 @@ mod tests {
                     accessed: Some(SystemTime::UNIX_EPOCH),
                 })])
             });
-            Ok(std::rc::Rc::new(LocalStorageConnector::new(storage)))
+            std::rc::Rc::new(LocalStorageConnector::new(storage))
         })
         .expect("open worker-local storage");
         let mut entries =

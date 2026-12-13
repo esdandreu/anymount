@@ -1,6 +1,5 @@
-use crate::{
-    domain::{ConnectStorageError, Storage, StorageConfig, StorageConnector},
-    storages::StorageProvider,
+use crate::domain::{
+    ConnectStorageError, Storage, StorageConfig, StorageConnector,
 };
 use std::rc::Rc;
 
@@ -10,13 +9,7 @@ pub struct CannotConnectStorageConfig {
 }
 
 #[typetag::serde(name = "cannot-connect")]
-impl StorageConfig for CannotConnectStorageConfig {}
-
-inventory::submit! {
-    crate::storages::StorageAdapter::new::<CannotConnectStorageConfig>()
-}
-
-impl StorageProvider for CannotConnectStorageConfig {
+impl StorageConfig for CannotConnectStorageConfig {
     fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
         Rc::new(self.clone())
     }

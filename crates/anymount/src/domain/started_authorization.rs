@@ -1,4 +1,4 @@
-use crate::domain::StorageConfig;
+use super::StorageConfig;
 
 /// Represents an authorization flow awaiting user completion.
 pub trait StartedAuthorization {

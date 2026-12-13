@@ -9,12 +9,8 @@ pub struct NoOpDriver;
 impl Driver for NoOpDriver {
     async fn mount(
         &self,
-        mount: &MountConfig,
+        _mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        crate::storages::create_connector(
-            mount.storage.as_ref(),
-            mount.name.clone(),
-        )?;
         tokio::task::yield_now().await;
         Ok(Box::new(NoOpMount::default()))
     }

@@ -20,7 +20,6 @@ use crate::domain::{
     WriteFileSession,
 };
 use crate::drivers::DriverAdapter;
-use crate::storages::{StorageAdapter, StorageProvider};
 use async_trait::async_trait;
 use futures::{
     StreamExt,
@@ -238,10 +237,7 @@ impl Driver for BrowserDriver {
         &self,
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let connector = crate::storages::create_connector(
-            mount.storage.as_ref(),
-            mount.name.clone(),
-        )?;
+        let connector = mount.storage.create_connector(mount.name.clone());
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
                 path: mount.path.clone(),
@@ -610,15 +606,11 @@ impl FileSystemAccessStorage {
 pub struct BrowserStorageConfig;
 
 #[typetag::serde(name = "browser")]
-impl StorageConfig for BrowserStorageConfig {}
-
-impl StorageProvider for BrowserStorageConfig {
+impl StorageConfig for BrowserStorageConfig {
     fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
         Rc::new(*self)
     }
 }
-
-inventory::submit! { StorageAdapter::new::<BrowserStorageConfig>() }
 
 #[async_trait(?Send)]
 impl StorageConnector for BrowserStorageConfig {
@@ -705,12 +697,9 @@ fn js_message(error: &JsValue) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use crate::domain::{Config, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         browser::BrowserDriverConfig, get_default_driver_config, init_driver,
-    };
-    use crate::{
-        domain::{Config, MountConfig, Storage, StorageConfig},
-        storages::create_connector,
     };
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsValue;
@@ -926,12 +915,11 @@ mod tests {
         .expect("install picker");
         let config: Box<dyn StorageConfig> =
             serde_json::from_str(r#"{"type":"browser"}"#).expect("config");
-        let provider =
-            create_connector(config.as_ref(), "workspace".to_owned())
-                .expect("open storage session")
-                .connect()
-                .await
-                .expect("select directory");
+        let provider = config
+            .create_connector("workspace".to_owned())
+            .connect()
+            .await
+            .expect("select directory");
         let storage = super::BrowserWorkspace::new(
             std::rc::Rc::from(provider),
             Some(handle.clone()),

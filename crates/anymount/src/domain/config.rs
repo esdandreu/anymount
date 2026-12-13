@@ -1,6 +1,8 @@
-use std::{any::Any, path::PathBuf};
+use std::{path::PathBuf, rc::Rc};
 
-use super::DriverConfig;
+use super::{
+    AuthStorageError, DriverConfig, StartedAuthorization, StorageConnector,
+};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -14,7 +16,21 @@ pub struct MountConfig {
 }
 
 #[typetag::serde(tag = "type")]
-pub trait StorageConfig: dyn_clone::DynClone + Send + Sync + Any {
+pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
+    /// Creates a local connector for the host’s stable record identity.
+    fn create_connector(&self, identity: String) -> Rc<dyn StorageConnector>;
+
+    /// Starts authorization for this storage configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when authorization is unsupported or cannot start.
+    fn start_authorization(
+        self: Box<Self>,
+    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
+        Err(AuthStorageError::NotImplemented { kind: self.kind() })
+    }
+
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
@@ -24,10 +40,7 @@ dyn_clone::clone_trait_object!(StorageConfig);
 
 #[cfg(test)]
 mod tests {
-    use super::StorageConfig;
-    use crate::storages::{
-        AuthStorageError, create_connector, start_authorization,
-    };
+    use super::{AuthStorageError, StorageConfig};
     use crate::{
         domain::ConnectStorageError, test_utils::mocks::EmptyStorageConfig,
     };
@@ -37,7 +50,7 @@ mod tests {
         let config = Box::new(EmptyStorageConfig);
 
         assert!(matches!(
-            start_authorization(config),
+            config.start_authorization(),
             Err(AuthStorageError::NotImplemented { .. })
         ));
     }
@@ -59,8 +72,7 @@ mod tests {
             toml::to_string(&cloned).expect("serialize cloned storage config"),
             serialized
         );
-        let connector = create_connector(cloned.as_ref(), "fixture".to_owned())
-            .expect("create connector");
+        let connector = cloned.create_connector("fixture".to_owned());
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "configured failure"
