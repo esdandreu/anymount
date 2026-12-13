@@ -5,14 +5,12 @@ use super::{ConnectStorageError, Mount};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
-pub trait Driver<C> {
-    /// Registers a mount. No-op if a mount was already registered with the same
-    /// configuration.
+pub trait Driver {
+    /// Registers a mount using the configured storage.
     async fn mount(
         &self,
         name: &str,
         path: &Path,
-        connector: C,
     ) -> Result<Box<dyn Mount>, MountError>;
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
@@ -36,38 +34,19 @@ pub enum MountError {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
-    use crate::test_utils::mocks::{NoOpDriver, NoOpMount};
-
-    #[tokio::test]
-    async fn driver_accepts_local_handles_through_trait_objects() {
-        let driver: Box<dyn Driver<Rc<str>>> = Box::new(NoOpDriver::default());
-        let connector = Rc::from("local");
-        let mount = driver
-            .mount("local", Path::new("/"), connector)
-            .await
-            .expect("mount should succeed");
-        mount.connect().await.expect("connect should succeed");
-        driver
-            .unmount(mount.name())
-            .await
-            .expect("unmount should succeed");
-    }
+    use crate::test_utils::mocks::NoOpMount;
 
     #[tokio::test]
     async fn driver_lifecycle_is_callable_through_trait_object() {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|name, path, connector: &Rc<str>| {
-                name == "test"
-                    && path == Path::new("/tmp/test")
-                    && connector.as_ref() == "test"
+            .withf(|name, path| {
+                name == "test" && path == Path::new("/tmp/test")
             })
             .times(1)
-            .returning(|_, _, _| {
+            .returning(|_, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -76,10 +55,9 @@ mod tests {
             .withf(|name| name == "no-op")
             .times(1)
             .returning(|_| Ok(()));
-        let driver: Box<dyn Driver<Rc<str>>> = Box::new(mock_driver);
-        let connector = Rc::from("test");
+        let driver: Box<dyn Driver> = Box::new(mock_driver);
         let mount = driver
-            .mount("test", Path::new("/tmp/test"), connector)
+            .mount("test", Path::new("/tmp/test"))
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

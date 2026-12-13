@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use crate::app::MountConfig;
-use anymount::{Config, ConfigRepository, domain::Mount, mount};
+use anymount::{ConfigRepository, domain::Mount, mount};
 use async_trait::async_trait;
-
 #[async_trait(?Send)]
 pub trait MountService {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>>;
@@ -32,9 +31,7 @@ impl<R> AnymountMountService<R> {
 }
 
 #[async_trait(?Send)]
-impl<R: ConfigRepository<Config = Config>> MountService
-    for AnymountMountService<R>
-{
+impl<R: ConfigRepository> MountService for AnymountMountService<R> {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
         let mut mounts = Vec::new();
         for config in self.repository.list().map(|config| config.mount) {
@@ -129,7 +126,8 @@ mod tests {
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
         Config, ConfigLookupError, ConfigRepository, MountError,
-        config::MountConfig, domain::Mount, storages::OneDriveConfig,
+        domain::{Mount, MountConfig},
+        storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;
     use ratatui::{Terminal, backend::TestBackend};
@@ -167,7 +165,7 @@ mod tests {
         }
     }
 
-    fn workspace_repository() -> impl ConfigRepository<Config = Config> {
+    fn workspace_repository() -> impl ConfigRepository {
         MockConfigRepository(|| [config("workspace", "/workspace")])
     }
 
@@ -177,9 +175,7 @@ mod tests {
     }
 
     impl TestCatalog {
-        fn repository(
-            self: Rc<Self>,
-        ) -> impl ConfigRepository<Config = Config> {
+        fn repository(self: Rc<Self>) -> impl ConfigRepository {
             MockConfigRepository(move || {
                 self.entries
                     .borrow()

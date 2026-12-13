@@ -8,16 +8,10 @@ where
     F: Fn() -> I,
     I: IntoIterator<Item = Config>,
 {
-    type Config = Config;
-
     type Iter<'a>
         = I::IntoIter
     where
         Self: 'a;
-
-    fn config_name(config: &Self::Config) -> &str {
-        &config.mount.name
-    }
 
     fn list(&self) -> Self::Iter<'_> {
         (self.0)().into_iter()
@@ -26,7 +20,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use anymount::{config::MountConfig, storages::OneDriveConfig};
+    use anymount::{domain::MountConfig, storages::OneDriveConfig};
 
     use super::{Config, ConfigRepository, MockConfigRepository};
 

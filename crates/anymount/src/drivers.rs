@@ -5,7 +5,8 @@ pub use get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
 pub use init_driver::{
-    DefaultDriverConfig, DriverConfig, OpenConnector, init_driver,
+    DefaultDriverConfig, DriverAdapter, DriverInitError, DriverProvider,
+    OpenConnector, init_driver,
 };
 #[cfg(target_arch = "wasm32")]
 pub mod browser;

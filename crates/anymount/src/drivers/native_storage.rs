@@ -226,7 +226,7 @@ impl NativeStorage {
     pub fn open(
         open: crate::drivers::OpenConnector,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open().connect().await }))
+        Self::start(move || Box::pin(async move { open()?.connect().await }))
     }
 
     #[cfg(test)]
@@ -768,7 +768,7 @@ mod tests {
                     accessed: Some(SystemTime::UNIX_EPOCH),
                 })])
             });
-            std::rc::Rc::new(LocalStorageConnector::new(storage))
+            Ok(std::rc::Rc::new(LocalStorageConnector::new(storage)))
         }))
         .expect("open worker-local storage");
         let mut entries =
@@ -780,12 +780,12 @@ mod tests {
     }
     #[test]
     fn reports_initialization_failure() {
-        let config: Box<dyn crate::config::StorageConfig> = toml::from_str(
+        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
             "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
         )
         .expect("test config");
         let result = NativeStorage::open(Box::new(move || {
-            config.create_connector("test".into())
+            crate::storages::create_connector(config.as_ref(), "test".into())
         }));
         assert!(matches!(
             result,
