@@ -1,0 +1,48 @@
+name: Examples Pages
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: pages
+    cancel-in-progress: false
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-unknown-unknown
+            - uses: taiki-e/install-action@wasm-pack
+            - uses: jdx/mise-action@v2
+            - name: Build note editor
+              run: mise run examples:note-editor:build
+            - name: Assemble examples
+              run: |
+                  mkdir -p _site/note-editor
+                  cp examples/index.html _site/index.html
+                  cp examples/note-editor/{index.html,app.mjs,driver.mjs} _site/note-editor/
+                  cp -R examples/note-editor/pkg _site/note-editor/pkg
+            - uses: actions/upload-pages-artifact@v3
+              with:
+                  path: _site
+
+    deploy:
+        needs: build
+        runs-on: ubuntu-latest
+        permissions:
+            pages: write
+            id-token: write
+        environment:
+            name: github-pages
+            url: ${{ steps.deployment.outputs.page_url }}
+        steps:
+            - id: deployment
+              uses: actions/deploy-pages@v4
