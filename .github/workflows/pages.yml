@@ -22,8 +22,8 @@ jobs:
                   targets: wasm32-unknown-unknown
             - uses: taiki-e/install-action@wasm-pack
             - uses: jdx/mise-action@v2
-            - name: Build note editor
-              run: mise run examples:note-editor:build
+            - name: Build examples
+              run: mise run 'examples:*:build'
             - name: Assemble examples
               run: |
                   mkdir -p _site/note-editor
