@@ -1,6 +1,5 @@
-use crate::domain::{
-    Driver, DriverConfig, Mount, MountError, StorageConnector,
-};
+use crate::connector::ConfiguredConnector;
+use crate::domain::{Driver, DriverConfig, Mount, MountError};
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use async_trait::async_trait;
@@ -33,7 +32,7 @@ impl Driver for FuseDriver {
         &self,
         name: &str,
         path: &Path,
-        connector: Arc<dyn StorageConnector>,
+        connector: ConfiguredConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         let storage = tokio::task::spawn_blocking(move || {
             super::native_storage::NativeStorage::open(connector)

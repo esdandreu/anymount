@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 use std::sync::Arc;
 
 use crate::domain::{
@@ -11,7 +12,7 @@ pub struct CannotConnectStorageConfig {
 
 #[typetag::serde(name = "cannot-connect")]
 impl StorageConfig for CannotConnectStorageConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
+    fn create_connector(&self, _identity: String) -> ConfiguredConnector {
         Arc::new(self.clone())
     }
 }

@@ -1,8 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use crate::connector::ConfiguredConnector;
+use std::path::PathBuf;
 
-use super::{
-    AuthStorageError, DriverConfig, StartedAuthorization, StorageConnector,
-};
+use super::{AuthStorageError, DriverConfig, StartedAuthorization};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -21,7 +20,7 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
     ///
     /// The caller supplies the record's stable `identity`. Clone the returned
     /// handle rather than creating another connector to share live state.
-    fn create_connector(&self, identity: String) -> Arc<dyn StorageConnector>;
+    fn create_connector(&self, identity: String) -> ConfiguredConnector;
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()

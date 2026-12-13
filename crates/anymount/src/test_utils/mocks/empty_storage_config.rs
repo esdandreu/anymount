@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 use std::sync::Arc;
 
 use crate::domain::{
@@ -9,7 +10,7 @@ pub struct EmptyStorageConfig;
 
 #[typetag::serde(name = "empty")]
 impl StorageConfig for EmptyStorageConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
+    fn create_connector(&self, _identity: String) -> ConfiguredConnector {
         Arc::new(*self)
     }
 }

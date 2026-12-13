@@ -1,11 +1,10 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
-use crate::domain::{
-    Driver, DriverConfig, Mount, MountError, StorageConnector,
-};
+use crate::connector::ConfiguredConnector;
+use crate::domain::{Driver, DriverConfig, Mount, MountError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 /// Configuration for the Windows CloudFilter driver.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
@@ -34,7 +33,7 @@ impl Driver for WindowsDriver {
         &self,
         name: &str,
         path: &Path,
-        connector: Arc<dyn StorageConnector>,
+        connector: ConfiguredConnector,
     ) -> std::result::Result<Box<dyn Mount>, MountError> {
         let storage =
             tokio::task::spawn_blocking(move || NativeStorage::open(connector))
@@ -59,7 +58,7 @@ impl Driver for WindowsDriver {
 #[cfg(test)]
 mod tests {
     use super::{WindowsDriver, WindowsDriverConfig};
-    use crate::domain::{Driver, DriverConfig};
+    use crate::domain::DriverConfig;
 
     #[test]
     fn config_initializes_empty_driver() {
