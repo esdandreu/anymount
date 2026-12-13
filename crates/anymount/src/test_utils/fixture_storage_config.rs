@@ -6,13 +6,13 @@ use tokio::sync::watch;
 
 use super::mocks::NoOpStorage;
 use crate::{
-    config::StorageConfig,
     domain::{
         Authorization, AuthorizationAttempt, AuthorizationError,
         ConnectStorageError, CredentialEdit, CredentialUpdate,
-        DeviceAuthorization, DeviceAuthorizationFlow, Storage,
+        DeviceAuthorization, DeviceAuthorizationFlow, Storage, StorageConfig,
         StorageConnector,
     },
+    storages::StorageProvider,
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -27,7 +27,13 @@ pub struct FixtureStorageConfig {
 }
 
 #[typetag::serde(name = "test")]
-impl StorageConfig for FixtureStorageConfig {
+impl StorageConfig for FixtureStorageConfig {}
+
+inventory::submit! {
+    crate::storages::StorageAdapter::new::<FixtureStorageConfig>()
+}
+
+impl StorageProvider for FixtureStorageConfig {
     fn create_connector(
         &self,
         _identity: String,

@@ -3,7 +3,7 @@ use super::{
     ConnectPermissionError, FileSystemAccessStorage,
 };
 use crate::domain::{
-    Driver, Mount, MountError, StartWriteFileError, Storage, StoragePath,
+    Mount, MountError, StartWriteFileError, Storage, StoragePath,
     WriteFileError,
 };
 use futures::io::AsyncWriteExt;
@@ -31,7 +31,7 @@ impl BrowserDriverApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if the picker, permission check, or cleanup fails.
+    /// Returns an error if the picker or permission check fails.
     pub async fn mount_workspace(
         &self,
         name: String,
@@ -60,14 +60,9 @@ impl BrowserDriverApi {
             Some(handle),
         );
         if let Err(error) = mount.connect().await {
-            let cleanup = Driver::unmount(&self.driver, &name).await;
+            drop(self.driver.remove_mount(&name));
             if let Some(previous) = previous {
                 self.driver.mounts.borrow_mut().insert(name, previous);
-            }
-            if let Err(cleanup_error) = cleanup {
-                return Err(JsValue::from_str(&format!(
-                    "{error}; cleanup failed: {cleanup_error}"
-                )));
             }
             return Err(JsValue::from_str(&error.to_string()));
         }
@@ -138,16 +133,10 @@ impl BrowserDriverApi {
     }
 
     /// Unregisters a browser workspace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if disconnection fails.
     pub async fn unmount_workspace(&self, name: String) -> Result<(), JsValue> {
-        Driver::unmount(&self.driver, &name)
-            .await
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+        drop(self.driver.remove_mount(&name));
+        Ok(())
     }
-
     /// Reads UTF-8 text from a file in the connected workspace.
     ///
     /// # Errors

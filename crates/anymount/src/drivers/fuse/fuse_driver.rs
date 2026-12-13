@@ -1,23 +1,28 @@
-use crate::drivers::OpenConnector;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use crate::{
-    domain::{ConfigMetadata, Driver, Mount, MountError},
-    drivers::DriverConfig,
+    domain::{ConfigMetadata, Driver, DriverConfig, Mount, MountError},
+    drivers::{DriverAdapter, DriverProvider, OpenConnector},
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 pub struct FuseDriverConfig;
 
 #[typetag::serde(name = "fuse")]
-impl DriverConfig for FuseDriverConfig {
-    fn init(&self) -> Box<dyn Driver<OpenConnector>> {
-        Box::new(FuseDriver)
+impl DriverConfig for FuseDriverConfig {}
+
+impl DriverProvider for FuseDriverConfig {
+    fn init(&self, open: OpenConnector) -> Box<dyn Driver> {
+        Box::new(FuseDriver {
+            open: Cell::new(Some(open)),
+        })
     }
 }
+
+inventory::submit! { DriverAdapter::new::<FuseDriverConfig>() }
 
 inventory::submit! {
     crate::drivers::DefaultDriverConfig {
@@ -26,18 +31,26 @@ inventory::submit! {
     }
 }
 
-#[derive(Default)]
-pub struct FuseDriver;
+/// Creates FUSE mounts.
+pub struct FuseDriver {
+    open: Cell<Option<OpenConnector>>,
+}
 
 #[async_trait(?Send)]
-impl Driver<OpenConnector> for FuseDriver {
+impl Driver for FuseDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         let name = &config.name;
         let path = &config.path;
+        let open =
+            self.open
+                .take()
+                .ok_or_else(|| MountError::CannotMountAtPath {
+                    path: path.to_path_buf(),
+                    message: "driver has already been used to mount".into(),
+                })?;
         let storage = tokio::task::spawn_blocking(move || {
             super::native_storage::NativeStorage::open(open)
         })
