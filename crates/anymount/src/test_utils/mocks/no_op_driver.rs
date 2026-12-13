@@ -1,10 +1,9 @@
-use std::{rc::Rc, sync::Arc};
+use crate::connector::ConfiguredConnector;
+use std::rc::Rc;
 
 use async_trait::async_trait;
 
-use crate::domain::{
-    ConfigMetadata, Driver, Mount, MountError, StorageConnector,
-};
+use crate::domain::{ConfigMetadata, Driver, Mount, MountError};
 use crate::test_utils::mocks::NoOpMount;
 
 #[derive(Default)]
@@ -15,7 +14,7 @@ impl Driver for NoOpDriver {
     async fn mount(
         &self,
         _config: &ConfigMetadata,
-        _connector: Arc<dyn StorageConnector>,
+        _connector: ConfiguredConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         tokio::task::yield_now().await;
         let _ = &self.0;

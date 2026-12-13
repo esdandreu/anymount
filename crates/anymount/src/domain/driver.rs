@@ -1,8 +1,9 @@
-use std::{path::PathBuf, sync::Arc};
+use crate::connector::ConfiguredConnector;
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 
-use super::{ConfigMetadata, ConnectStorageError, Mount, StorageConnector};
+use super::{ConfigMetadata, ConnectStorageError, Mount};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -15,9 +16,8 @@ pub trait Driver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        connector: Arc<dyn StorageConnector>,
+        connector: ConfiguredConnector,
     ) -> Result<Box<dyn Mount>, MountError>;
-
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
 
@@ -61,6 +61,8 @@ pub enum MountError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::domain::{Config, LoadedConfig, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriver, NoOpMount};
