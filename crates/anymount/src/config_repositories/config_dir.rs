@@ -9,7 +9,7 @@ use std::{
 
 use crate::domain::RuntimeBounds;
 #[cfg(test)]
-use crate::domain::{Authorization, StorageConnector};
+use crate::domain::StorageConnector;
 use crate::domain::{
     AuthorizationError, Config, ConfigLookupError, ConfigMetadata,
     ConfigRecordId, ConfigRepository, CredentialUpdate, LoadedConfig,
