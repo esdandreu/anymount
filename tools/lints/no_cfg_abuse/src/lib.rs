@@ -135,7 +135,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/storages/onedrive.rs" => {
                 is_platform_test(&predicate)
             }
-            "crates/anymount/src/connector.rs" => {
+            "crates/anymount/src/drivers/init_driver.rs" => {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
@@ -247,7 +247,7 @@ fn sparse_file_fixture_allows_only_windows_setup() {
 fn accepts_only_explicit_exceptions() {
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/connector.rs"),
+            Path::new("crates/anymount/src/drivers/init_driver.rs"),
             "#[cfg(target_arch = \"wasm32\")] type Local = (); #[cfg(not(target_arch = \"wasm32\"))] type Shared = (); #[cfg(unix)] type Wrong = ();"
         )
         .unwrap(),

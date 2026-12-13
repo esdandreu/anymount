@@ -10,7 +10,7 @@ use std::{ops::Range, pin::Pin};
 use async_trait::async_trait;
 use futures::{Stream, io::AsyncWrite};
 
-use crate::connector::OwnershipGuard;
+use crate::drivers::OwnershipGuard;
 
 use super::{Authorization, AuthorizationError, DirEntry};
 

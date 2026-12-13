@@ -1,8 +1,7 @@
-use crate::connector::ConfiguredConnector;
-use std::sync::{Arc, Mutex};
-
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 use super::mocks::NoOpStorage;
