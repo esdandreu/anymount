@@ -1,4 +1,5 @@
 pub mod config_repositories;
+pub mod connector;
 pub mod domain;
 pub mod drivers;
 pub mod mount;

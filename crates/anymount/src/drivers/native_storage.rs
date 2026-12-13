@@ -223,7 +223,7 @@ impl AsyncWrite for ChunkWriter {
 
 impl NativeStorage {
     pub fn open(
-        connector: Arc<dyn StorageConnector>,
+        connector: Arc<dyn StorageConnector + Send + Sync>,
     ) -> Result<Self, ConnectStorageError> {
         Self::start(move |runtime| {
             (runtime.block_on(connector.connect()), Some(connector))
@@ -246,7 +246,7 @@ impl NativeStorage {
                 &tokio::runtime::Runtime,
             ) -> (
                 Result<Box<dyn crate::domain::Storage>, ConnectStorageError>,
-                Option<Arc<dyn StorageConnector>>,
+                Option<Arc<dyn StorageConnector + Send + Sync>>,
             ) + Send
             + 'static,
     {
@@ -410,7 +410,7 @@ impl NativeStorage {
 
 fn settle_renewal(
     runtime: &tokio::runtime::Runtime,
-    connector: Option<&dyn StorageConnector>,
+    connector: Option<&(dyn StorageConnector + Send + Sync)>,
 ) {
     if let Some(auth) = connector.and_then(StorageConnector::authorization) {
         runtime.block_on(auth.settle_renewal());

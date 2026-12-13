@@ -1,3 +1,4 @@
+use crate::connector::OwnershipGuard;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
@@ -7,7 +8,6 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use crate::domain::RuntimeBounds;
 use crate::domain::{
     ConfigLookupError, ConfigMetadata, ConfigRecordId, ConfigRepository,
     CredentialUpdate, LoadedConfig, SaveCredentialsError,
@@ -130,7 +130,7 @@ impl ConfigDir {
         let file = ConfigFile::resolve(path)
             .inspect_err(|(path, error)| error.warn(path))
             .map_err(|_| ConfigLookupError::Invalid)?;
-        let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
+        let guard: OwnershipGuard = Arc::new(ConfigOwnership {
             file: lock_target(&file.target)?,
         });
         if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {

@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 use std::sync::Arc;
 
 use crate::domain::{
@@ -13,7 +14,7 @@ impl StorageConfig for EmptyStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
-    ) -> Result<Arc<dyn StorageConnector>, AuthorizationError> {
+    ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(*self))
     }
 }

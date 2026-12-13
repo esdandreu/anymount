@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -27,7 +28,7 @@ impl StorageConfig for FixtureStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
-    ) -> Result<Arc<dyn StorageConnector>, AuthorizationError> {
+    ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(FixtureStorageConnector {
             saved: self.clone(),
             generation: watch::channel(0).0,
