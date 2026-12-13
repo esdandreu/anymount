@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::app::MountConfig;
 use anymount::connected_mount::ConnectedMount;
 use anymount::domain::AuthorizationError;
-use anymount::{ConfigRepository, LoadedConfig, config::ConfigRecordId};
+use anymount::{ConfigRepository, LoadedConfig, loaded_config::ConfigRecordId};
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -198,9 +198,9 @@ mod tests {
     use anymount::{
         Config, ConfigLookupError, ConfigMetadata, ConfigRepository,
         LoadedConfig, MountError,
-        config::{ConfigRecordId, MountConfig},
         connected_mount::ConnectError,
-        domain::Mount,
+        domain::{Mount, MountConfig},
+        loaded_config::ConfigRecordId,
         storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;

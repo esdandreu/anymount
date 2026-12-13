@@ -2,8 +2,8 @@ use anymount::connected_mount::{ConnectedMount, disconnect_all};
 use anymount::domain::AuthorizationError;
 use anymount::drivers::native_signal::NativeSignal;
 use anymount::{
-    ConfigRepository, LoadedConfig, config::ConfigRecordId,
-    config_repositories::ConfigDir,
+    ConfigRepository, LoadedConfig, config_repositories::ConfigDir,
+    loaded_config::ConfigRecordId,
 };
 use clap::{Args, Subcommand};
 use color_eyre::eyre::eyre;

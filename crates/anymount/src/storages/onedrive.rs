@@ -11,11 +11,11 @@ pub use one_drive_connector::{
 };
 
 use crate::{
-    config::StorageConfig,
     domain::{
         AuthorizationError, ConnectStorageError, DirEntry, DirStream,
-        ReadDirError, ReadFileAtError, Storage, StoragePath,
+        ReadDirError, ReadFileAtError, Storage, StorageConfig, StoragePath,
     },
+    storages::StorageProvider,
 };
 use futures::{
     StreamExt,
@@ -149,7 +149,13 @@ impl StorageConfig for OneDriveConfig {
     fn validate(&self) -> Result<(), AuthorizationError> {
         OneDriveConfig::validate(self)
     }
+}
 
+inventory::submit! {
+    crate::storages::StorageAdapter::new::<OneDriveConfig>()
+}
+
+impl StorageProvider for OneDriveConfig {
     fn create_connector(
         &self,
         identity: String,

@@ -1,6 +1,6 @@
 use crate::{
     ConfigLookupError, ConfigMetadata, ConfigRepository, SaveCredentialsError,
-    config::ConfigRecordId, domain::RecordCredentialUpdate,
+    domain::RecordCredentialUpdate, loaded_config::ConfigRecordId,
 };
 use futures::channel::oneshot;
 use std::sync::Mutex;

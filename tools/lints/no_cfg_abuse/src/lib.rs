@@ -130,9 +130,6 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs"
             | "crates/anymount/src/test_utils/mocks/mod.rs" => is_not_wasm(&predicate),
-            "crates/anymount/src/config.rs" => {
-                is_not_wasm(&predicate) || is_native_or_test(&predicate)
-            }
             "crates/anymount/src/domain/runtime_bounds.rs"
             | "crates/anymount/src/storages/onedrive/runtime.rs"
             | "crates/anymount/src/storages/onedrive/fake_oauth_runtime.rs" => {
@@ -199,20 +196,6 @@ fn is_not_wasm(meta: &Meta) -> bool {
     matches!(meta, Meta::List(list) if list.path.is_ident("not") && syn::parse2::<Meta>(list.tokens.clone()).is_ok_and(|inner| is_wasm(&inner)))
 }
 
-fn is_native_or_test(meta: &Meta) -> bool {
-    let Meta::List(list) = meta else { return false };
-    if !list.path.is_ident("any") {
-        return false;
-    }
-    let Ok(parts) = Punctuated::<Meta, Token![,]>::parse_terminated
-        .parse2(list.tokens.clone())
-    else {
-        return false;
-    };
-    parts.len() == 2
-        && parts.first().is_some_and(is_not_wasm)
-        && matches!(parts.last(), Some(Meta::Path(path)) if path.is_ident("test"))
-}
 
 fn is_platform_test(meta: &Meta) -> bool {
     let Meta::List(list) = meta else { return false };
@@ -303,16 +286,6 @@ fn accepts_only_explicit_exceptions() {
         check_source(
             Path::new("crates/anymount/src/config_repositories/config_dir/config_file.rs"),
             "#[cfg(unix)] fn unix() {} #[cfg(windows)] fn windows() {} #[cfg(test)] mod tests {} #[cfg(target_arch = \"wasm32\")] fn wrong() {}"
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        check_source(
-            Path::new("crates/anymount/src/config.rs"),
-            r#"#[cfg(any(not(target_arch = "wasm32"), test))] struct Owned;
-               #[cfg(not(target_arch = "wasm32"))] fn load() {}
-               #[cfg(any(target_arch = "wasm32", test))] struct Unexpected;"#
         )
         .unwrap(),
         1
