@@ -25,7 +25,6 @@ where
     async fn save_credentials(
         &self,
         _: &ConfigRecordId,
-        _: u64,
     ) -> Result<Option<u64>, SaveCredentialsError> {
         Err(SaveCredentialsError)
     }

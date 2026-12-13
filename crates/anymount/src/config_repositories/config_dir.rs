@@ -9,9 +9,8 @@ use std::{
 
 use crate::domain::RuntimeBounds;
 use crate::domain::{
-    Authorization, ConfigLookupError, ConfigMetadata, ConfigRecordId,
-    ConfigRepository, ConnectStorageError, CredentialUpdate, LoadedConfig,
-    SaveCredentialsError, Storage, StorageConnector,
+    ConfigLookupError, ConfigMetadata, ConfigRecordId, ConfigRepository,
+    CredentialUpdate, LoadedConfig, SaveCredentialsError,
 };
 use async_trait::async_trait;
 
@@ -33,22 +32,6 @@ impl Drop for ConfigOwnership {
     }
 }
 
-struct OwnedConnector<G> {
-    inner: Arc<dyn StorageConnector>,
-    _guard: G,
-}
-
-#[async_trait(?Send)]
-impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
-    fn authorization(&self) -> Option<&dyn Authorization> {
-        self.inner.authorization()
-    }
-
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        self.inner.connect().await
-    }
-}
-
 struct Record {
     id: Weak<ConfigRecordId>,
     file: ConfigFile,
@@ -63,30 +46,29 @@ struct SavedRecord {
 impl Record {
     async fn persist(
         self: Arc<Self>,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
+        snapshot: impl FnOnce(&ConfigRecordId, u64) -> Option<CredentialUpdate>
+        + Send
+        + 'static,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
         let owner = self.id.upgrade().ok_or(SaveCredentialsError)?;
         tokio::task::spawn_blocking(move || {
-            // Keep the record locked even if the caller cancels the save.
-            let _owner = owner;
-            self.save(update)
+            let mut saved =
+                self.saved.lock().map_err(|_| SaveCredentialsError)?;
+            let Some(update) =
+                snapshot(&owner, saved.generation.unwrap_or_default())
+            else {
+                return Ok(None);
+            };
+            let generation = update.generation;
+            if saved.generation.is_some_and(|last| last >= generation) {
+                return Ok(None);
+            }
+            self.file.patch(&mut saved.contents, update)?;
+            saved.generation = Some(generation);
+            Ok(Some(generation))
         })
         .await
         .map_err(|_| SaveCredentialsError)?
-    }
-
-    fn save(
-        &self,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
-        let mut saved = self.saved.lock().map_err(|_| SaveCredentialsError)?;
-        let generation = update.generation;
-        if saved.generation.is_some_and(|last| last >= generation) {
-            return Ok(());
-        }
-        self.file.patch(&mut saved.contents, update)?;
-        saved.generation = Some(generation);
-        Ok(())
     }
 }
 
@@ -170,21 +152,10 @@ impl ConfigDir {
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
-        let connector = config
-            .mount
-            .storage
-            .create_connector(identity)
+        let loaded = LoadedConfig::new_owned(config, identity, guard)
             .map_err(|_| ReadConfigError::CannotInitializeConnector)
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
-        connector.retain_ownership(Arc::clone(&guard));
-        let loaded = LoadedConfig::new_owned(
-            config,
-            Arc::new(OwnedConnector {
-                inner: connector,
-                _guard: guard,
-            }),
-        );
         let id = loaded.record_id().expect("owned record");
         self.records
             .lock()
@@ -219,7 +190,10 @@ impl ConfigDir {
         record_id: &ConfigRecordId,
         update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
-        self.record(record_id)?.persist(update).await
+        self.record(record_id)?
+            .persist(move |_, _| Some(update))
+            .await
+            .map(|_| ())
     }
 }
 
@@ -292,16 +266,10 @@ impl ConfigRepository for ConfigDir {
     async fn save_credentials(
         &self,
         record_id: &ConfigRecordId,
-        after_generation: u64,
     ) -> Result<Option<u64>, SaveCredentialsError> {
-        let record = self.record(record_id)?;
-        let Some(update) = record_id.credential_snapshot(after_generation)
-        else {
-            return Ok(None);
-        };
-        let generation = update.generation;
-        record.persist(update).await?;
-        Ok(Some(generation))
+        self.record(record_id)?
+            .persist(ConfigRecordId::credential_snapshot)
+            .await
     }
 }
 
@@ -520,13 +488,15 @@ storage:
             .credential_snapshot(0)
             .expect("credential update");
         assert!(!format!("{update:?}").contains("rotated-password"));
-        repository
-            .save_credentials(
-                record.record_id().expect("record ID").as_ref(),
-                0,
-            )
-            .await
-            .expect("save rotated fixture credentials");
+        let id = record.record_id().expect("record ID");
+        let (first, second) = tokio::join!(
+            repository.save_credentials(id),
+            repository.save_credentials(id),
+        );
+        let mut saved =
+            [first.expect("first save"), second.expect("second save")];
+        saved.sort_unstable();
+        assert_eq!(saved, [None, Some(update.generation)]);
         let saved: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(path).expect("saved fixture"),
         )
@@ -574,7 +544,7 @@ storage:
             let id = record.record_id().expect("record ID").as_ref();
             let active = repository.record(id).expect("active record");
             let _writer = active.saved.lock().expect("block writes");
-            let mut save = Box::pin(repository.save_credentials(id, 0));
+            let mut save = Box::pin(repository.save_credentials(id));
             assert!(futures::poll!(&mut save).is_pending());
             drop(save);
             drop(record);
