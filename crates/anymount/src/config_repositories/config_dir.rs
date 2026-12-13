@@ -228,6 +228,13 @@ impl Drop for ConfigOwnership {
 }
 
 fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
+    #[cfg(windows)]
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    #[cfg(windows)]
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
     let mut name = target.as_os_str().to_os_string();
     name.push(".anymount.lock");
     let mut options = OpenOptions::new();
@@ -236,14 +243,19 @@ fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
     options
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+
     let file = options
         .open(PathBuf::from(name))
         .map_err(|_| ConfigLookupError::Unavailable)?;
-    if !file
-        .metadata()
-        .map_err(|_| ConfigLookupError::Unavailable)?
-        .is_file()
-    {
+    let metadata =
+        file.metadata().map_err(|_| ConfigLookupError::Unavailable)?;
+    if !metadata.is_file() {
+        return Err(ConfigLookupError::Unavailable);
+    }
+    #[cfg(windows)]
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(ConfigLookupError::Unavailable);
     }
     file.try_lock().map_err(|error| match error {
@@ -969,6 +981,28 @@ storage:
         assert!(matches!(first.find("drive"), Err(ConfigLookupError::Busy)));
         drop(alias);
         assert!(first.find("drive").is_ok());
+    }
+
+    #[test]
+    fn rejects_symlinks_as_lock_files() {
+        let directory = TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let target = directory.path().join("other.lock");
+        File::create(&target).expect("create unrelated file");
+        let lock_path = directory.path().join("drive.json.anymount.lock");
+        create_file_symlink(&target, &lock_path);
+
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        assert!(matches!(
+            repository.find("drive"),
+            Err(ConfigLookupError::Unavailable)
+        ));
+        std::fs::remove_file(lock_path).expect("remove symlink");
+        assert!(repository.find("drive").is_ok());
     }
 
     pub fn create_file_symlink(target: &Path, link: &Path) {
