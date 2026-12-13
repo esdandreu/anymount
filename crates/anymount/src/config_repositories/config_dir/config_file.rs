@@ -6,8 +6,8 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::config::{Config, MountConfig, StorageConfig};
-use crate::drivers::DriverConfig;
+use crate::domain::DriverConfig;
+use crate::domain::{Config, MountConfig, StorageConfig};
 
 use super::config_format::ConfigFormat;
 

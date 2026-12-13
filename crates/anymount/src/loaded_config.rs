@@ -1,62 +1,17 @@
-use crate::drivers::{OpenConnector, OwnershipGuard, with_guard};
-use std::{fmt, path::PathBuf, sync::Arc};
-
-use crate::domain::{
-    AuthorizationError, ConfigMetadata, ConnectStorageError, StorageConnector,
-};
-use crate::drivers::DriverConfig;
 use std::{
     cell::{OnceCell, RefCell},
+    fmt,
     rc::Rc,
+    sync::Arc,
 };
-pub struct Config {
-    pub mount: MountConfig,
-    pub driver: Option<Box<dyn DriverConfig>>,
-}
 
-pub struct MountConfig {
-    pub name: String,
-    pub path: PathBuf,
-    pub storage: Box<dyn StorageConfig>,
-}
-
-#[typetag::serde(tag = "type")]
-pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
-    /// Creates a connector with independent live state for a saved record.
-    ///
-    /// Use the same host-selected `identity` when resuming authorization.
-    /// Clone the handle rather than creating another connector to share state.
-    /// Retain `ownership` during detached work that uses the record.
-    ///
-    /// # Errors
-    ///
-    /// Returns a setup error when the provider cannot use this configuration.
-    fn create_connector(
-        &self,
-        identity: String,
-        ownership: Option<OwnershipGuard>,
-    ) -> Result<Rc<dyn StorageConnector>, AuthorizationError>;
-
-    fn validate(&self) -> Result<(), AuthorizationError> {
-        Ok(())
-    }
-
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
-}
-
-dyn_clone::clone_trait_object!(StorageConfig);
-
-impl From<Config> for ConfigMetadata {
-    fn from(config: Config) -> Self {
-        Self {
-            name: config.mount.name,
-            path: config.mount.path,
-            storage_type: config.mount.storage.kind().to_owned(),
-        }
-    }
-}
+use crate::{
+    domain::{
+        AuthorizationError, Config, ConfigMetadata, ConnectStorageError,
+        StorageConnector,
+    },
+    drivers::{OpenConnector, OwnershipGuard, with_guard},
+};
 
 pub struct ConfigRecordId {
     _lease: OwnershipGuard,
@@ -110,13 +65,15 @@ impl LoadedConfig {
         let lease = guard.clone();
         let kind = storage.kind();
         let open = Box::new(move || {
-            let connector =
-                storage.create_connector(identity, lease).map_err(|error| {
-                    ConnectStorageError::Failed {
-                        kind,
-                        message: error.to_string(),
-                    }
-                })?;
+            let connector = crate::storages::create_connector(
+                storage.as_ref(),
+                identity,
+                lease,
+            )
+            .map_err(|error| ConnectStorageError::Failed {
+                kind,
+                message: error.to_string(),
+            })?;
             Ok(crate::drivers::OpenedConnector {
                 connector,
                 observe: None,
@@ -190,7 +147,6 @@ impl LoadedConfig {
     pub async fn mount(
         &self,
     ) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
-        let driver = self.create_driver()?;
         let open = self
             .take_mount_connector()
             .map_err(crate::domain::MountError::from)?;
@@ -201,19 +157,18 @@ impl LoadedConfig {
             }
             Ok(opened)
         });
-        driver
-            .mount(&self.metadata(), open)
+        self.create_driver(open)?
+            .mount(&self.metadata())
             .await
             .map_err(crate::mount::MountError::from)
     }
 
     pub fn create_driver(
         &self,
-    ) -> Result<
-        Box<dyn crate::domain::Driver<OpenConnector>>,
-        crate::drivers::NoDefaultDriver,
-    > {
-        crate::drivers::init_driver(self.config.driver.as_deref())
+        open: OpenConnector,
+    ) -> Result<Box<dyn crate::domain::Driver>, crate::drivers::DriverInitError>
+    {
+        crate::drivers::init_driver(self.config.driver.as_deref(), open)
     }
 
     /// Opens the connector locally for standalone sign-in.
@@ -241,7 +196,10 @@ impl LoadedConfig {
     }
 
     #[cfg(test)]
-    pub fn with_test_driver(mut self, driver: Box<dyn DriverConfig>) -> Self {
+    pub fn with_test_driver(
+        mut self,
+        driver: Box<dyn crate::domain::DriverConfig>,
+    ) -> Self {
         self.config.driver = Some(driver);
         self
     }
@@ -249,8 +207,8 @@ impl LoadedConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::StorageConfig;
     use crate::domain::ConnectStorageError;
+    use crate::domain::StorageConfig;
 
     #[tokio::test(flavor = "current_thread")]
     async fn storage_config_round_trip_preserves_connector_settings() {
@@ -269,9 +227,12 @@ mod tests {
             toml::to_string(&cloned).expect("serialize cloned storage config"),
             serialized
         );
-        let connector = cloned
-            .create_connector("fixture".to_owned(), None)
-            .expect("create connector");
+        let connector = crate::storages::create_connector(
+            cloned.as_ref(),
+            "fixture".to_owned(),
+            None,
+        )
+        .expect("create connector");
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "configured failure"

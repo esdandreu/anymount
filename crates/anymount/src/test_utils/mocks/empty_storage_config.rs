@@ -1,16 +1,23 @@
 use crate::drivers::OwnershipGuard;
 use crate::{
-    config::StorageConfig,
     domain::{
-        AuthorizationError, ConnectStorageError, Storage, StorageConnector,
+        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+        StorageConnector,
     },
+    storages::StorageProvider,
 };
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EmptyStorageConfig;
 
 #[typetag::serde(name = "empty")]
-impl StorageConfig for EmptyStorageConfig {
+impl StorageConfig for EmptyStorageConfig {}
+
+inventory::submit! {
+    crate::storages::StorageAdapter::new::<EmptyStorageConfig>()
+}
+
+impl StorageProvider for EmptyStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
