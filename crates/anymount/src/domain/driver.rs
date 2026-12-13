@@ -2,9 +2,10 @@ use async_trait::async_trait;
 use std::{
     any::Any,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
-use super::{ConnectStorageError, Mount};
+use super::{ConnectStorageError, Mount, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -14,6 +15,7 @@ pub trait Driver {
         &self,
         name: &str,
         path: &Path,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError>;
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
@@ -22,6 +24,14 @@ pub trait Driver {
         std::any::type_name::<Self>()
     }
 }
+
+/// Opens storage on the executor chosen by the driver.
+///
+/// Only this constructor crosses threads; the connector remains local.
+pub type OpenConnector = Box<
+    dyn FnOnce() -> Result<Rc<dyn StorageConnector>, ConnectStorageError>
+        + Send,
+>;
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync + Any {
@@ -45,18 +55,18 @@ pub enum MountError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::NoOpMount;
+    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpMount};
 
     #[tokio::test]
     async fn driver_lifecycle_is_callable_through_trait_object() {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|name, path| {
+            .withf(|name, path, _| {
                 name == "test" && path == Path::new("/tmp/test")
             })
             .times(1)
-            .returning(|_, _| {
+            .returning(|_, _, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -67,7 +77,11 @@ mod tests {
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
         let mount = driver
-            .mount("test", Path::new("/tmp/test"))
+            .mount(
+                "test",
+                Path::new("/tmp/test"),
+                Box::new(|| Ok(Rc::new(EmptyStorageConfig))),
+            )
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

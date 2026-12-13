@@ -13,8 +13,8 @@ pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
     let open = Box::new(move || {
         crate::storages::create_connector(storage.as_ref(), identity)
     });
-    init_driver(config.driver.as_deref(), open)?
-        .mount(&mount.name, &mount.path)
+    init_driver(config.driver.as_deref())?
+        .mount(&mount.name, &mount.path, open)
         .await
         .map_err(MountError::from)
 }

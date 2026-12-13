@@ -1,12 +1,13 @@
+use crate::domain::OpenConnector;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use crate::{
     domain::{Driver, DriverConfig, Mount, MountError},
-    drivers::{DriverAdapter, DriverProvider, OpenConnector},
+    drivers::DriverAdapter,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 pub struct FuseDriverConfig;
@@ -14,15 +15,13 @@ pub struct FuseDriverConfig;
 #[typetag::serde(name = "fuse")]
 impl DriverConfig for FuseDriverConfig {}
 
-impl DriverProvider for FuseDriverConfig {
-    fn init(&self, open: OpenConnector) -> Box<dyn Driver> {
-        Box::new(FuseDriver {
-            open: Cell::new(Some(open)),
-        })
+impl From<&FuseDriverConfig> for FuseDriver {
+    fn from(_: &FuseDriverConfig) -> Self {
+        Self
     }
 }
 
-inventory::submit! { DriverAdapter::new::<FuseDriverConfig>() }
+inventory::submit! { DriverAdapter::new::<FuseDriverConfig, FuseDriver>() }
 
 inventory::submit! {
     crate::drivers::DefaultDriverConfig {
@@ -32,9 +31,7 @@ inventory::submit! {
 }
 
 /// Creates FUSE mounts.
-pub struct FuseDriver {
-    open: Cell<Option<OpenConnector>>,
-}
+pub struct FuseDriver;
 
 #[async_trait(?Send)]
 impl Driver for FuseDriver {
@@ -42,14 +39,8 @@ impl Driver for FuseDriver {
         &self,
         name: &str,
         path: &Path,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let open =
-            self.open
-                .take()
-                .ok_or_else(|| MountError::CannotMountAtPath {
-                    path: path.to_path_buf(),
-                    message: "driver has already been used to mount".into(),
-                })?;
         let storage = tokio::task::spawn_blocking(move || {
             super::native_storage::NativeStorage::open(open)
         })

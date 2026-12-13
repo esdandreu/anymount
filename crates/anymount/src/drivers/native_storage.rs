@@ -224,7 +224,7 @@ impl AsyncWrite for ChunkWriter {
 
 impl NativeStorage {
     pub fn open(
-        open: crate::drivers::OpenConnector,
+        open: crate::domain::OpenConnector,
     ) -> Result<Self, ConnectStorageError> {
         Self::start(move || Box::pin(async move { open()?.connect().await }))
     }
