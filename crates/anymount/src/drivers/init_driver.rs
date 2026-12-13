@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::rc::Rc;
 
 use super::get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
@@ -8,7 +8,7 @@ use crate::domain::{Driver, StorageConnector};
 /// Initializes the configured driver or the default driver.
 pub fn init_driver(
     config: Option<&dyn DriverConfig>,
-) -> Result<Box<dyn Driver<ConfiguredConnector>>, NoDefaultDriver> {
+) -> Result<Box<dyn Driver<OpenConnector>>, NoDefaultDriver> {
     let config = match config {
         Some(config) => config,
         None => get_default_driver_config()?,
@@ -16,17 +16,12 @@ pub fn init_driver(
     Ok(config.init())
 }
 
-/// The connector handle passed to the selected host's mount driver.
-#[cfg(not(target_arch = "wasm32"))]
-pub type ConfiguredConnector = Arc<dyn StorageConnector + Send + Sync>;
-
-/// The connector handle passed to the selected host's mount driver.
-#[cfg(target_arch = "wasm32")]
-pub type ConfiguredConnector = Arc<dyn StorageConnector>;
+/// Creates a connector on the driver's owning executor.
+pub type OpenConnector = Box<dyn FnOnce() -> Rc<dyn StorageConnector> + Send>;
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync {
-    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>>;
+    fn init(&self) -> Box<dyn Driver<OpenConnector>>;
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()

@@ -5,6 +5,7 @@ mod empty_storage_config;
 mod fake_writer;
 mod gated_drop_storage;
 mod gated_read_storage;
+mod local_storage_connector;
 mod memory_write_storage;
 mod mock_storage;
 mod no_op_driver;
@@ -21,6 +22,7 @@ pub use empty_storage_config::EmptyStorageConfig;
 pub use fake_writer::FakeWriter;
 pub use gated_drop_storage::GatedDropStorage;
 pub use gated_read_storage::GatedReadStorage;
+pub use local_storage_connector::LocalStorageConnector;
 pub use memory_write_storage::{
     MemoryWriteStorage, TrailerWriteSession, WriteSessionState,
 };

@@ -9,9 +9,14 @@ use crate::{config::Config, domain::Mount};
 pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
     let driver = init_driver(config.driver.as_deref())?;
     let mount = &config.mount;
-    let connector = mount.storage.create_connector(mount.name.clone());
+    let storage = mount.storage.clone();
+    let identity = mount.name.clone();
     driver
-        .mount(&mount.name, &mount.path, connector)
+        .mount(
+            &mount.name,
+            &mount.path,
+            Box::new(move || storage.create_connector(identity)),
+        )
         .await
         .map_err(MountError::from)
 }
