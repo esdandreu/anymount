@@ -18,22 +18,46 @@ mod config_format;
 use config_file::{ConfigFile, ReadConfigError};
 use config_format::ConfigFormat;
 
-#[derive(Debug)]
-struct ConfigOwnership {
-    file: File,
-}
-
-impl Drop for ConfigOwnership {
-    fn drop(&mut self) {
-        // A fork can briefly inherit the descriptor before close-on-exec.
-        let _ = self.file.unlock();
-    }
-}
-
 /// Lists configuration metadata and opens named records under an exclusive lock.
 #[derive(Clone)]
 pub struct ConfigDir {
     path: PathBuf,
+}
+
+impl ConfigDir {
+    /// Creates a repository for an explicit configuration directory.
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl ConfigRepository for ConfigDir {
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+        Box::new(self.entries().into_values().flatten().filter_map(|path| {
+            let file = ConfigFile::resolve(path)
+                .inspect_err(|(path, error)| error.warn(path))
+                .ok()?;
+            file.read()
+                .inspect_err(|error| error.warn(&file.entry))
+                .ok()
+                .map(ConfigMetadata::from)
+        }))
+    }
+
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+        let path = self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
+                name: name.to_owned(),
+            }
+        })?;
+        Self::load(path)
+    }
+}
+
+impl Default for ConfigDir {
+    fn default() -> Self {
+        ConfigDir::new(default_config_dir())
+    }
 }
 
 impl std::fmt::Debug for ConfigDir {
@@ -45,11 +69,6 @@ impl std::fmt::Debug for ConfigDir {
 }
 
 impl ConfigDir {
-    /// Creates a repository for an explicit configuration directory.
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
     fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
         let paths = match self.path.canonicalize().and_then(std::fs::read_dir) {
             Ok(paths) => paths,
@@ -107,6 +126,18 @@ impl ConfigDir {
     }
 }
 
+#[derive(Debug)]
+struct ConfigOwnership {
+    file: File,
+}
+
+impl Drop for ConfigOwnership {
+    fn drop(&mut self) {
+        // A fork can briefly inherit the descriptor before close-on-exec.
+        let _ = self.file.unlock();
+    }
+}
+
 fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
     let mut name = target.as_os_str().to_os_string();
     name.push(".anymount.lock");
@@ -141,35 +172,6 @@ fn default_config_dir() -> PathBuf {
             Ok(current_dir) => current_dir,
             Err(_) => PathBuf::from("."),
         },
-    }
-}
-
-impl Default for ConfigDir {
-    fn default() -> Self {
-        ConfigDir::new(default_config_dir())
-    }
-}
-
-impl ConfigRepository for ConfigDir {
-    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
-        Box::new(self.entries().into_values().flatten().filter_map(|path| {
-            let file = ConfigFile::resolve(path)
-                .inspect_err(|(path, error)| error.warn(path))
-                .ok()?;
-            file.read()
-                .inspect_err(|error| error.warn(&file.entry))
-                .ok()
-                .map(ConfigMetadata::from)
-        }))
-    }
-
-    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
-        let path = self.entries().remove(name).flatten().ok_or_else(|| {
-            ConfigLookupError::NotFound {
-                name: name.to_owned(),
-            }
-        })?;
-        Self::load(path)
     }
 }
 
