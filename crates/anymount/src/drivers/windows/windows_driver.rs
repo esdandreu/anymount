@@ -1,7 +1,7 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
-use crate::connector::ConfiguredConnector;
 use crate::domain::{ConfigMetadata, Driver, DriverConfig, Mount, MountError};
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 /// Configuration for the Windows CloudFilter driver.
