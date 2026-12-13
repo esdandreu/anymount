@@ -7,9 +7,7 @@ use std::{
 use super::get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
-use crate::domain::{
-    ConnectStorageError, Driver, DriverConfig, StorageConnector,
-};
+use crate::domain::{Driver, DriverConfig, StorageConnector};
 
 /// Initializes the configured driver or the default driver.
 ///
@@ -19,7 +17,6 @@ use crate::domain::{
 /// driver adapter.
 pub fn init_driver(
     config: Option<&dyn DriverConfig>,
-    open: OpenConnector,
 ) -> Result<Box<dyn Driver>, DriverInitError> {
     let config = match config {
         Some(config) => config,
@@ -32,7 +29,7 @@ pub fn init_driver(
         .ok_or_else(|| DriverInitError::UnregisteredAdapter {
             kind: config.kind(),
         })?;
-    Ok((adapter.init)(config, open))
+    Ok((adapter.init)(config))
 }
 
 /// A driver could not be selected or initialized.
@@ -44,23 +41,6 @@ pub enum DriverInitError {
     /// The chosen configuration has no registered driver adapter.
     #[error("no driver adapter is registered for {kind}")]
     UnregisteredAdapter { kind: &'static str },
-}
-
-/// Creates the connector on the driver's owning executor.
-pub type OpenConnector =
-    Box<dyn FnOnce() -> Result<OpenedConnector, ConnectStorageError> + Send>;
-
-pub struct OpenedConnector {
-    pub connector: Rc<dyn StorageConnector>,
-    pub observe: Option<
-        Box<
-            dyn FnOnce(
-                Rc<dyn StorageConnector>,
-                futures::channel::oneshot::Receiver<()>,
-            )
-                -> futures::future::LocalBoxFuture<'static, ()>,
-        >,
-    >,
 }
 
 /// Keeps a native record's lease alive during detached provider work.
@@ -98,29 +78,27 @@ impl StorageConnector for GuardedConnector {
     }
 }
 
-/// Builds a driver from its saved configuration.
-pub trait DriverProvider: DriverConfig {
-    /// Initializes a driver that opens storage when mounted.
-    fn init(&self, open: OpenConnector) -> Box<dyn Driver>;
-}
-
 /// Registers runtime construction for a concrete driver configuration.
 #[derive(Debug)]
 pub struct DriverAdapter {
     config_type: fn() -> TypeId,
-    init: fn(&dyn DriverConfig, OpenConnector) -> Box<dyn Driver>,
+    init: fn(&dyn DriverConfig) -> Box<dyn Driver>,
 }
 
 impl DriverAdapter {
-    /// Binds the configuration type to its driver provider.
-    pub const fn new<C: DriverProvider>() -> Self {
+    /// Binds saved settings to the concrete driver constructor.
+    pub const fn new<C, D>() -> Self
+    where
+        C: DriverConfig,
+        D: Driver + for<'a> From<&'a C> + 'static,
+    {
         Self {
             config_type: TypeId::of::<C>,
-            init: |config, open| {
-                (config as &dyn Any)
+            init: |config| {
+                let config = (config as &dyn Any)
                     .downcast_ref::<C>()
-                    .expect("driver adapter config type matches")
-                    .init(open)
+                    .expect("driver adapter config type matches");
+                Box::new(D::from(config))
             },
         }
     }

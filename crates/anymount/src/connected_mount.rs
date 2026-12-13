@@ -1,10 +1,10 @@
 use crate::{
     ConfigRepository, SaveCredentialsError,
+    domain::OpenConnector,
     domain::{
         Authorization, ConnectMountError, DisconnectMountError, Mount,
         RecordCredentialUpdate, UnregisterMountError,
     },
-    drivers::OpenConnector,
     loaded_config::{ConfigRecordId, LoadedConfig},
 };
 use futures::channel::oneshot;
@@ -36,6 +36,7 @@ impl ConnectedMount {
         record: &LoadedConfig,
         repository: Arc<SessionRepository>,
     ) -> Result<Self, ConnectError> {
+        let driver = record.create_driver().map_err(crate::MountError::from)?;
         let open = record
             .take_mount_connector()
             .map_err(crate::domain::MountError::from)
@@ -49,10 +50,8 @@ impl ConnectedMount {
             }
             None => (open, None),
         };
-        let mount = record
-            .create_driver(open)
-            .map_err(crate::MountError::from)?
-            .mount(&record.metadata())
+        let mount = driver
+            .mount(&record.metadata(), open)
             .await
             .map_err(crate::MountError::from)?;
         if !mount.is_connected() {

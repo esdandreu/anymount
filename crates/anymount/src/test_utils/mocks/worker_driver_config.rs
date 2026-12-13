@@ -1,17 +1,12 @@
-use std::{
-    cell::{Cell, RefCell},
-    path::Path,
-};
+use crate::domain::OpenConnector;
+use std::{cell::RefCell, path::Path};
 
 use crate::{
     domain::{
         ConfigMetadata, ConnectMountError, DisconnectMountError, Driver,
         DriverConfig, Mount, MountError, UnregisterMountError,
     },
-    drivers::{
-        DriverAdapter, DriverProvider, OpenConnector,
-        native_storage::NativeStorage,
-    },
+    drivers::{DriverAdapter, native_storage::NativeStorage},
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -20,27 +15,23 @@ pub struct WorkerDriverConfig;
 #[typetag::serde(name = "test-worker")]
 impl DriverConfig for WorkerDriverConfig {}
 
-impl DriverProvider for WorkerDriverConfig {
-    fn init(&self, open: OpenConnector) -> Box<dyn Driver> {
-        Box::new(ConfiguredTestDriver(Cell::new(Some(open))))
+impl From<&WorkerDriverConfig> for ConfiguredTestDriver {
+    fn from(_: &WorkerDriverConfig) -> Self {
+        Self
     }
 }
 
-inventory::submit! { DriverAdapter::new::<WorkerDriverConfig>() }
+inventory::submit! { DriverAdapter::new::<WorkerDriverConfig, ConfiguredTestDriver>() }
 
-struct ConfiguredTestDriver(Cell<Option<OpenConnector>>);
+struct ConfiguredTestDriver;
 
 #[async_trait::async_trait(?Send)]
 impl Driver for ConfiguredTestDriver {
     async fn mount(
         &self,
-        config: &ConfigMetadata,
+        _config: &ConfigMetadata,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let open =
-            self.0.take().ok_or_else(|| MountError::CannotMountAtPath {
-                path: config.path.clone(),
-                message: "driver has already been used to mount".into(),
-            })?;
         let worker = NativeStorage::open(open)?;
         Ok(Box::new(ConfiguredTestMount(RefCell::new(Some(worker)))))
     }
