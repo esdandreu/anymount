@@ -1,10 +1,11 @@
-use crate::config::LoadedConfig;
-use crate::domain::ConfigMetadata;
+use super::ConfigMetadata;
 
 pub trait ConfigRepository {
+    type Record;
+
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_>;
 
-    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError>;
+    fn find(&self, name: &str) -> Result<Self::Record, ConfigLookupError>;
 }
 
 #[derive(Debug, thiserror::Error)]

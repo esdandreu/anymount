@@ -1,11 +1,13 @@
 mod get_default_driver_config;
 mod init_driver;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_storage;
 pub use get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
 pub use init_driver::{
-    ConfiguredConnector, DefaultDriverConfig, DriverConfig, OwnershipGuard,
+    DefaultDriverConfig, DriverConfig, OpenConnector, OwnershipGuard,
     init_driver, with_guard,
 };
 

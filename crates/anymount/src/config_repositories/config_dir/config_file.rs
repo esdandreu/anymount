@@ -190,7 +190,7 @@ impl ReadConfigError {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::config_repositories::{ConfigDir, ConfigRepository};
+    use crate::{ConfigRepository, config_repositories::ConfigDir};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;

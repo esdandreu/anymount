@@ -1,6 +1,5 @@
 use anymount::{
-    ConfigMetadata, ConfigRepository, LoadedConfig,
-    config_repositories::ConfigLookupError,
+    ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
 };
 
 #[derive(Debug)]
@@ -13,6 +12,8 @@ where
     I: IntoIterator<Item = ConfigMetadata>,
     I::IntoIter: 'static,
 {
+    type Record = LoadedConfig;
+
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         Box::new((self.0)().into_iter())
     }

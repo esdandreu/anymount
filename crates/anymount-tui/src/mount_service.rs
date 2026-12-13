@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::app::MountConfig;
-use anymount::{ConfigRepository, domain::Mount, mount};
+use anymount::{ConfigRepository, LoadedConfig, domain::Mount, mount};
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -32,7 +32,9 @@ impl<R> AnymountMountService<R> {
 }
 
 #[async_trait(?Send)]
-impl<R: ConfigRepository> MountService for AnymountMountService<R> {
+impl<R: ConfigRepository<Record = LoadedConfig>> MountService
+    for AnymountMountService<R>
+{
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
         let mut mounts: Vec<_> = self
             .repository
@@ -117,9 +119,9 @@ mod tests {
 
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
-        Config, ConfigMetadata, ConfigRepository, LoadedConfig, MountError,
+        Config, ConfigLookupError, ConfigMetadata, ConfigRepository,
+        LoadedConfig, MountError,
         config::MountConfig,
-        config_repositories::ConfigLookupError,
         domain::{ConnectStorageError, Mount, MountError as DriverMountError},
         storages::OneDriveConfig,
     };
@@ -175,7 +177,7 @@ mod tests {
         ));
     }
 
-    fn workspace_repository() -> impl ConfigRepository {
+    fn workspace_repository() -> impl ConfigRepository<Record = LoadedConfig> {
         TestCatalog::new(vec![("workspace", "/workspace")]).repository()
     }
 
@@ -195,7 +197,9 @@ mod tests {
             })
         }
 
-        fn repository(self: &Arc<Self>) -> impl ConfigRepository + use<> {
+        fn repository(
+            self: &Arc<Self>,
+        ) -> impl ConfigRepository<Record = LoadedConfig> + use<> {
             let list = Arc::clone(self);
             let lookup = Arc::clone(self);
             MockConfigRepository(

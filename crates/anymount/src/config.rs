@@ -2,11 +2,17 @@ mod started_authorization;
 
 pub use started_authorization::{AuthStorageError, StartedAuthorization};
 
-use crate::drivers::{ConfiguredConnector, OwnershipGuard, with_guard};
-use std::{fmt, path::PathBuf, sync::Arc};
+use crate::drivers::{OpenConnector, OwnershipGuard, with_guard};
+use std::{fmt, path::PathBuf};
 
-use crate::domain::{AuthorizationError, ConfigMetadata};
+use crate::domain::{
+    AuthorizationError, ConfigMetadata, ConnectStorageError, StorageConnector,
+};
 use crate::drivers::DriverConfig;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -34,7 +40,11 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
         &self,
         identity: String,
         ownership: Option<OwnershipGuard>,
-    ) -> Result<ConfiguredConnector, AuthorizationError>;
+    ) -> Result<Rc<dyn StorageConnector>, AuthorizationError>;
+
+    fn validate(&self) -> Result<(), AuthorizationError> {
+        Ok(())
+    }
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -64,85 +74,84 @@ impl From<Config> for ConfigMetadata {
     }
 }
 
-/// A saved configuration paired with its live storage connector.
-///
-/// ```compile_fail
-/// use anymount::{Config, LoadedConfig};
-///
-/// fn replace(record: &mut LoadedConfig, config: Config) {
-///     record.config = config;
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use anymount::{LoadedConfig, drivers::ConfiguredConnector};
-///
-/// fn replace(record: &mut LoadedConfig, connector: ConfiguredConnector) {
-///     record.connector = connector;
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use anymount::{Config, LoadedConfig, drivers::ConfiguredConnector};
-///
-/// fn pair(config: Config, unrelated: ConfiguredConnector) {
-///     LoadedConfig::new_owned(config, unrelated);
-/// }
-/// ```
+/// Pairs a saved configuration with one local connector creation.
 pub struct LoadedConfig {
     config: Config,
-    connector: ConfiguredConnector,
+    open: RefCell<Option<OpenConnector>>,
+    local: OnceCell<Rc<dyn StorageConnector>>,
     owned: bool,
 }
 
 impl fmt::Debug for LoadedConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoadedConfig")
-            .field("owned", &self.owned)
+            .field("metadata", &self.metadata())
             .finish_non_exhaustive()
     }
 }
 
 impl LoadedConfig {
-    /// Creates a connector without modifying the saved configuration.
-    ///
-    /// # Errors
-    ///
-    /// Propagates provider setup errors from connector creation.
     pub fn new(
         config: Config,
         identity: String,
     ) -> Result<Self, AuthorizationError> {
-        let connector =
-            config.mount.storage.create_connector(identity, None)?;
-        Ok(Self {
-            config,
-            connector,
-            owned: false,
-        })
+        Self::prepare(config, identity, None)
     }
 
-    /// Opens a connector under the repository's ownership guard.
-    ///
-    /// The guard must hold ownership of the saved record named by `identity`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates provider setup errors from connector creation.
     pub fn new_owned(
         config: Config,
         identity: String,
         guard: OwnershipGuard,
     ) -> Result<Self, AuthorizationError> {
-        let connector = config
-            .mount
-            .storage
-            .create_connector(identity, Some(Arc::clone(&guard)))?;
-        Ok(Self {
+        Self::prepare(config, identity, Some(guard))
+    }
+
+    fn prepare(
+        config: Config,
+        identity: String,
+        guard: Option<OwnershipGuard>,
+    ) -> Result<Self, AuthorizationError> {
+        config.mount.storage.validate()?;
+        let storage = config.mount.storage.clone();
+        let lease = guard.clone();
+        let kind = storage.kind();
+        let open = Box::new(move || {
+            let connector =
+                storage.create_connector(identity, lease).map_err(|error| {
+                    ConnectStorageError::Failed {
+                        kind,
+                        message: error.to_string(),
+                    }
+                })?;
+            Ok(connector)
+        });
+        Ok(Self::with_open(config, open, guard))
+    }
+
+    fn with_open(
+        config: Config,
+        open: OpenConnector,
+        guard: Option<OwnershipGuard>,
+    ) -> Self {
+        let owned = guard.is_some();
+        let open: OpenConnector = Box::new(move || {
+            let connector = open()?;
+            Ok(match guard {
+                Some(lease) => with_guard(connector, lease),
+                None => connector,
+            })
+        });
+        Self {
             config,
-            connector: with_guard(connector, guard),
-            owned: true,
-        })
+            open: RefCell::new(Some(open)),
+            local: OnceCell::new(),
+            owned,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     pub fn metadata(&self) -> ConfigMetadata {
@@ -153,33 +162,62 @@ impl LoadedConfig {
         }
     }
 
-    fn ensure_mount_ownership(&self) -> Result<(), crate::mount::MountError> {
-        if cfg!(not(target_arch = "wasm32"))
-            && !self.owned
-            && self.connector.authorization().is_some()
-        {
-            return Err(crate::mount::MountError::Unowned);
-        }
-        Ok(())
+    /// Transfers the unopened connector to the mount's owning executor.
+    pub fn take_mount_connector(
+        &self,
+    ) -> Result<OpenConnector, ConnectStorageError> {
+        let owned = self.owned;
+        let open = self.take_open()?;
+        Ok(Box::new(move || {
+            let opened = open()?;
+            if !owned && opened.authorization().is_some() {
+                return Err(ConnectStorageError::CredentialPersistenceRequired);
+            }
+            Ok(opened)
+        }))
     }
 
     pub async fn mount(
         &self,
     ) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
-        self.ensure_mount_ownership()?;
-        let driver =
-            crate::drivers::init_driver(self.config.driver.as_deref())?;
+        let driver = self.create_driver()?;
+        let open = self
+            .take_mount_connector()
+            .map_err(crate::domain::MountError::from)?;
         driver
-            .mount(&self.metadata(), Arc::clone(&self.connector))
+            .mount(&self.metadata(), open)
             .await
             .map_err(crate::mount::MountError::from)
     }
 
-    /// Returns the connector paired with the saved configuration.
-    pub fn connector(&self) -> &ConfiguredConnector {
-        &self.connector
+    pub fn create_driver(
+        &self,
+    ) -> Result<
+        Box<dyn crate::domain::Driver<OpenConnector>>,
+        crate::drivers::NoDefaultDriver,
+    > {
+        crate::drivers::init_driver(self.config.driver.as_deref())
     }
 
+    /// Opens the connector locally for standalone sign-in.
+    pub fn connector(
+        &self,
+    ) -> Result<&Rc<dyn StorageConnector>, ConnectStorageError> {
+        if let Some(local) = self.local.get() {
+            return Ok(local);
+        }
+        let opened = self.take_open()?()?;
+        Ok(self.local.get_or_init(|| opened))
+    }
+
+    fn take_open(&self) -> Result<OpenConnector, ConnectStorageError> {
+        self.open.borrow_mut().take().ok_or_else(|| {
+            ConnectStorageError::Failed {
+                kind: self.config.mount.storage.kind(),
+                message: "record was already opened".to_owned(),
+            }
+        })
+    }
     #[cfg(test)]
     pub fn with_test_driver(mut self, driver: Box<dyn DriverConfig>) -> Self {
         self.config.driver = Some(driver);

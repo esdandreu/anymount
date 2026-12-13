@@ -1,7 +1,7 @@
-use crate::drivers::{ConfiguredConnector, OwnershipGuard};
+use crate::drivers::OwnershipGuard;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tokio::sync::watch;
 
 use super::mocks::NoOpStorage;
@@ -32,8 +32,8 @@ impl StorageConfig for FixtureStorageConfig {
         &self,
         _identity: String,
         _ownership: Option<OwnershipGuard>,
-    ) -> Result<ConfiguredConnector, AuthorizationError> {
-        Ok(Arc::new(FixtureStorageConnector {
+    ) -> Result<std::rc::Rc<dyn StorageConnector>, AuthorizationError> {
+        Ok(std::rc::Rc::new(FixtureStorageConnector {
             saved: self.clone(),
             generation: watch::channel(0).0,
             attempts: Mutex::new(DeviceAttempts::default()),

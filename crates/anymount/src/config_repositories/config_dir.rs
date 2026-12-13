@@ -10,8 +10,7 @@ use std::{
 
 use crate::{
     config::LoadedConfig,
-    config_repositories::{ConfigLookupError, ConfigRepository},
-    domain::ConfigMetadata,
+    domain::{ConfigLookupError, ConfigMetadata, ConfigRepository},
 };
 
 mod config_file;
@@ -34,6 +33,8 @@ impl ConfigDir {
 }
 
 impl ConfigRepository for ConfigDir {
+    type Record = LoadedConfig;
+
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         Box::new(self.entries().into_values().flatten().filter_map(|path| {
             let file = ConfigFile::resolve(path)
@@ -194,6 +195,7 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::*;
     use crate::domain::ConnectStorageError;
+    use std::rc::Rc;
     use tempfile::TempDir;
     use tracing_test::traced_test;
 
@@ -201,7 +203,7 @@ mod tests {
     async fn oauth_mount_requires_repository_ownership() {
         use crate::config::{Config, MountConfig, StorageConfig};
         use crate::mount::MountError;
-        use crate::test_utils::mocks::NoOpDriverConfig;
+        use crate::test_utils::mocks::WorkerDriverConfig;
 
         let directory = tempfile::tempdir().expect("directory");
         std::fs::write(
@@ -216,24 +218,36 @@ mod tests {
             r#"{"type":"test","bucket":"bucket","username":"user","password":"secret"}"#,
         )
         .expect("storage config");
-        let record = LoadedConfig::new(
-            Config {
-                driver: Some(Box::new(NoOpDriverConfig)),
-                mount: MountConfig {
-                    name: metadata.name,
-                    path: metadata.path,
-                    storage,
+        let open_record = || {
+            LoadedConfig::new(
+                Config {
+                    driver: Some(Box::new(WorkerDriverConfig)),
+                    mount: MountConfig {
+                        name: metadata.name.clone(),
+                        path: metadata.path.clone(),
+                        storage: storage.clone(),
+                    },
                 },
-            },
-            "workspace".to_owned(),
-        )
-        .expect("connector");
-        assert!(record.connector().connect().await.is_ok());
-        assert!(matches!(record.mount().await, Err(MountError::Unowned)));
+                "workspace".to_owned(),
+            )
+            .expect("connector")
+        };
+        assert!(
+            open_record()
+                .connector()
+                .expect("open connector")
+                .connect()
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            open_record().mount().await,
+            Err(MountError::Unowned)
+        ));
         let owned = repository
             .find("workspace")
             .expect("unowned attempt did not acquire the record")
-            .with_test_driver(Box::new(NoOpDriverConfig));
+            .with_test_driver(Box::new(WorkerDriverConfig));
         assert!(owned.mount().await.is_ok());
     }
 
@@ -248,8 +262,21 @@ mod tests {
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record =
             repository.find("local").expect("load local configuration");
-        assert!(record.connector().authorization().is_none());
-        assert!(record.connector().connect().await.is_ok());
+        assert!(
+            record
+                .connector()
+                .expect("open connector")
+                .authorization()
+                .is_none()
+        );
+        assert!(
+            record
+                .connector()
+                .expect("open connector")
+                .connect()
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -267,7 +294,7 @@ mod tests {
         assert!(!metadata.storage_type.is_empty());
 
         let record = repository.find("drive").expect("owned record");
-        let connector = Arc::clone(record.connector());
+        let connector = Rc::clone(record.connector().expect("open connector"));
         drop(record);
         assert!(matches!(
             repository.find("drive"),
@@ -295,7 +322,7 @@ error_message = "toml test"
         let record = mounts.into_iter().next().expect("read config");
         assert_eq!(record.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
-        match record.connector().connect().await {
+        match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -324,7 +351,7 @@ error_message = "toml test"
         let record = mounts.into_iter().next().expect("read config");
         assert_eq!(record.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
-        match record.connector().connect().await {
+        match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -352,7 +379,7 @@ storage:
         let record = mounts.into_iter().next().expect("read config");
         assert_eq!(record.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
-        match record.connector().connect().await {
+        match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -450,7 +477,7 @@ storage:
         let first = ConfigDir::new(directory.path().to_path_buf());
         let second = ConfigDir::new(directory.path().to_path_buf());
         let record = first.find("drive").expect("first owner");
-        let connector = Arc::clone(record.connector());
+        let connector = Rc::clone(record.connector().expect("open connector"));
 
         assert!(matches!(second.find("alias"), Err(ConfigLookupError::Busy)));
         assert_eq!(second.list().count(), 2);
