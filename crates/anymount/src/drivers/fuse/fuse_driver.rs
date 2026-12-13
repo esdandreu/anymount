@@ -1,6 +1,5 @@
-use crate::domain::{
-    ConfigMetadata, Driver, DriverConfig, Mount, MountError, StorageConnector,
-};
+use crate::connector::ConfiguredConnector;
+use crate::domain::{ConfigMetadata, Driver, DriverConfig, Mount, MountError};
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use async_trait::async_trait;
@@ -32,7 +31,7 @@ impl Driver for FuseDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        connector: Arc<dyn StorageConnector>,
+        connector: ConfiguredConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         let name = &config.name;
         let path = &config.path;

@@ -7,6 +7,7 @@ use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, time::Duration};
 
 pub type RuntimeFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+pub type RuntimePort = dyn OAuthRuntimePort + Send + Sync;
 
 pub fn sleep(duration: Duration) -> tokio::time::Sleep {
     tokio::time::sleep(duration)

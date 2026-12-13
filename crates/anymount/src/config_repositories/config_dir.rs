@@ -1,3 +1,6 @@
+#[cfg(test)]
+use crate::connector::ConfiguredConnector;
+use crate::connector::OwnershipGuard;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
@@ -7,9 +10,6 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use crate::domain::RuntimeBounds;
-#[cfg(test)]
-use crate::domain::StorageConnector;
 use crate::domain::{
     AuthorizationError, Config, ConfigLookupError, ConfigMetadata,
     ConfigRecordId, ConfigRepository, CredentialUpdate, LoadedConfig,
@@ -137,7 +137,7 @@ impl ConfigDir {
     pub fn load_test_record(
         &self,
         path: PathBuf,
-        connector: Arc<dyn StorageConnector>,
+        connector: ConfiguredConnector,
     ) -> Result<LoadedConfig, ConfigLookupError> {
         self.load_with(path, |mut config, _, guard| {
             config.driver =
@@ -152,14 +152,14 @@ impl ConfigDir {
         open_record: impl FnOnce(
             Config,
             String,
-            Arc<dyn RuntimeBounds>,
+            OwnershipGuard,
         )
             -> Result<LoadedConfig, AuthorizationError>,
     ) -> Result<LoadedConfig, ConfigLookupError> {
         let file = ConfigFile::resolve(path)
             .inspect_err(|(path, error)| error.warn(path))
             .map_err(|_| ConfigLookupError::Invalid)?;
-        let guard: Arc<dyn RuntimeBounds> = Arc::new(ConfigOwnership {
+        let guard: OwnershipGuard = Arc::new(ConfigOwnership {
             file: lock_target(&file.target)?,
         });
         if file.entry.canonicalize().ok().as_ref() != Some(&file.target) {
@@ -320,7 +320,7 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ConnectStorageError, StorageConnector, StoragePath};
+    use crate::domain::{ConnectStorageError, StoragePath};
     use crate::storages::onedrive::{FakeOAuthRuntime, OneDriveConfig};
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -485,7 +485,7 @@ mod tests {
         let independent = runtime
             .connector(provider_config(), "independent-copy".to_owned())
             .expect("independent session");
-        let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let owner: ConfiguredConnector = Arc::new(connector);
         let record = repository
             .load_test_record(
                 directory.path().join("drive.json"),
@@ -570,7 +570,7 @@ mod tests {
                     .into_owned(),
             )
             .expect("session");
-        let owner: Arc<dyn StorageConnector> = Arc::new(connector);
+        let owner: ConfiguredConnector = Arc::new(connector);
         let record = repository
             .load_test_record(
                 directory.path().join("drive.json"),

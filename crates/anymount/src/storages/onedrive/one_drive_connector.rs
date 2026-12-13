@@ -3,11 +3,12 @@ use super::{
     ANYMOUNT_AZURE_APP_CLIENT_ID, DEFAULT_TOKEN_EXPIRY_BUFFER_SECS,
     GrantBinding, OneDriveConfig, OneDriveStorage, connect_error,
 };
+use crate::connector::OwnershipGuard;
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
     DeviceAuthorizationFlow, RedirectAuthorization, RedirectAuthorizationFlow,
-    RuntimeBounds, Storage, StorageConnector,
+    Storage, StorageConnector,
 };
 use futures::{
     FutureExt,
@@ -124,7 +125,7 @@ struct State {
     attempt: Option<Attempt>,
     consumed: HashMap<String, u64>,
     waiters: Vec<(u64, oneshot::Sender<u64>)>,
-    ownership: Option<Arc<dyn RuntimeBounds>>,
+    ownership: Option<OwnershipGuard>,
 }
 struct Session {
     identity: String,
@@ -1037,7 +1038,7 @@ fn classify_code(code: &BasicErrorResponseType) -> AuthorizationError {
 
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for OneDriveConnector {
-    fn retain_ownership(&self, guard: Arc<dyn RuntimeBounds>) {
+    fn retain_ownership(&self, guard: OwnershipGuard) {
         self.0.state.lock().expect("session state").ownership = Some(guard);
     }
 

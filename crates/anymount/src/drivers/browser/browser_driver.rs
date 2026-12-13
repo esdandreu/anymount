@@ -12,6 +12,7 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
+use crate::connector::ConfiguredConnector;
 use crate::domain::{
     AuthorizationError, ConfigMetadata, ConnectMountError, ConnectStorageError,
     DirEntry, DisconnectMountError, Driver, DriverConfig, Mount, MountError,
@@ -234,7 +235,7 @@ impl Driver for BrowserDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        connector: Arc<dyn StorageConnector>,
+        connector: ConfiguredConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
@@ -610,7 +611,7 @@ impl StorageConfig for BrowserStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
-    ) -> Result<Arc<dyn StorageConnector>, AuthorizationError> {
+    ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(*self))
     }
 }

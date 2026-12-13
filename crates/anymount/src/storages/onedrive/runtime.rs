@@ -1,4 +1,4 @@
-use crate::domain::{AuthorizationError, RuntimeBounds};
+use crate::domain::AuthorizationError;
 use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
@@ -9,8 +9,8 @@ mod platform;
 #[path = "runtime/oauth_native.rs"]
 mod platform;
 
-use platform::PlatformRuntime;
 pub use platform::RuntimeFuture;
+use platform::{PlatformRuntime, RuntimePort};
 
 // A stalled token exchange must release all callers sharing that renewal.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -21,7 +21,7 @@ pub type DownloadBody =
 pub type DownloadResponse = oauth2::http::Response<DownloadBody>;
 
 /// Supplies protocol-boundary I/O and time; implementations never log requests.
-pub trait OAuthRuntimePort: RuntimeBounds {
+pub trait OAuthRuntimePort {
     fn request(
         &self,
         request: HttpRequest,
@@ -36,7 +36,7 @@ pub trait OAuthRuntimePort: RuntimeBounds {
 }
 
 #[derive(Clone)]
-pub struct OAuthRuntime(Arc<dyn OAuthRuntimePort>);
+pub struct OAuthRuntime(Arc<RuntimePort>);
 
 impl std::fmt::Debug for OAuthRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -51,10 +51,10 @@ impl OAuthRuntime {
     ///
     /// Returns a setup error if the native TLS client cannot initialize.
     pub fn new() -> Result<Self, AuthorizationError> {
-        Ok(Self::with_port(PlatformRuntime::new()?))
+        Ok(Self::with_port(Arc::new(PlatformRuntime::new()?)))
     }
-    pub fn with_port(port: impl OAuthRuntimePort + 'static) -> Self {
-        Self(Arc::new(port))
+    pub fn with_port(port: Arc<RuntimePort>) -> Self {
+        Self(port)
     }
     pub fn request(
         &self,

@@ -7,6 +7,7 @@ use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, time::Duration};
 
 pub type RuntimeFuture<T> = Pin<Box<dyn Future<Output = T> + 'static>>;
+pub type RuntimePort = dyn OAuthRuntimePort;
 
 pub fn sleep(duration: Duration) -> gloo_timers::future::TimeoutFuture {
     gloo_timers::future::TimeoutFuture::new(
