@@ -25,7 +25,21 @@ jobs:
             - name: Build examples
               run: mise run 'examples:*:build'
             - name: Assemble examples
-              run: cp -R examples _site
+              run: |
+                  cp -R examples _site
+                  node <<'NODE'
+                  const fs = require("node:fs");
+                  const entries = fs.readdirSync("_site", { withFileTypes: true })
+                    .filter(entry => entry.isDirectory() && fs.existsSync(`_site/${entry.name}/index.html`))
+                    .map(entry => entry.name)
+                    .sort();
+                  const links = entries.map(name => {
+                    const text = name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+                    return `<li><a href="./${encodeURIComponent(name)}/">${text}</a></li>`;
+                  }).join("\n");
+                  const index = fs.readFileSync("_site/index.html", "utf8");
+                  fs.writeFileSync("_site/index.html", index.replace("<ul></ul>", `<ul>\n${links}\n</ul>`));
+                  NODE
             - uses: actions/upload-pages-artifact@v3
               with:
                   path: _site
