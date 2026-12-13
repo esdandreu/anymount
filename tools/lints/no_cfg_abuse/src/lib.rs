@@ -159,10 +159,8 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/storages/local.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
             }
-            "crates/anymount/src/config_repositories/config_dir.rs" => {
-                matches!(&predicate, Meta::Path(p) if p.is_ident("unix"))
-            }
-            "crates/anymount/src/config_repositories/config_dir/config_file.rs"
+            "crates/anymount/src/config_repositories/config_dir.rs"
+            | "crates/anymount/src/config_repositories/config_dir/config_file.rs"
             | "crates/anymount/src/config_repositories/config_dir/config_file/patch.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows") || p.is_ident("unix"))
             }
@@ -276,6 +274,14 @@ fn accepts_only_explicit_exceptions() {
         )
         .unwrap(),
         0
+    );
+    assert_eq!(
+        check_source(
+            Path::new("crates/anymount/src/config_repositories/config_dir.rs"),
+            "fn f() { #[cfg(unix)] {} #[cfg(windows)] {} #[cfg(target_arch = \"wasm32\")] {} }"
+        )
+        .unwrap(),
+        1
     );
     assert_eq!(
         check_source(
