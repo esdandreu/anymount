@@ -25,11 +25,7 @@ jobs:
             - name: Build examples
               run: mise run 'examples:*:build'
             - name: Assemble examples
-              run: |
-                  mkdir -p _site/note-editor
-                  cp examples/index.html _site/index.html
-                  cp examples/note-editor/{index.html,app.mjs,driver.mjs} _site/note-editor/
-                  cp -R examples/note-editor/pkg _site/note-editor/pkg
+              run: cp -R examples _site
             - uses: actions/upload-pages-artifact@v3
               with:
                   path: _site
