@@ -1,0 +1,73 @@
+name: Examples Pages
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: pages
+    cancel-in-progress: false
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-unknown-unknown
+            - uses: taiki-e/install-action@wasm-pack
+            - uses: jdx/mise-action@v2
+            - name: Build examples
+              run: mise run 'examples:*:build'
+            - name: Assemble examples
+              run: |
+                  cp -R examples _site
+                  node <<'NODE'
+                  const fs = require("node:fs");
+                  const entries = fs.readdirSync("_site", { withFileTypes: true })
+                    .filter(entry => entry.isDirectory() && fs.existsSync(`_site/${entry.name}/index.html`))
+                    .map(entry => entry.name)
+                    .sort();
+                  const links = entries.map(name => {
+                    const text = name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+                    return `<li><a href="./${encodeURIComponent(name)}/">${text}</a></li>`;
+                  }).join("\n");
+                  fs.writeFileSync("_site/index.html", `<!doctype html>
+                  <html lang="en">
+                    <head>
+                      <meta charset="utf-8">
+                      <meta name="viewport" content="width=device-width, initial-scale=1">
+                      <title>AnyMount examples</title>
+                    </head>
+                    <body>
+                      <main>
+                        <h1>AnyMount examples</h1>
+                        <ul>
+                          ${links}
+                        </ul>
+                      </main>
+                    </body>
+                  </html>
+                  `);
+                  NODE
+            - uses: actions/upload-pages-artifact@v3
+              with:
+                  path: _site
+
+    deploy:
+        needs: build
+        runs-on: ubuntu-latest
+        permissions:
+            pages: write
+            id-token: write
+        environment:
+            name: github-pages
+            url: ${{ steps.deployment.outputs.page_url }}
+        steps:
+            - id: deployment
+              uses: actions/deploy-pages@v4
