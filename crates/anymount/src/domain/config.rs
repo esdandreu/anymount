@@ -1,7 +1,8 @@
 use std::{fmt, path::PathBuf, sync::Arc};
 
 use super::{
-    AuthStorageError, AuthorizationError, DriverConfig, StartedAuthorization,
+    AuthStorageError, Authorization, AuthorizationError, ConnectStorageError,
+    DriverConfig, RuntimeBounds, StartedAuthorization, Storage,
     StorageConnector,
 };
 
@@ -84,6 +85,15 @@ impl From<Config> for ConfigMetadata {
 ///     record.connector = connector;
 /// }
 /// ```
+///
+/// ```compile_fail
+/// use anymount::{Config, LoadedConfig, domain::StorageConnector};
+/// use std::sync::Arc;
+///
+/// fn pair(config: Config, unrelated: Arc<dyn StorageConnector>) {
+///     LoadedConfig::new_owned(config, unrelated);
+/// }
+/// ```
 pub struct LoadedConfig {
     config: Config,
     connector: Arc<dyn StorageConnector>,
@@ -116,16 +126,28 @@ impl LoadedConfig {
         })
     }
 
-    /// Pairs a configuration with a connector that retains record ownership.
+    /// Opens a connector under the repository's ownership guard.
+    ///
+    /// The guard must hold ownership of the saved record named by `identity`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates provider setup errors from connector creation.
     pub fn new_owned(
         config: Config,
-        connector: Arc<dyn StorageConnector>,
-    ) -> Self {
-        Self {
+        identity: String,
+        guard: Arc<dyn RuntimeBounds>,
+    ) -> Result<Self, AuthorizationError> {
+        let connector = config.mount.storage.create_connector(identity)?;
+        connector.retain_ownership(Arc::clone(&guard));
+        Ok(Self {
             config,
-            connector,
+            connector: Arc::new(OwnedConnector {
+                inner: connector,
+                _guard: guard,
+            }),
             owned: true,
-        }
+        })
     }
 
     pub fn metadata(&self) -> ConfigMetadata {
@@ -169,6 +191,23 @@ impl LoadedConfig {
         self
     }
 }
+
+struct OwnedConnector<G> {
+    inner: Arc<dyn StorageConnector>,
+    _guard: G,
+}
+
+#[async_trait::async_trait(?Send)]
+impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        self.inner.authorization()
+    }
+
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        self.inner.connect().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::StorageConfig;

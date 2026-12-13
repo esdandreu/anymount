@@ -9,10 +9,8 @@ use std::{
 
 use crate::domain::RuntimeBounds;
 use crate::domain::{
-    Authorization, ConfigLookupError, ConfigMetadata, ConfigRepository,
-    ConnectStorageError, LoadedConfig, Storage, StorageConnector,
+    ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
 };
-use async_trait::async_trait;
 
 mod config_file;
 mod config_format;
@@ -29,22 +27,6 @@ impl Drop for ConfigOwnership {
     fn drop(&mut self) {
         // A fork can briefly inherit the descriptor before close-on-exec.
         let _ = self.file.unlock();
-    }
-}
-
-struct OwnedConnector<G> {
-    inner: Arc<dyn StorageConnector>,
-    _guard: G,
-}
-
-#[async_trait(?Send)]
-impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
-    fn authorization(&self) -> Option<&dyn Authorization> {
-        self.inner.authorization()
-    }
-
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        self.inner.connect().await
     }
 }
 
@@ -118,21 +100,10 @@ impl ConfigDir {
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
-        let connector = config
-            .mount
-            .storage
-            .create_connector(identity)
+        LoadedConfig::new_owned(config, identity, guard)
             .map_err(|_| ReadConfigError::CannotInitializeConnector)
             .inspect_err(|error| error.warn(&file.entry))
-            .map_err(|_| ConfigLookupError::Invalid)?;
-        connector.retain_ownership(Arc::clone(&guard));
-        Ok(LoadedConfig::new_owned(
-            config,
-            Arc::new(OwnedConnector {
-                inner: connector,
-                _guard: guard,
-            }),
-        ))
+            .map_err(|_| ConfigLookupError::Invalid)
     }
 }
 
