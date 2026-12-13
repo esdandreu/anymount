@@ -1,4 +1,4 @@
-use crate::connector::ConfiguredConnector;
+use crate::drivers::ConfiguredConnector;
 #[cfg(test)]
 mod fake_oauth_runtime;
 mod one_drive_connector;

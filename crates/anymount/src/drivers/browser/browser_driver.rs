@@ -12,7 +12,6 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::connector::ConfiguredConnector;
 use crate::domain::{
     AuthorizationError, ConfigMetadata, ConnectMountError, ConnectStorageError,
     DirEntry, DisconnectMountError, Driver, DriverConfig, Mount, MountError,
@@ -20,6 +19,7 @@ use crate::domain::{
     StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
     WriteFileSession,
 };
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
 use futures::{
     StreamExt,

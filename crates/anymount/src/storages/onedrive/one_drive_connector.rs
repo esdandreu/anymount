@@ -3,13 +3,13 @@ use super::{
     ANYMOUNT_AZURE_APP_CLIENT_ID, DEFAULT_TOKEN_EXPIRY_BUFFER_SECS,
     GrantBinding, OneDriveConfig, OneDriveStorage, connect_error,
 };
-use crate::connector::OwnershipGuard;
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
     DeviceAuthorizationFlow, RedirectAuthorization, RedirectAuthorizationFlow,
     Storage, StorageConnector,
 };
+use crate::drivers::OwnershipGuard;
 use futures::{
     FutureExt,
     channel::oneshot,
