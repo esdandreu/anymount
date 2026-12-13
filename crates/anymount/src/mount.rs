@@ -25,9 +25,19 @@ pub enum MountError {
     DriverSelection(#[from] NoDefaultDriver),
 
     #[error("failed to mount: {0}")]
-    CannotMount(#[from] crate::domain::MountError),
+    CannotMount(crate::domain::MountError),
 }
 
+impl From<crate::domain::MountError> for MountError {
+    fn from(error: crate::domain::MountError) -> Self {
+        match error {
+            crate::domain::MountError::CannotConnectStorage(
+                crate::domain::ConnectStorageError::CredentialPersistenceRequired,
+            ) => Self::Unowned,
+            error => Self::CannotMount(error),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

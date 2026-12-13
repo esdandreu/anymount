@@ -128,7 +128,8 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
         return match path.as_str() {
             "crates/anymount/src/lib.rs"
             | "crates/anymount/src/config_repositories.rs"
-            | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
+            | "crates/anymount/src/storages.rs"
+            | "crates/anymount/src/test_utils/mocks/mod.rs" => is_not_wasm(&predicate),
             "crates/anymount/src/config.rs" => {
                 is_not_wasm(&predicate) || is_native_or_test(&predicate)
             }
@@ -140,14 +141,12 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/storages/onedrive.rs" => {
                 is_platform_test(&predicate)
             }
-            "crates/anymount/src/drivers/init_driver.rs" => {
-                is_wasm(&predicate) || is_not_wasm(&predicate)
-            }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
             "crates/anymount/src/drivers/native_signal.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows") || p.is_ident("unix"))
             }
             "crates/anymount/src/drivers.rs" => match &predicate {
+                _ if is_not_wasm(&predicate) => true,
                 _ if is_not_wasm(&predicate) => true,
                 Meta::NameValue(value) if value.path.is_ident("target_os") => {
                     matches!(&value.value, syn::Expr::Lit(expr) if matches!(&expr.lit, syn::Lit::Str(s) if s.value() == "windows"))
@@ -261,7 +260,7 @@ fn accepts_only_explicit_exceptions() {
             "#[cfg(target_arch = \"wasm32\")] type Local = (); #[cfg(not(target_arch = \"wasm32\"))] type Shared = (); #[cfg(unix)] type Wrong = ();"
         )
         .unwrap(),
-        1
+        3
     );
     assert_eq!(check_source(Path::new("crates/anymount/src/read_dir.rs"), "#[cfg(test)] mod tests {} #[cfg_attr(test, mockall::automock)] trait T {}").unwrap(), 0);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_os = \"windows\")] mod windows; #[cfg(feature = \"fuse\")] mod fuse; #[cfg(feature = \"other\")] mod other_feature; #[cfg(unix)] mod other;").unwrap(), 2);

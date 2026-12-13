@@ -47,6 +47,9 @@ pub trait StorageConnector {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectStorageError {
+    #[error("mount requires a credential persistence owner")]
+    CredentialPersistenceRequired,
+
     #[error("{kind} storage is not authenticated")]
     NotAuthenticated { kind: &'static str },
 

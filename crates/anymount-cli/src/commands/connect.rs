@@ -1,7 +1,10 @@
 use anymount::connected_mount::{ConnectedMount, disconnect_all};
 use anymount::domain::AuthorizationError;
 use anymount::drivers::native_signal::NativeSignal;
-use anymount::{ConfigRepository, config_repositories::ConfigDir};
+use anymount::{
+    ConfigRepository, LoadedConfig, config::ConfigRecordId,
+    config_repositories::ConfigDir,
+};
 use clap::{Args, Subcommand};
 use color_eyre::eyre::eyre;
 use std::{
@@ -38,7 +41,13 @@ impl ConnectCommand {
         config_dir: Option<std::path::PathBuf>,
     ) -> color_eyre::Result<()> {
         let mut signals = NativeSignal::new()?;
-        let repository: Arc<dyn ConfigRepository + Send + Sync> = Arc::new(
+        let repository: Arc<
+            dyn ConfigRepository<
+                    Record = LoadedConfig,
+                    RecordId = ConfigRecordId,
+                > + Send
+                + Sync,
+        > = Arc::new(
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new),
         );
         let configurations = self.configurations(repository.as_ref())?;
@@ -118,7 +127,7 @@ impl ConnectCommand {
 
     fn configurations(
         &self,
-        repository: &dyn ConfigRepository,
+        repository: &dyn ConfigRepository<Record = LoadedConfig, RecordId = ConfigRecordId>,
     ) -> color_eyre::Result<Vec<String>> {
         match (self.all, &self.action) {
             (true, None) => {

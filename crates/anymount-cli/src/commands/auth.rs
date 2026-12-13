@@ -2,14 +2,15 @@ use std::{
     future::Future,
     io::{self, Write},
     path::PathBuf,
+    sync::Arc,
     time::Duration,
 };
 
 use anymount::config_repositories::ConfigDir;
 use anymount::drivers::native_signal::NativeSignal;
 use anymount::{
-    config_repositories::{ConfigRepository, SaveCredentialsError},
-    domain::DeviceAuthorization,
+    ConfigRepository, SaveCredentialsError,
+    domain::{DeviceAuthorization, RecordCredentialUpdate},
 };
 use color_eyre::eyre::eyre;
 
@@ -34,7 +35,7 @@ impl AuthCommand {
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new);
         let record = repository.find(&self.name)?;
         let authorization =
-            record.connector().authorization().ok_or_else(|| {
+            record.connector()?.authorization().ok_or_else(|| {
                 eyre!("this storage does not support OAuth authorization")
             })?;
         let flow = authorization.device().ok_or_else(|| {
@@ -42,7 +43,6 @@ impl AuthCommand {
         })?;
         let record_id = record
             .record_id()
-            .map(AsRef::as_ref)
             .ok_or_else(|| eyre!("no repository record for '{}'", self.name))?;
         let device = tokio::select! {
             biased;
@@ -68,7 +68,21 @@ impl AuthCommand {
             result = flow.poll_device(device.attempt) => result?,
         }
         save_credentials(
-            || repository.save_credentials(record_id),
+            |after| {
+                let repository = &repository;
+                async move {
+                    let Some(update) = authorization.credential_snapshot(after)
+                    else {
+                        return Ok(None);
+                    };
+                    repository
+                        .save_credentials(RecordCredentialUpdate {
+                            record: Arc::clone(record_id),
+                            update,
+                        })
+                        .await
+                }
+            },
             &mut interrupt,
         )
         .await?;
@@ -78,15 +92,16 @@ impl AuthCommand {
 }
 
 async fn save_credentials<F>(
-    mut save: impl FnMut() -> F,
+    mut save: impl FnMut(u64) -> F,
     mut interrupt: impl Future<Output = io::Result<()>> + Unpin,
 ) -> color_eyre::Result<()>
 where
     F: Future<Output = Result<Option<u64>, SaveCredentialsError>>,
 {
+    let mut saved = 0;
     loop {
-        match save().await {
-            Ok(Some(_)) => {}
+        match save(saved).await {
+            Ok(Some(generation)) => saved = generation,
             Ok(None) => return Ok(()),
             Err(_) => {
                 diagnostic(format_args!(
@@ -141,7 +156,7 @@ mod tests {
         let attempts = Cell::new(0);
         let save_finished = Cell::new(false);
         let signalled = Cell::new(false);
-        let save = || {
+        let save = |_| {
             attempts.set(attempts.get() + 1);
             poll_fn(|_| {
                 if save_finished.get() {

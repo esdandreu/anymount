@@ -1,8 +1,14 @@
-use crate::drivers::{ConfiguredConnector, OwnershipGuard, with_guard};
+use crate::drivers::{OpenConnector, OwnershipGuard, with_guard};
 use std::{fmt, path::PathBuf, sync::Arc};
 
-use crate::domain::{AuthorizationError, ConfigMetadata, CredentialUpdate};
+use crate::domain::{
+    AuthorizationError, ConfigMetadata, ConnectStorageError, StorageConnector,
+};
 use crate::drivers::DriverConfig;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 pub struct Config {
     pub mount: MountConfig,
     pub driver: Option<Box<dyn DriverConfig>>,
@@ -29,7 +35,11 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
         &self,
         identity: String,
         ownership: Option<OwnershipGuard>,
-    ) -> Result<ConfiguredConnector, AuthorizationError>;
+    ) -> Result<Rc<dyn StorageConnector>, AuthorizationError>;
+
+    fn validate(&self) -> Result<(), AuthorizationError> {
+        Ok(())
+    }
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
@@ -48,9 +58,8 @@ impl From<Config> for ConfigMetadata {
     }
 }
 
-/// An opaque identity for one loaded record within its repository.
 pub struct ConfigRecordId {
-    connector: ConfiguredConnector,
+    _lease: OwnershipGuard,
 }
 
 impl fmt::Debug for ConfigRecordId {
@@ -59,130 +68,97 @@ impl fmt::Debug for ConfigRecordId {
     }
 }
 
-impl ConfigRecordId {
-    /// Returns this record's latest changed credentials.
-    pub fn credential_snapshot(
-        &self,
-        after_generation: u64,
-    ) -> Option<CredentialUpdate> {
-        self.connector
-            .authorization()
-            .and_then(|auth| auth.credential_snapshot(after_generation))
-    }
-}
-
-/// A saved configuration paired with its live storage connector.
-///
-/// ```compile_fail
-/// use anymount::{Config, LoadedConfig};
-///
-/// fn replace(record: &mut LoadedConfig, config: Config) {
-///     record.config = config;
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use anymount::{LoadedConfig, drivers::ConfiguredConnector};
-///
-/// fn replace(record: &mut LoadedConfig, connector: ConfiguredConnector) {
-///     record.connector = connector;
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use anymount::{LoadedConfig, config::ConfigRecordId};
-/// use std::sync::Arc;
-///
-/// fn replace(record: &mut LoadedConfig, id: Arc<ConfigRecordId>) {
-///     record.record_id = Some(id);
-/// }
-/// ```
-///
-/// ```compile_fail
-/// use anymount::{Config, LoadedConfig, drivers::ConfiguredConnector};
-///
-/// fn pair(config: Config, unrelated: ConfiguredConnector) {
-///     LoadedConfig::new_owned(config, unrelated);
-/// }
-/// ```
+/// Pairs a saved configuration with one local connector creation.
 pub struct LoadedConfig {
     config: Config,
-    connector: ConfiguredConnector,
+    open: RefCell<Option<OpenConnector>>,
+    local: OnceCell<Rc<dyn StorageConnector>>,
     record_id: Option<Arc<ConfigRecordId>>,
 }
 
 impl fmt::Debug for LoadedConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoadedConfig")
-            .field("record_id", &self.record_id)
+            .field("metadata", &self.metadata())
             .finish_non_exhaustive()
     }
 }
 
 impl LoadedConfig {
-    /// Creates a connector without modifying the saved configuration.
-    ///
-    /// # Errors
-    ///
-    /// Propagates provider setup errors from connector creation.
     pub fn new(
         config: Config,
         identity: String,
     ) -> Result<Self, AuthorizationError> {
-        let connector =
-            config.mount.storage.create_connector(identity, None)?;
-        Ok(Self {
-            config,
-            connector,
-            record_id: None,
-        })
+        Self::prepare(config, identity, None)
     }
 
-    /// Opens a connector under the repository's ownership guard.
-    ///
-    /// The guard must hold ownership of the saved record named by `identity`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates provider setup errors from connector creation.
     pub fn new_owned(
         config: Config,
         identity: String,
         guard: OwnershipGuard,
     ) -> Result<Self, AuthorizationError> {
-        let connector = config
-            .mount
-            .storage
-            .create_connector(identity, Some(Arc::clone(&guard)))?;
-        Ok(Self::with_owned_connector(config, connector, guard))
+        Self::prepare(config, identity, Some(guard))
+    }
+
+    fn prepare(
+        config: Config,
+        identity: String,
+        guard: Option<OwnershipGuard>,
+    ) -> Result<Self, AuthorizationError> {
+        config.mount.storage.validate()?;
+        let storage = config.mount.storage.clone();
+        let lease = guard.clone();
+        let kind = storage.kind();
+        let open = Box::new(move || {
+            let connector =
+                storage.create_connector(identity, lease).map_err(|error| {
+                    ConnectStorageError::Failed {
+                        kind,
+                        message: error.to_string(),
+                    }
+                })?;
+            Ok(crate::drivers::OpenedConnector {
+                connector,
+                observe: None,
+            })
+        });
+        Ok(Self::with_open(config, open, guard))
     }
 
     #[cfg(test)]
     pub fn new_owned_for_test(
         config: Config,
-        connector: ConfiguredConnector,
+        open: OpenConnector,
         guard: OwnershipGuard,
     ) -> Self {
-        Self::with_owned_connector(config, connector, guard)
+        Self::with_open(config, open, Some(guard))
     }
 
-    fn with_owned_connector(
+    fn with_open(
         config: Config,
-        connector: ConfiguredConnector,
-        guard: OwnershipGuard,
+        open: OpenConnector,
+        guard: Option<OwnershipGuard>,
     ) -> Self {
-        let connector = with_guard(connector, guard);
-        let record_id = Some(Arc::new(ConfigRecordId {
-            connector: Arc::clone(&connector),
-        }));
+        let record_id = guard.as_ref().map(|lease| {
+            Arc::new(ConfigRecordId {
+                _lease: Arc::clone(lease),
+            })
+        });
+        let open: OpenConnector = Box::new(move || {
+            let mut opened = open()?;
+            if let Some(lease) = guard {
+                opened.connector = with_guard(opened.connector, lease);
+            }
+            Ok(opened)
+        });
         Self {
             config,
-            connector,
+            open: RefCell::new(Some(open)),
+            local: OnceCell::new(),
             record_id,
         }
     }
 
-    /// Returns the saved configuration.
     #[cfg(test)]
     pub fn config(&self) -> &Config {
         &self.config
@@ -196,53 +172,70 @@ impl LoadedConfig {
         }
     }
 
-    pub fn ensure_mount_ownership(
+    /// Transfers the unopened connector to the mount's owning executor.
+    pub fn take_mount_connector(
         &self,
-    ) -> Result<(), crate::mount::MountError> {
-        if cfg!(not(target_arch = "wasm32"))
-            && self.record_id.is_none()
-            && self.connector.authorization().is_some()
-        {
-            return Err(crate::mount::MountError::Unowned);
-        }
-        Ok(())
+    ) -> Result<OpenConnector, ConnectStorageError> {
+        let owned = self.record_id.is_some();
+        let open = self.take_open()?;
+        Ok(Box::new(move || {
+            let opened = open()?;
+            if !owned && opened.connector.authorization().is_some() {
+                return Err(ConnectStorageError::CredentialPersistenceRequired);
+            }
+            Ok(opened)
+        }))
     }
 
     pub async fn mount(
         &self,
     ) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
-        self.ensure_mount_ownership()?;
-        if cfg!(not(target_arch = "wasm32"))
-            && self.connector.authorization().is_some()
-        {
-            return Err(crate::mount::MountError::RequiresCredentialWatch);
-        }
-        self.create_driver()?
-            .mount(&self.metadata(), Arc::clone(&self.connector))
+        let driver = self.create_driver()?;
+        let open = self
+            .take_mount_connector()
+            .map_err(crate::domain::MountError::from)?;
+        let open: OpenConnector = Box::new(move || {
+            let opened = open()?;
+            if opened.connector.authorization().is_some() {
+                return Err(ConnectStorageError::CredentialPersistenceRequired);
+            }
+            Ok(opened)
+        });
+        driver
+            .mount(&self.metadata(), open)
             .await
             .map_err(crate::mount::MountError::from)
     }
 
-    /// Selects the configured driver or the platform default.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the platform does not provide a default driver.
     pub fn create_driver(
         &self,
     ) -> Result<
-        Box<dyn crate::domain::Driver<ConfiguredConnector>>,
+        Box<dyn crate::domain::Driver<OpenConnector>>,
         crate::drivers::NoDefaultDriver,
     > {
         crate::drivers::init_driver(self.config.driver.as_deref())
     }
 
-    /// Returns the connector paired with the saved configuration.
-    pub fn connector(&self) -> &ConfiguredConnector {
-        &self.connector
+    /// Opens the connector locally for standalone sign-in.
+    pub fn connector(
+        &self,
+    ) -> Result<&Rc<dyn StorageConnector>, ConnectStorageError> {
+        if let Some(local) = self.local.get() {
+            return Ok(local);
+        }
+        let opened = self.take_open()?()?;
+        Ok(self.local.get_or_init(|| opened.connector))
     }
 
-    /// Returns the identity bound to this record, if owned.
+    fn take_open(&self) -> Result<OpenConnector, ConnectStorageError> {
+        self.open.borrow_mut().take().ok_or_else(|| {
+            ConnectStorageError::Failed {
+                kind: self.config.mount.storage.kind(),
+                message: "record was already opened".to_owned(),
+            }
+        })
+    }
+
     pub fn record_id(&self) -> Option<&Arc<ConfigRecordId>> {
         self.record_id.as_ref()
     }
