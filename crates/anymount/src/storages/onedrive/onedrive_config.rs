@@ -9,10 +9,11 @@ use super::authorization::OneDriveAuthorization;
 use super::token_source::{self, OneDriveTokenSource, jwt_expires_at};
 use super::{DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, OneDriveStorage, UreqHttpGet};
 use crate::{
-    config::{AuthStorageError, StartedAuthorization, StorageConfig},
     domain::{
-        AuthorizationError, ConnectStorageError, Storage, StorageConnector,
+        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+        StorageConnector,
     },
+    storages::{AuthStorageError, StartedAuthorization, StorageProvider},
 };
 
 #[derive(Debug, Error)]
@@ -120,7 +121,13 @@ impl OneDriveConfig {
 }
 
 #[typetag::serde(name = "onedrive")]
-impl StorageConfig for OneDriveConfig {
+impl StorageConfig for OneDriveConfig {}
+
+inventory::submit! {
+    crate::storages::StorageAdapter::new::<OneDriveConfig>()
+}
+
+impl StorageProvider for OneDriveConfig {
     fn create_connector(
         &self,
         _identity: String,
@@ -178,6 +185,7 @@ impl StorageConnector for OneDriveConnector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storages::create_connector;
 
     #[test]
     fn config_without_token_is_not_authenticated() {
@@ -209,9 +217,9 @@ endpoint = "https://graph.microsoft.com/v1.0"
         )
         .expect("deserialize OneDrive config");
 
-        let connector = config
-            .create_connector("workspace".to_owned(), None)
-            .expect("create OneDrive connector");
+        let connector =
+            create_connector(config.as_ref(), "workspace".to_owned(), None)
+                .expect("create OneDrive connector");
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::NotAuthenticated { kind: "onedrive" })

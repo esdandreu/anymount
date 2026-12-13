@@ -12,18 +12,17 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::drivers::{OpenConnector, OwnershipGuard};
-use crate::{
-    config::StorageConfig,
-    domain::{
-        AuthorizationError, ConfigMetadata, ConnectMountError,
-        ConnectStorageError, DirEntry, DisconnectMountError, Driver, Mount,
-        MountError, ReadDirError, ReadFileAtError, StartWriteFileError,
-        Storage, StorageConnector, StoragePath, UnregisterMountError,
-        WriteFileError, WriteFileSession,
-    },
-    drivers::DriverConfig,
+use crate::domain::{
+    AuthorizationError, ConfigMetadata, ConnectMountError, ConnectStorageError,
+    DirEntry, DisconnectMountError, Driver, DriverConfig, Mount, MountError,
+    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
+    StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
+    WriteFileSession,
 };
+use crate::drivers::{
+    DriverAdapter, DriverProvider, OpenConnector, OwnershipGuard,
+};
+use crate::storages::{StorageAdapter, StorageProvider};
 use async_trait::async_trait;
 use futures::{
     StreamExt,
@@ -43,11 +42,18 @@ use wasm_bindgen_futures::JsFuture;
 pub struct BrowserDriverConfig;
 
 #[typetag::serde(name = "browser")]
-impl DriverConfig for BrowserDriverConfig {
-    fn init(&self) -> Box<dyn Driver<OpenConnector>> {
-        Box::new(BrowserDriver::default())
+impl DriverConfig for BrowserDriverConfig {}
+
+impl DriverProvider for BrowserDriverConfig {
+    fn init(&self, open: OpenConnector) -> Box<dyn Driver> {
+        Box::new(BrowserMountDriver {
+            driver: BrowserDriver::default(),
+            open: RefCell::new(Some(open)),
+        })
     }
 }
+
+inventory::submit! { DriverAdapter::new::<BrowserDriverConfig>() }
 
 inventory::submit! {
     crate::drivers::DefaultDriverConfig {
@@ -200,6 +206,12 @@ impl Storage for BrowserWorkspace {
 }
 
 impl BrowserDriver {
+    fn remove_mount(&self, name: &str) -> Option<BrowserWorkspace> {
+        let workspace = self.mounts.borrow_mut().remove(name)?;
+        workspace.disconnect();
+        Some(workspace)
+    }
+
     fn register(
         &self,
         name: String,
@@ -225,13 +237,23 @@ impl std::fmt::Debug for BrowserDriver {
     }
 }
 
+struct BrowserMountDriver {
+    driver: BrowserDriver,
+    open: RefCell<Option<OpenConnector>>,
+}
+
 #[async_trait(?Send)]
-impl Driver<OpenConnector> for BrowserDriver {
+impl Driver for BrowserMountDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
+        let open = self.open.borrow_mut().take().ok_or_else(|| {
+            MountError::CannotMountAtPath {
+                path: config.path.clone(),
+                message: "the mount source was already opened".into(),
+            }
+        })?;
         let connector = open()?;
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
@@ -246,7 +268,7 @@ impl Driver<OpenConnector> for BrowserDriver {
             })
             .map(|storage| storage.handle.clone());
         let storage = Rc::from(storage);
-        Ok(Box::new(self.register(
+        Ok(Box::new(self.driver.register(
             config.name.clone(),
             config.path.clone(),
             storage,
@@ -255,9 +277,7 @@ impl Driver<OpenConnector> for BrowserDriver {
     }
 
     async fn unmount(&self, name: &str) -> Result<(), MountError> {
-        if let Some(workspace) = self.mounts.borrow_mut().remove(name) {
-            workspace.disconnect();
-        }
+        drop(self.driver.remove_mount(name));
         Ok(())
     }
 }
@@ -603,7 +623,9 @@ impl FileSystemAccessStorage {
 pub struct BrowserStorageConfig;
 
 #[typetag::serde(name = "browser")]
-impl StorageConfig for BrowserStorageConfig {
+impl StorageConfig for BrowserStorageConfig {}
+
+impl StorageProvider for BrowserStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
@@ -612,6 +634,8 @@ impl StorageConfig for BrowserStorageConfig {
         Ok(Rc::new(*self))
     }
 }
+
+inventory::submit! { StorageAdapter::new::<BrowserStorageConfig>() }
 
 #[async_trait(?Send)]
 impl StorageConnector for BrowserStorageConfig {
@@ -699,12 +723,12 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::drivers::{
-        browser::{BrowserDriver, BrowserDriverConfig},
-        get_default_driver_config,
+        browser::BrowserDriverConfig, get_default_driver_config, init_driver,
     };
     use crate::{
-        config::{Config, LoadedConfig, MountConfig, StorageConfig},
-        domain::Storage,
+        domain::{Config, MountConfig, Storage, StorageConfig},
+        loaded_config::LoadedConfig,
+        storages::create_connector,
     };
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsValue;
@@ -722,12 +746,6 @@ mod tests {
         )
     }
 
-    #[wasm_bindgen_test]
-    fn browser_driver_is_public_and_implements_driver() {
-        let driver = BrowserDriver::default();
-        let _: &dyn crate::domain::Driver<crate::drivers::OpenConnector> =
-            &driver;
-    }
     #[wasm_bindgen_test]
     fn browser_driver_is_the_default() {
         let config =
@@ -807,9 +825,6 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_mount_propagates_connector_rejection_without_picker() {
-        use crate::domain::Driver;
-
-        let driver = BrowserDriver::default();
         let config = crate::domain::ConfigMetadata {
             name: "workspace".into(),
             path: PathBuf::from("workspace"),
@@ -839,22 +854,25 @@ mod tests {
             &picker,
         )
         .expect("install picker");
-        let result = driver
-            .mount(
-                &config,
-                Box::new(move || {
-                    let connector = rejecting
-                        .create_connector("workspace".into(), None)
-                        .map_err(|error| {
-                            crate::domain::ConnectStorageError::Failed {
-                                kind: "browser",
-                                message: error.to_string(),
-                            }
-                        })?;
-                    Ok(connector)
-                }),
-            )
-            .await;
+        let driver = init_driver(
+            Some(&BrowserDriverConfig),
+            Box::new(move || {
+                let connector = create_connector(
+                    rejecting.as_ref(),
+                    "workspace".into(),
+                    None,
+                )
+                .map_err(|error| {
+                    crate::domain::ConnectStorageError::Failed {
+                        kind: "browser",
+                        message: error.to_string(),
+                    }
+                })?;
+                Ok(connector)
+            }),
+        )
+        .expect("configured driver");
+        let result = driver.mount(&config).await;
         assert!(
             matches!(result, Err(error) if error.to_string().contains("connector rejected"))
         );
@@ -873,10 +891,8 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_driver_mounts_other_storage_configs() {
-        use crate::domain::Driver;
         use crate::test_utils::mocks::EmptyStorageConfig;
 
-        let driver = BrowserDriver::default();
         let config = Config {
             driver: None,
             mount: MountConfig {
@@ -887,13 +903,12 @@ mod tests {
         };
         let record = LoadedConfig::new(config, "other".to_owned())
             .expect("open storage session");
-        let mount = driver
-            .mount(
-                &record.metadata(),
-                record.take_mount_connector().expect("mount connector"),
-            )
-            .await
-            .expect("mount");
+        let driver = init_driver(
+            Some(&BrowserDriverConfig),
+            record.take_mount_connector().expect("mount connector"),
+        )
+        .expect("driver");
+        let mount = driver.mount(&record.metadata()).await.expect("mount");
         assert!(mount.is_connected());
         mount.disconnect().await.expect("disconnect");
         assert!(!mount.is_connected());
@@ -944,12 +959,12 @@ mod tests {
         .expect("install picker");
         let config: Box<dyn StorageConfig> =
             serde_json::from_str(r#"{"type":"browser"}"#).expect("config");
-        let provider = config
-            .create_connector("workspace".to_owned(), None)
-            .expect("open storage session")
-            .connect()
-            .await
-            .expect("select directory");
+        let provider =
+            create_connector(config.as_ref(), "workspace".to_owned(), None)
+                .expect("open storage session")
+                .connect()
+                .await
+                .expect("select directory");
         let storage = super::BrowserWorkspace::new(
             std::rc::Rc::from(provider),
             Some(handle.clone()),

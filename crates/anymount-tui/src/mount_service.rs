@@ -121,8 +121,10 @@ mod tests {
     use anymount::{
         Config, ConfigLookupError, ConfigMetadata, ConfigRepository,
         LoadedConfig, MountError,
-        config::MountConfig,
-        domain::{ConnectStorageError, Mount, MountError as DriverMountError},
+        domain::{
+            ConnectStorageError, Mount, MountConfig,
+            MountError as DriverMountError,
+        },
         storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;
