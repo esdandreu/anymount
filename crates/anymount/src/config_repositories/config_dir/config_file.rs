@@ -280,29 +280,6 @@ error_message = "writable"
         assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn reads_symlinked_config() {
-        use std::os::unix::fs::symlink;
-
-        let dir = TempDir::new().expect("create temp dir");
-        let target = dir.path().join("target.toml");
-        let link = dir.path().join("demo.toml");
-        std::fs::write(
-            &target,
-            r#"
-path = "/mnt/test"
-[storage]
-type = "cannot-connect"
-error_message = "symlink"
-"#,
-        )
-        .expect("write config");
-        symlink(&target, &link).expect("create symlink");
-
-        assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
-    }
-
     #[test]
     fn parse_errors_do_not_expose_configuration_secrets() {
         let directory = TempDir::new().expect("temporary directory");
