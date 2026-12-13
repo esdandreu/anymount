@@ -1,4 +1,4 @@
-use crate::drivers::ConfiguredConnector;
+use crate::drivers::OpenConnector;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use crate::{
@@ -14,7 +14,7 @@ pub struct FuseDriverConfig;
 
 #[typetag::serde(name = "fuse")]
 impl DriverConfig for FuseDriverConfig {
-    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
+    fn init(&self) -> Box<dyn Driver<OpenConnector>> {
         Box::new(FuseDriver)
     }
 }
@@ -30,16 +30,16 @@ inventory::submit! {
 pub struct FuseDriver;
 
 #[async_trait(?Send)]
-impl Driver<ConfiguredConnector> for FuseDriver {
+impl Driver<OpenConnector> for FuseDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
-        connector: ConfiguredConnector,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
         let name = &config.name;
         let path = &config.path;
         let storage = tokio::task::spawn_blocking(move || {
-            super::native_storage::NativeStorage::open(connector)
+            super::native_storage::NativeStorage::open(open)
         })
         .await
         .map_err(|source| MountError::CannotMountAtPath {

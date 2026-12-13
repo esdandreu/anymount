@@ -14,10 +14,7 @@ use windows::Win32::{
 };
 
 use super::{ConfigFile, ConfigFormat};
-use crate::{
-    config_repositories::SaveCredentialsError,
-    domain::{CredentialEdit, CredentialUpdate},
-};
+use crate::domain::{CredentialEdit, CredentialUpdate, SaveCredentialsError};
 
 impl ConfigFile {
     pub fn patch(

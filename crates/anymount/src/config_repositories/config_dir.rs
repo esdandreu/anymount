@@ -10,10 +10,10 @@ use std::{
 
 use crate::{
     config::{ConfigRecordId, LoadedConfig},
-    config_repositories::{
-        ConfigLookupError, ConfigRepository, SaveCredentialsError,
+    domain::{
+        ConfigLookupError, ConfigMetadata, ConfigRepository, CredentialUpdate,
+        RecordCredentialUpdate, SaveCredentialsError,
     },
-    domain::{ConfigMetadata, CredentialUpdate},
 };
 use async_trait::async_trait;
 
@@ -44,6 +44,9 @@ impl ConfigDir {
 
 #[async_trait(?Send)]
 impl ConfigRepository for ConfigDir {
+    type Record = LoadedConfig;
+    type RecordId = ConfigRecordId;
+
     fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
         Box::new(self.entries().into_values().flatten().filter_map(|path| {
             let file = ConfigFile::resolve(path)
@@ -67,10 +70,10 @@ impl ConfigRepository for ConfigDir {
 
     async fn save_credentials(
         &self,
-        record_id: &ConfigRecordId,
+        snapshot: RecordCredentialUpdate<ConfigRecordId>,
     ) -> Result<Option<u64>, SaveCredentialsError> {
-        self.record(record_id)?
-            .persist(ConfigRecordId::credential_snapshot)
+        self.record(&snapshot.record)?
+            .persist(snapshot.record, snapshot.update)
             .await
     }
 }
@@ -182,10 +185,9 @@ impl ConfigDir {
         record_id: &ConfigRecordId,
         update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
-        self.record(record_id)?
-            .persist(move |_, _| Some(update))
-            .await
-            .map(|_| ())
+        let record = self.record(record_id)?;
+        let owner = record.id.upgrade().ok_or(SaveCredentialsError)?;
+        record.persist(owner, update).await.map(|_| ())
     }
 }
 
@@ -265,19 +267,13 @@ struct SavedRecord {
 impl Record {
     async fn persist(
         self: Arc<Self>,
-        snapshot: impl FnOnce(&ConfigRecordId, u64) -> Option<CredentialUpdate>
-        + Send
-        + 'static,
+        owner: Arc<ConfigRecordId>,
+        update: CredentialUpdate,
     ) -> Result<Option<u64>, SaveCredentialsError> {
-        let owner = self.id.upgrade().ok_or(SaveCredentialsError)?;
         tokio::task::spawn_blocking(move || {
+            let _owner = owner;
             let mut saved =
                 self.saved.lock().map_err(|_| SaveCredentialsError)?;
-            let Some(update) =
-                snapshot(&owner, saved.generation.unwrap_or_default())
-            else {
-                return Ok(None);
-            };
             let generation = update.generation;
             if saved.generation.is_some_and(|last| last >= generation) {
                 return Ok(None);
@@ -295,6 +291,7 @@ impl Record {
 mod tests {
     use super::*;
     use crate::domain::ConnectStorageError;
+    use std::rc::Rc;
     use tempfile::TempDir;
     use tracing_test::traced_test;
 
@@ -302,7 +299,7 @@ mod tests {
     async fn oauth_mount_requires_repository_ownership() {
         use crate::config::{Config, MountConfig, StorageConfig};
         use crate::mount::MountError;
-        use crate::test_utils::mocks::NoOpDriverConfig;
+        use crate::test_utils::mocks::WorkerDriverConfig;
 
         let directory = tempfile::tempdir().expect("directory");
         std::fs::write(
@@ -317,24 +314,36 @@ mod tests {
             r#"{"type":"test","bucket":"bucket","username":"user","password":"secret"}"#,
         )
         .expect("storage config");
-        let record = LoadedConfig::new(
-            Config {
-                driver: Some(Box::new(NoOpDriverConfig)),
-                mount: MountConfig {
-                    name: metadata.name,
-                    path: metadata.path,
-                    storage,
+        let open_record = || {
+            LoadedConfig::new(
+                Config {
+                    driver: Some(Box::new(WorkerDriverConfig)),
+                    mount: MountConfig {
+                        name: metadata.name.clone(),
+                        path: metadata.path.clone(),
+                        storage: storage.clone(),
+                    },
                 },
-            },
-            "workspace".to_owned(),
-        )
-        .expect("connector");
-        assert!(record.connector().connect().await.is_ok());
-        assert!(matches!(record.mount().await, Err(MountError::Unowned)));
+                "workspace".to_owned(),
+            )
+            .expect("connector")
+        };
+        assert!(
+            open_record()
+                .connector()
+                .expect("open connector")
+                .connect()
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            open_record().mount().await,
+            Err(MountError::Unowned)
+        ));
         let owned = repository
             .find("workspace")
             .expect("unowned attempt did not acquire the record")
-            .with_test_driver(Box::new(NoOpDriverConfig));
+            .with_test_driver(Box::new(WorkerDriverConfig));
         assert!(owned.mount().await.is_ok());
     }
 
@@ -350,8 +359,21 @@ mod tests {
         let record =
             repository.find("local").expect("load local configuration");
         assert!(record.record_id().is_some());
-        assert!(record.connector().authorization().is_none());
-        assert!(record.connector().connect().await.is_ok());
+        assert!(
+            record
+                .connector()
+                .expect("open connector")
+                .authorization()
+                .is_none()
+        );
+        assert!(
+            record
+                .connector()
+                .expect("open connector")
+                .connect()
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -369,7 +391,7 @@ mod tests {
         assert!(!metadata.storage_type.is_empty());
 
         let record = repository.find("drive").expect("owned record");
-        let connector = Arc::clone(record.connector());
+        let connector = Rc::clone(record.connector().expect("open connector"));
         drop(record);
         assert!(matches!(
             repository.find("drive"),
@@ -397,7 +419,7 @@ error_message = "toml test"
         let record = mounts.into_iter().next().expect("read config");
         assert_eq!(record.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
-        match record.connector().connect().await {
+        match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -426,7 +448,7 @@ error_message = "toml test"
         let record = mounts.into_iter().next().expect("read config");
         assert_eq!(record.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
-        match record.connector().connect().await {
+        match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -454,7 +476,7 @@ storage:
         let record = mounts.into_iter().next().expect("read config");
         assert_eq!(record.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
-        match record.connector().connect().await {
+        match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -479,14 +501,13 @@ storage:
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("fixture").expect("load fixture");
         assert!(repository.find("fixture").is_err());
-        let connector = Arc::clone(record.connector());
+        let connector = Rc::clone(record.connector().expect("open connector"));
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::NotAuthenticated { .. })
         ));
 
-        let authorization =
-            record.connector().authorization().expect("authorization");
+        let authorization = connector.authorization().expect("authorization");
         let device = authorization.device().expect("device authorization");
         assert!(authorization.redirect().is_none());
         let first = device.begin_device().await.expect("begin first sign-in");
@@ -506,15 +527,24 @@ storage:
             .credential_snapshot(0)
             .expect("credential update");
         assert!(!format!("{update:?}").contains("rotated-password"));
+        let generation = update.generation;
         let id = record.record_id().expect("record ID");
+        let duplicate =
+            authorization.credential_snapshot(0).expect("same update");
         let (first, second) = tokio::join!(
-            repository.save_credentials(id),
-            repository.save_credentials(id),
+            repository.save_credentials(RecordCredentialUpdate {
+                record: Arc::clone(id),
+                update,
+            }),
+            repository.save_credentials(RecordCredentialUpdate {
+                record: Arc::clone(id),
+                update: duplicate,
+            }),
         );
         let mut saved =
             [first.expect("first save"), second.expect("second save")];
         saved.sort_unstable();
-        assert_eq!(saved, [None, Some(update.generation)]);
+        assert_eq!(saved, [None, Some(generation)]);
         let saved: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(path).expect("saved fixture"),
         )
@@ -533,7 +563,14 @@ storage:
         ));
         drop(connector);
         let reloaded = repository.find("fixture").expect("load saved fixture");
-        assert!(reloaded.connector().connect().await.is_ok());
+        assert!(
+            reloaded
+                .connector()
+                .expect("open connector")
+                .connect()
+                .await
+                .is_ok()
+        );
     }
 
     #[test]
@@ -552,17 +589,25 @@ storage:
             .expect("runtime");
         runtime.block_on(async {
             let record = repository.find("fixture").expect("own record");
-            let device = record
+            let authorization = record
                 .connector()
+                .expect("open connector")
                 .authorization()
-                .and_then(|authorization| authorization.device())
-                .expect("device authorization");
+                .expect("authorization");
+            let device = authorization.device().expect("device authorization");
             let attempt = device.begin_device().await.expect("begin sign-in");
             device.poll_device(attempt.attempt).await.expect("sign in");
-            let id = record.record_id().expect("record ID").as_ref();
+            let id = record.record_id().expect("record ID");
             let active = repository.record(id).expect("active record");
             let _writer = active.saved.lock().expect("block writes");
-            let mut save = Box::pin(repository.save_credentials(id));
+            let update = authorization
+                .credential_snapshot(0)
+                .expect("sign-in update");
+            let mut save =
+                Box::pin(repository.save_credentials(RecordCredentialUpdate {
+                    record: Arc::clone(id),
+                    update,
+                }));
             assert!(futures::poll!(&mut save).is_pending());
             drop(save);
             drop(record);
@@ -690,7 +735,7 @@ storage:
         let first = ConfigDir::new(directory.path().to_path_buf());
         let second = ConfigDir::new(directory.path().to_path_buf());
         let record = first.find("drive").expect("first owner");
-        let connector = Arc::clone(record.connector());
+        let connector = Rc::clone(record.connector().expect("open connector"));
 
         assert!(matches!(second.find("alias"), Err(ConfigLookupError::Busy)));
         assert_eq!(second.list().count(), 2);

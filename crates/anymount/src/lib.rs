@@ -10,11 +10,10 @@ pub mod storages;
 pub mod test_utils;
 
 pub use config::{Config, LoadedConfig};
-pub use config_repositories::ConfigRepository;
 pub use domain::{
-    ConfigMetadata, DirEntry, DirStream, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StoragePath, WriteFileError,
-    WriteFileSession,
+    ConfigLookupError, ConfigMetadata, ConfigRepository, DirEntry, DirStream,
+    ReadDirError, ReadFileAtError, SaveCredentialsError, StartWriteFileError,
+    Storage, StoragePath, WriteFileError, WriteFileSession,
 };
 pub use mount::{MountError, mount};
 pub use read_dir::read_dir;
