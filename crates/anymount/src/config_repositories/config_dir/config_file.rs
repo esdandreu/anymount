@@ -207,8 +207,8 @@ impl ReadConfigError {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::create_file_symlink;
     use super::*;
-    #[cfg(unix)]
     use crate::{
         config_repositories::ConfigDir,
         domain::{ConfigRepository, CredentialEdit, CredentialUpdate},
@@ -302,29 +302,6 @@ error_message = "writable"
         assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn reads_symlinked_config() {
-        use std::os::unix::fs::symlink;
-
-        let dir = TempDir::new().expect("create temp dir");
-        let target = dir.path().join("target.toml");
-        let link = dir.path().join("demo.toml");
-        std::fs::write(
-            &target,
-            r#"
-path = "/mnt/test"
-[storage]
-type = "cannot-connect"
-error_message = "symlink"
-"#,
-        )
-        .expect("write config");
-        symlink(&target, &link).expect("create symlink");
-
-        assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
-    }
-    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn saves_symlinked_toml_with_extensionless_target() {
         let directory = TempDir::new().expect("temporary directory");
@@ -335,7 +312,7 @@ error_message = "symlink"
             "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\naccess_token = 'old'\n",
         )
         .expect("write config");
-        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+        create_file_symlink(&target, &link);
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let record = repository.find("drive").expect("load record");
         repository
@@ -379,7 +356,7 @@ error_message = "symlink"
         let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\n";
         std::fs::write(&other, original).expect("write other record");
         std::fs::remove_file(&link).expect("remove link");
-        std::os::unix::fs::symlink(&other, &link).expect("retarget link");
+        create_file_symlink(&other, &link);
         let update = CredentialUpdate {
             generation: 2,
             storage_type: "onedrive",
@@ -411,6 +388,7 @@ error_message = "symlink"
         );
         assert!(repository.find("drive").is_ok());
     }
+
     #[test]
     fn parse_errors_do_not_expose_configuration_secrets() {
         let directory = TempDir::new().expect("temporary directory");
