@@ -141,14 +141,17 @@ impl Storage for BrowserWorkspace {
             return Err(ReadDirError::Disconnected);
         }
         let entries = self.storage.read_dir(path).await.map_err(|error| {
-            if matches!(error, ReadDirError::PermissionDenied) {
+            if self.handle.is_some()
+                && matches!(error, ReadDirError::PermissionDenied)
+            {
                 self.disconnect();
             }
             error
         })?;
         let connected = self.connected.clone();
+        let local = self.handle.is_some();
         Ok(Box::pin(entries.map(move |entry| {
-            if matches!(entry, Err(ReadDirError::PermissionDenied)) {
+            if local && matches!(entry, Err(ReadDirError::PermissionDenied)) {
                 connected.set(false);
             }
             entry
@@ -168,7 +171,9 @@ impl Storage for BrowserWorkspace {
             .read_file_at(path, writer, range)
             .await
             .map_err(|error| {
-                if matches!(error, ReadFileAtError::PermissionDenied) {
+                if self.handle.is_some()
+                    && matches!(error, ReadFileAtError::PermissionDenied)
+                {
                     self.disconnect();
                 }
                 error
@@ -184,7 +189,9 @@ impl Storage for BrowserWorkspace {
         }
         let session =
             self.storage.start_write_file(path).await.map_err(|error| {
-                if matches!(error, StartWriteFileError::PermissionDenied) {
+                if self.handle.is_some()
+                    && matches!(error, StartWriteFileError::PermissionDenied)
+                {
                     self.disconnect();
                 }
                 error
@@ -197,6 +204,7 @@ impl Storage for BrowserWorkspace {
         Ok(Box::new(WorkspaceWriteSession::new(
             session,
             self.connected.clone(),
+            self.handle.is_some(),
         )))
     }
 }
@@ -1286,6 +1294,64 @@ mod tests {
         assert!(!storage.is_connected());
         assert!(entries.next().await.is_none());
         assert_eq!(calls(), Some(2.0));
+    }
+    #[wasm_bindgen_test]
+    async fn onedrive_directory_denials_leave_siblings_accessible() {
+        use crate::domain::{ReadDirError, StoragePath};
+        use crate::storages::onedrive::FakeOAuthRuntime;
+        use futures::StreamExt;
+        use serde_json::json;
+
+        let fake = FakeOAuthRuntime::new(1_700_000_000);
+        let config = serde_json::from_value(json!({
+            "root": "", "endpoint": "https://graph.microsoft.com/v1.0",
+            "client_id": "test-client", "access_token": "opaque-token"
+        }))
+        .expect("config");
+        let connector = fake
+            .connector(config, "workspace".into())
+            .expect("connector");
+        let storage = super::BrowserWorkspace::new(
+            std::rc::Rc::new(connector.connect().expect("connect")),
+            None,
+        );
+        let denied =
+            StoragePath::try_from(PathBuf::from("denied")).expect("path");
+        let sibling =
+            StoragePath::try_from(PathBuf::from("sibling")).expect("path");
+        fake.push_json(403, json!({"error": {"code": "accessDenied"}}));
+        assert!(matches!(
+            storage.read_dir(denied).await,
+            Err(ReadDirError::PermissionDenied)
+        ));
+        assert!(storage.is_connected());
+        fake.push_json(
+            200,
+            json!({
+                "value": [],
+                "@odata.nextLink": "https://graph.microsoft.com/v1.0/next"
+            }),
+        );
+        fake.push_json(403, json!({"error": {"code": "accessDenied"}}));
+        let mut entries =
+            storage.read_dir(sibling.clone()).await.expect("listing");
+        assert!(matches!(
+            entries.next().await,
+            Some(Err(ReadDirError::PermissionDenied))
+        ));
+        assert!(storage.is_connected());
+        fake.push_json(200, json!({"value": [{"name": "readable"}]}));
+        let mut entries =
+            storage.read_dir(sibling).await.expect("sibling listing");
+        assert_eq!(
+            entries
+                .next()
+                .await
+                .expect("entry")
+                .expect("readable")
+                .file_name(),
+            "readable"
+        );
     }
 
     #[wasm_bindgen_test]
