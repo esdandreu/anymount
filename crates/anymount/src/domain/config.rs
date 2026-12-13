@@ -1,11 +1,4 @@
-mod started_authorization;
-
-pub use started_authorization::{AuthStorageError, StartedAuthorization};
-
-use crate::drivers::DriverConfig;
-use std::{path::PathBuf, rc::Rc};
-
-use crate::domain::StorageConnector;
+use std::{any::Any, path::PathBuf};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -19,34 +12,27 @@ pub struct MountConfig {
 }
 
 #[typetag::serde(tag = "type")]
-pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
-    /// Creates a connector for this saved configuration.
-    ///
-    /// The caller supplies the record's stable `identity`. Clone the returned
-    /// handle rather than creating another connector to share live state.
-    fn create_connector(&self, identity: String) -> Rc<dyn StorageConnector>;
-
+pub trait StorageConfig: dyn_clone::DynClone + Send + Sync + Any {
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
-    }
-
-    /// Starts authorization for this storage configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when authorization cannot be started.
-    fn start_authorization(
-        self: Box<Self>,
-    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
-        Err(AuthStorageError::NotImplemented { kind: self.kind() })
     }
 }
 
 dyn_clone::clone_trait_object!(StorageConfig);
 
+#[typetag::serde(tag = "type")]
+pub trait DriverConfig: Send + Sync + Any {
+    fn kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AuthStorageError, StorageConfig};
+    use super::StorageConfig;
+    use crate::storages::{
+        AuthStorageError, create_connector, start_authorization,
+    };
     use crate::{
         domain::ConnectStorageError, test_utils::mocks::EmptyStorageConfig,
     };
@@ -56,7 +42,7 @@ mod tests {
         let config = Box::new(EmptyStorageConfig);
 
         assert!(matches!(
-            config.start_authorization(),
+            start_authorization(config),
             Err(AuthStorageError::NotImplemented { .. })
         ));
     }
@@ -78,7 +64,8 @@ mod tests {
             toml::to_string(&cloned).expect("serialize cloned storage config"),
             serialized
         );
-        let connector = cloned.create_connector("fixture".to_owned());
+        let connector = create_connector(cloned.as_ref(), "fixture".to_owned())
+            .expect("create connector");
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "configured failure"

@@ -1,6 +1,6 @@
 use crate::{
-    config::StorageConfig,
-    domain::{ConnectStorageError, Storage, StorageConnector},
+    domain::{ConnectStorageError, Storage, StorageConfig, StorageConnector},
+    storages::StorageProvider,
 };
 use std::rc::Rc;
 
@@ -8,7 +8,13 @@ use std::rc::Rc;
 pub struct EmptyStorageConfig;
 
 #[typetag::serde(name = "empty")]
-impl StorageConfig for EmptyStorageConfig {
+impl StorageConfig for EmptyStorageConfig {}
+
+inventory::submit! {
+    crate::storages::StorageAdapter::new::<EmptyStorageConfig>()
+}
+
+impl StorageProvider for EmptyStorageConfig {
     fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
         Rc::new(*self)
     }

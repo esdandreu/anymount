@@ -1,4 +1,5 @@
 mod authorization;
+mod config;
 mod config_repository;
 mod dir_entry;
 mod driver;
@@ -10,6 +11,7 @@ pub use authorization::{
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
+pub use config::{Config, DriverConfig, MountConfig, StorageConfig};
 pub use config_repository::{ConfigLookupError, ConfigRepository};
 pub use dir_entry::DirEntry;
 pub use driver::{Driver, MountError};

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::{config::Config, domain::ConfigRepository};
+use crate::domain::{Config, ConfigRepository};
 
 mod config_format;
 mod read_config;
@@ -40,13 +40,7 @@ impl Default for ConfigDir {
 }
 
 impl ConfigRepository for ConfigDir {
-    type Config = Config;
     type Iter<'a> = ConfigFileIter;
-
-    fn config_name(config: &Self::Config) -> &str {
-        &config.mount.name
-    }
-
     fn list(&self) -> Self::Iter<'_> {
         match std::fs::read_dir(&self.path) {
             Ok(entries) => {
@@ -139,7 +133,14 @@ error_message = "toml test"
         let mounts = config_dir.list().collect::<Vec<_>>();
         let mount = mounts.into_iter().next().expect("read config").mount;
         assert_eq!(mount.name, "demo");
-        match mount.storage.create_connector(mount.name).connect().await {
+        match crate::storages::create_connector(
+            mount.storage.as_ref(),
+            mount.name,
+        )
+        .expect("storage adapter is registered")
+        .connect()
+        .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -167,7 +168,14 @@ error_message = "toml test"
         let mounts = config_dir.list().collect::<Vec<_>>();
         let mount = mounts.into_iter().next().expect("read config").mount;
         assert_eq!(mount.name, "demo");
-        match mount.storage.create_connector(mount.name).connect().await {
+        match crate::storages::create_connector(
+            mount.storage.as_ref(),
+            mount.name,
+        )
+        .expect("storage adapter is registered")
+        .connect()
+        .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -194,7 +202,14 @@ storage:
         let mounts = config_dir.list().collect::<Vec<_>>();
         let mount = mounts.into_iter().next().expect("read config").mount;
         assert_eq!(mount.name, "demo");
-        match mount.storage.create_connector(mount.name).connect().await {
+        match crate::storages::create_connector(
+            mount.storage.as_ref(),
+            mount.name,
+        )
+        .expect("storage adapter is registered")
+        .connect()
+        .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
