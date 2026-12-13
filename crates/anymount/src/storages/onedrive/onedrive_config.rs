@@ -1,10 +1,8 @@
-use crate::drivers::{ConfiguredConnector, OwnershipGuard};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
-
+use crate::drivers::OwnershipGuard;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, SystemTime};
+use std::{path::PathBuf, sync::Arc};
 use thiserror::Error;
 
 use super::authorization::OneDriveAuthorization;
@@ -127,10 +125,12 @@ impl StorageConfig for OneDriveConfig {
         &self,
         _identity: String,
         _ownership: Option<OwnershipGuard>,
-    ) -> std::result::Result<ConfiguredConnector, AuthorizationError> {
-        Ok(Arc::new(OneDriveConnector::new(self.clone())))
+    ) -> std::result::Result<
+        std::rc::Rc<dyn StorageConnector>,
+        AuthorizationError,
+    > {
+        Ok(std::rc::Rc::new(OneDriveConnector::new(self.clone())))
     }
-
     fn start_authorization(
         self: Box<Self>,
     ) -> std::result::Result<Box<dyn StartedAuthorization>, AuthStorageError>

@@ -210,7 +210,8 @@ mod tests {
     use super::super::tests::create_file_symlink;
     use super::*;
     use crate::{
-        config_repositories::{ConfigDir, ConfigRepository},
+        ConfigRepository,
+        config_repositories::ConfigDir,
         domain::{CredentialEdit, CredentialUpdate},
     };
     #[cfg(unix)]
