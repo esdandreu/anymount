@@ -1,8 +1,10 @@
-use crate::domain::{
-    AuthorizationError, ConnectStorageError, Storage, StorageConfig,
-    StorageConnector,
+use crate::drivers::{ConfiguredConnector, OwnershipGuard};
+use crate::{
+    config::StorageConfig,
+    domain::{
+        AuthorizationError, ConnectStorageError, Storage, StorageConnector,
+    },
 };
-use crate::drivers::ConfiguredConnector;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -13,6 +15,7 @@ impl StorageConfig for EmptyStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
+        _ownership: Option<OwnershipGuard>,
     ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(*self))
     }

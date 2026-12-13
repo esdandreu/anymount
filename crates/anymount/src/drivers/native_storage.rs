@@ -929,12 +929,13 @@ mod tests {
 
     #[test]
     fn reports_initialization_failure() {
-        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
+        let config: Box<dyn crate::config::StorageConfig> = toml::from_str(
             "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
         )
         .expect("test config");
-        let connector =
-            config.create_connector("test".into()).expect("connector");
+        let connector = config
+            .create_connector("test".into(), None)
+            .expect("connector");
         let result = NativeStorage::open(connector);
         assert!(matches!(
             result,

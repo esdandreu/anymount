@@ -1,10 +1,11 @@
 use super::*;
 use crate::config_repositories::ConfigDir;
-use crate::domain::{
-    ConfigLookupError, SaveCredentialsError, Storage, StoragePath,
-};
 use crate::storages::onedrive::FakeOAuthRuntime;
 use crate::test_utils::observed_config_repository::ObservedConfigRepository;
+use crate::{
+    config_repositories::{ConfigLookupError, SaveCredentialsError},
+    domain::{Storage, StoragePath},
+};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Duration};
@@ -173,7 +174,7 @@ async fn final_save_failure_keeps_owner_for_retry() {
     assert!(!host.is_connected());
     assert!(matches!(
         contender.find("drive"),
-        Err(crate::domain::ConfigLookupError::Busy)
+        Err(crate::config_repositories::ConfigLookupError::Busy)
     ));
 
     fs::write(&path, ORIGINAL).expect("repair persistence");
@@ -323,7 +324,7 @@ async fn drop_keeps_lease_until_abandoned_rotation_is_saved() {
     drop(host);
     assert!(matches!(
         repository.find("drive"),
-        Err(crate::domain::ConfigLookupError::Busy)
+        Err(crate::config_repositories::ConfigLookupError::Busy)
     ));
     response
         .send(

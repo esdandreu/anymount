@@ -1,4 +1,4 @@
-use crate::drivers::ConfiguredConnector;
+use crate::drivers::{ConfiguredConnector, OwnershipGuard};
 #[cfg(test)]
 mod fake_oauth_runtime;
 mod one_drive_connector;
@@ -10,9 +10,12 @@ pub use one_drive_connector::{
     OneDriveConnector, OneDriveStatus, RequestCredential,
 };
 
-use crate::domain::{
-    AuthorizationError, ConnectStorageError, DirEntry, DirStream, ReadDirError,
-    ReadFileAtError, Storage, StorageConfig, StoragePath,
+use crate::{
+    config::StorageConfig,
+    domain::{
+        AuthorizationError, ConnectStorageError, DirEntry, DirStream,
+        ReadDirError, ReadFileAtError, Storage, StoragePath,
+    },
 };
 use futures::{
     StreamExt,
@@ -147,8 +150,13 @@ impl StorageConfig for OneDriveConfig {
     fn create_connector(
         &self,
         identity: String,
+        ownership: Option<OwnershipGuard>,
     ) -> Result<ConfiguredConnector, AuthorizationError> {
-        Ok(Arc::new(self.clone().into_connector(identity)?))
+        let connector = self.clone().into_connector(identity)?;
+        if let Some(ownership) = ownership {
+            connector.retain_ownership(ownership);
+        }
+        Ok(Arc::new(connector))
     }
 }
 
