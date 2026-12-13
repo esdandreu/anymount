@@ -37,8 +37,23 @@ jobs:
                     const text = name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
                     return `<li><a href="./${encodeURIComponent(name)}/">${text}</a></li>`;
                   }).join("\n");
-                  const index = fs.readFileSync("_site/index.html", "utf8");
-                  fs.writeFileSync("_site/index.html", index.replace("<ul></ul>", `<ul>\n${links}\n</ul>`));
+                  fs.writeFileSync("_site/index.html", `<!doctype html>
+                  <html lang="en">
+                    <head>
+                      <meta charset="utf-8">
+                      <meta name="viewport" content="width=device-width, initial-scale=1">
+                      <title>AnyMount examples</title>
+                    </head>
+                    <body>
+                      <main>
+                        <h1>AnyMount examples</h1>
+                        <ul>
+                          ${links}
+                        </ul>
+                      </main>
+                    </body>
+                  </html>
+                  `);
                   NODE
             - uses: actions/upload-pages-artifact@v3
               with:
