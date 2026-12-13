@@ -802,7 +802,7 @@ storage:
             let device = record
                 .connector()
                 .authorization()
-                .and_then(Authorization::device)
+                .and_then(|authorization| authorization.device())
                 .expect("device authorization");
             let attempt = device.begin_device().await.expect("begin sign-in");
             device.poll_device(attempt.attempt).await.expect("sign in");
