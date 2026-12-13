@@ -1,3 +1,4 @@
+use crate::connector::with_guard;
 use crate::domain::{
     Authorization, ConfigRecordId, ConfigRepository, ConnectMountError,
     DisconnectMountError, LoadedConfig, Mount, SaveCredentialsError,
@@ -37,7 +38,10 @@ impl ConnectedMount {
                         Arc::clone(id),
                         callbacks_stopped,
                     )?;
-                    (record.connector_with_guard(guard), Some(watch))
+                    (
+                        with_guard(Arc::clone(record.connector()), guard),
+                        Some(watch),
+                    )
                 }
                 _ => (Arc::clone(record.connector()), None),
             };
@@ -172,7 +176,7 @@ pub enum ConnectError {
 }
 
 struct CredentialWatch {
-    connector: Arc<dyn StorageConnector>,
+    connector: Arc<dyn StorageConnector + Send + Sync>,
     stop: Option<
         mpsc::UnboundedSender<
             oneshot::Sender<Result<(), SaveCredentialsError>>,
@@ -185,7 +189,7 @@ struct CredentialWatch {
 
 impl CredentialWatch {
     fn start(
-        connector: Arc<dyn StorageConnector>,
+        connector: Arc<dyn StorageConnector + Send + Sync>,
         repository: Arc<dyn ConfigRepository + Send + Sync>,
         id: Arc<ConfigRecordId>,
         callbacks_stopped: oneshot::Receiver<()>,
