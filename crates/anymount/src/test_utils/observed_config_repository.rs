@@ -55,28 +55,23 @@ impl<R: ConfigRepository> ConfigRepository for ObservedConfigRepository<R> {
     async fn save_credentials(
         &self,
         record_id: &ConfigRecordId,
-        after_generation: u64,
     ) -> Result<Option<u64>, SaveCredentialsError> {
         let generation = record_id
-            .credential_snapshot(after_generation)
+            .credential_snapshot(0)
             .map(|update| update.generation);
         let Some(generation) = generation else {
-            return self
-                .repository
-                .save_credentials(record_id, after_generation)
-                .await;
+            return self.repository.save_credentials(record_id).await;
         };
         let pause = self.pause.lock().expect("pause").take();
         if let Some((started, release)) = pause {
             let _ = started.send(generation);
             let _ = release.await;
         }
-        let outcome = self
-            .repository
-            .save_credentials(record_id, after_generation)
-            .await;
-        let reported = outcome.ok().flatten().unwrap_or(generation);
-        let _ = self.outcomes.send((reported, outcome.map(|_| ())));
+        let outcome = self.repository.save_credentials(record_id).await;
+        if outcome != Ok(None) {
+            let reported = outcome.ok().flatten().unwrap_or(generation);
+            let _ = self.outcomes.send((reported, outcome.map(|_| ())));
+        }
         outcome
     }
 }
