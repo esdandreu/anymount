@@ -1,5 +1,5 @@
-use crate::connector::ConfiguredConnector;
 use crate::domain::{Driver, DriverConfig, Mount, MountError};
+use crate::drivers::ConfiguredConnector;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use async_trait::async_trait;

@@ -1,7 +1,9 @@
+use std::sync::Arc;
+
 use super::get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
-use crate::domain::{Driver, DriverConfig};
+use crate::domain::{Driver, DriverConfig, StorageConnector};
 
 /// Initializes the configured driver or the default driver.
 pub fn init_driver(
@@ -13,3 +15,11 @@ pub fn init_driver(
     };
     Ok(config.init())
 }
+
+/// The connector handle passed to the selected host's mount driver.
+#[cfg(not(target_arch = "wasm32"))]
+pub type ConfiguredConnector = Arc<dyn StorageConnector + Send + Sync>;
+
+/// The connector handle passed to the selected host's mount driver.
+#[cfg(target_arch = "wasm32")]
+pub type ConfiguredConnector = Arc<dyn StorageConnector>;
