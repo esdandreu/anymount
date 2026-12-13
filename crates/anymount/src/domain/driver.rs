@@ -1,7 +1,6 @@
-use crate::connector::ConfiguredConnector;
-use std::path::PathBuf;
-
+use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
+use std::path::PathBuf;
 
 use super::{ConfigMetadata, ConnectStorageError, Mount};
 
