@@ -1,11 +1,24 @@
+#![feature(rustc_private)]
+#![warn(unused_extern_crates)]
+
+extern crate rustc_errors;
+extern crate rustc_hir;
+extern crate rustc_lint;
+extern crate rustc_lint_defs;
+extern crate rustc_session;
+extern crate rustc_span;
+extern crate rustc_trait_selection;
+
 use rustc_hir::{
-    GenericParamKind, Item, ItemKind, TraitRef,
+    Item, ItemKind, TraitRef,
     def_id::{DefId, LOCAL_CRATE},
     intravisit::{self, Visitor},
 };
-use rustc_lint::{LateContext, LintContext};
+use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_span::sym;
 use rustc_trait_selection::traits::supertrait_def_ids;
+
+dylint_linting::dylint_library!();
 
 rustc_lint_defs::declare_lint!(
     pub DOMAIN_TRAIT_THREAD_BOUNDS,
@@ -14,13 +27,26 @@ rustc_lint_defs::declare_lint!(
     report_in_external_macro
 );
 
-rustc_lint_defs::declare_lint!(
-    pub DOMAIN_TRAIT_GENERICS,
-    Deny,
-    "public domain traits must not have type or const parameters"
-);
+rustc_lint_defs::declare_lint_pass!(DomainTraitThreadBounds => [DOMAIN_TRAIT_THREAD_BOUNDS]);
 
-pub fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
+#[unsafe(no_mangle)]
+pub fn register_lints(
+    _sess: &rustc_session::Session,
+    lint_store: &mut rustc_lint::LintStore,
+) {
+    lint_store.register_lints(&[DOMAIN_TRAIT_THREAD_BOUNDS]);
+    lint_store.register_late_lint_pass(Box::new(|_| {
+        Box::new(DomainTraitThreadBounds)
+    }));
+}
+
+impl<'tcx> LateLintPass<'tcx> for DomainTraitThreadBounds {
+    fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
+        check_trait(cx, item);
+    }
+}
+
+fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
     let (generics, bounds, items) = match item.kind {
         ItemKind::Trait {
             generics,
@@ -45,23 +71,6 @@ pub fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
         .is_some_and(|name| name.as_str() == "domain")
     {
         return;
-    }
-
-    if cx.tcx.visibility(def_id).is_public() {
-        for param in generics.params {
-            if matches!(
-                param.kind,
-                GenericParamKind::Type { .. } | GenericParamKind::Const { .. }
-            ) {
-                cx.opt_span_lint(
-                    DOMAIN_TRAIT_GENERICS,
-                    Some(param.span),
-                    rustc_errors::DiagDecorator(|diagnostic| {
-                        diagnostic.primary_message("public domain traits must not have type or const parameters");
-                    }),
-                );
-            }
-        }
     }
 
     // Grandfather only the direct supertraits and signature references on main.
@@ -165,4 +174,11 @@ impl<'tcx> Visitor<'tcx> for ThreadBounds<'_, 'tcx> {
         }
         intravisit::walk_trait_ref(self, reference);
     }
+}
+
+#[test]
+fn ui() {
+    dylint_testing::ui::Test::src_base(env!("CARGO_PKG_NAME"), "ui")
+        .rustc_flags(["--crate-name=anymount", "--edition=2024"])
+        .run();
 }

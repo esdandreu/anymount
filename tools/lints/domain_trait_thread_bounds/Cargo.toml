@@ -1,0 +1,21 @@
+[package]
+name = "domain_trait_thread_bounds"
+version = "0.1.0"
+authors = ["esdandreu"]
+description = "Dylint lint that forbids thread bounds in domain trait contracts"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dylint_linting = "=6.0.4"
+
+[dev-dependencies]
+dylint_testing = "=6.0.4"
+
+[workspace]
+
+[package.metadata.rust-analyzer]
+rustc_private = true

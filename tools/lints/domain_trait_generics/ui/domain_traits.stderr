@@ -1,0 +1,16 @@
+error: public domain traits must not have type or const parameters
+  --> $DIR/domain_traits.rs:4:22
+   |
+LL |     pub trait Driver<C> {}
+   |                      ^
+   |
+   = note: `#[deny(domain_trait_generics)]` on by default
+
+error: public domain traits must not have type or const parameters
+  --> $DIR/domain_traits.rs:5:24
+   |
+LL |     pub trait Capacity<const N: usize> {}
+   |                        ^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+
