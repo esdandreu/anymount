@@ -1,18 +1,19 @@
 use async_trait::async_trait;
-use std::{any::Any, path::PathBuf};
+use std::{any::Any, path::PathBuf, rc::Rc};
 
-use super::{ConfigMetadata, ConnectStorageError, Mount};
+use super::{ConfigMetadata, ConnectStorageError, Mount, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
 pub trait Driver {
     /// Registers a mount using the configured storage.
     ///
-    /// Native drivers must keep the connector until callbacks and background
+    /// Drivers must keep the connector until callbacks and background
     /// work have drained, and release it before reporting disconnect complete.
     async fn mount(
         &self,
         config: &ConfigMetadata,
+        open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError>;
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
@@ -21,6 +22,14 @@ pub trait Driver {
         std::any::type_name::<Self>()
     }
 }
+
+/// Opens storage on the executor chosen by the driver.
+///
+/// Only this constructor crosses threads; the connector remains local.
+pub type OpenConnector = Box<
+    dyn FnOnce() -> Result<Rc<dyn StorageConnector>, ConnectStorageError>
+        + Send,
+>;
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync + Any {
@@ -44,16 +53,16 @@ pub enum MountError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::NoOpMount;
+    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpMount};
 
     #[tokio::test]
     async fn driver_lifecycle_is_callable_through_trait_object() {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|config| config.name == "test")
+            .withf(|config, _| config.name == "test")
             .times(1)
-            .returning(|_| {
+            .returning(|_, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -64,7 +73,10 @@ mod tests {
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
         let config = metadata("test");
-        let mount = driver.mount(&config).await.expect("mount should succeed");
+        let mount = driver
+            .mount(&config, Box::new(|| Ok(Rc::new(EmptyStorageConfig))))
+            .await
+            .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");
         mount.disconnect().await.expect("mount should disconnect");
         mount.unregister().await.expect("mount should unregister");

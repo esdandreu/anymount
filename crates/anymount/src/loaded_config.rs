@@ -5,12 +5,13 @@ use std::{
     sync::Arc,
 };
 
+use crate::domain::OpenConnector;
 use crate::{
     domain::{
         AuthorizationError, Config, ConfigMetadata, ConnectStorageError,
         StorageConnector,
     },
-    drivers::{OpenConnector, OwnershipGuard, with_guard},
+    drivers::{OwnershipGuard, with_guard},
 };
 
 pub struct ConfigRecordId {
@@ -144,23 +145,22 @@ impl LoadedConfig {
     pub async fn mount(
         &self,
     ) -> Result<Box<dyn crate::domain::Mount>, crate::mount::MountError> {
+        let driver = self.create_driver()?;
         let open = self
             .take_mount_connector()
             .map_err(crate::domain::MountError::from)?;
-        self.create_driver(open)?
-            .mount(&self.metadata())
+        driver
+            .mount(&self.metadata(), open)
             .await
             .map_err(crate::mount::MountError::from)
     }
 
     pub fn create_driver(
         &self,
-        open: OpenConnector,
     ) -> Result<Box<dyn crate::domain::Driver>, crate::drivers::DriverInitError>
     {
-        crate::drivers::init_driver(self.config.driver.as_deref(), open)
+        crate::drivers::init_driver(self.config.driver.as_deref())
     }
-
     /// Opens the connector locally for standalone sign-in.
     pub fn connector(
         &self,
