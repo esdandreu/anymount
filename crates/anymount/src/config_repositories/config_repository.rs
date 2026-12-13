@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 
-use super::{ConfigMetadata, ConfigRecordId, LoadedConfig};
+use crate::config::{ConfigRecordId, LoadedConfig};
+use crate::domain::ConfigMetadata;
 
 #[async_trait(?Send)]
 pub trait ConfigRepository {

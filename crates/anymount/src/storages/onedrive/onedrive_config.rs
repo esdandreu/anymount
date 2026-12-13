@@ -1,4 +1,4 @@
-use crate::drivers::ConfiguredConnector;
+use crate::drivers::{ConfiguredConnector, OwnershipGuard};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -10,9 +10,11 @@ use thiserror::Error;
 use super::authorization::OneDriveAuthorization;
 use super::token_source::{self, OneDriveTokenSource, jwt_expires_at};
 use super::{DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, OneDriveStorage, UreqHttpGet};
-use crate::domain::{
-    AuthStorageError, AuthorizationError, ConnectStorageError,
-    StartedAuthorization, Storage, StorageConfig, StorageConnector,
+use crate::{
+    config::{AuthStorageError, StartedAuthorization, StorageConfig},
+    domain::{
+        AuthorizationError, ConnectStorageError, Storage, StorageConnector,
+    },
 };
 
 #[derive(Debug, Error)]
@@ -124,6 +126,7 @@ impl StorageConfig for OneDriveConfig {
     fn create_connector(
         &self,
         _identity: String,
+        _ownership: Option<OwnershipGuard>,
     ) -> std::result::Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(OneDriveConnector::new(self.clone())))
     }
@@ -207,7 +210,7 @@ endpoint = "https://graph.microsoft.com/v1.0"
         .expect("deserialize OneDrive config");
 
         let connector = config
-            .create_connector("workspace".to_owned())
+            .create_connector("workspace".to_owned(), None)
             .expect("create OneDrive connector");
         assert!(matches!(
             connector.connect().await,

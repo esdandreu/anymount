@@ -10,8 +10,6 @@ use std::{ops::Range, pin::Pin};
 use async_trait::async_trait;
 use futures::{Stream, io::AsyncWrite};
 
-use crate::drivers::OwnershipGuard;
-
 use super::{Authorization, AuthorizationError, DirEntry};
 
 /// Creates storage handles that share one record's live provider state.
@@ -38,9 +36,6 @@ use super::{Authorization, AuthorizationError, DirEntry};
 /// ```
 #[async_trait(?Send)]
 pub trait StorageConnector {
-    /// Retains an ownership guard for detached work belonging to this session.
-    fn retain_ownership(&self, _guard: OwnershipGuard) {}
-
     /// Exposes sign-in before connecting, when supported by the provider.
     fn authorization(&self) -> Option<&dyn Authorization> {
         None
@@ -255,9 +250,7 @@ impl From<std::io::Error> for ReadFileAtError {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::domain::StorageConfig;
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpStorage};
-
     #[tokio::test(flavor = "current_thread")]
     async fn writes_are_unsupported_by_default() {
         let storage: Box<dyn Storage> = Box::new(NoOpStorage);
@@ -269,9 +262,7 @@ mod test {
 
     #[test]
     fn connector_has_no_authorization_by_default() {
-        let connector = EmptyStorageConfig
-            .create_connector("fixture".to_owned())
-            .expect("create connector");
+        let connector: &dyn StorageConnector = &EmptyStorageConfig;
         assert!(connector.authorization().is_none());
     }
 }
