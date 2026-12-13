@@ -6,10 +6,11 @@ use std::{
 };
 
 use anymount::config_repositories::ConfigDir;
-use anymount::domain::{
-    ConfigRepository, DeviceAuthorization, SaveCredentialsError,
-};
 use anymount::drivers::native_signal::NativeSignal;
+use anymount::{
+    config_repositories::{ConfigRepository, SaveCredentialsError},
+    domain::DeviceAuthorization,
+};
 use color_eyre::eyre::eyre;
 
 use super::diagnostic;

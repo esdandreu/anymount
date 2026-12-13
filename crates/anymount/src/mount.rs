@@ -1,5 +1,5 @@
-use crate::domain::{LoadedConfig, Mount};
 use crate::drivers::NoDefaultDriver;
+use crate::{config::LoadedConfig, domain::Mount};
 
 /// Mounts a configuration without a native credential watcher.
 ///
@@ -33,9 +33,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::LoadedConfig;
-    use crate::domain::{Config, MountConfig};
+    use crate::config::{Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
-
     #[tokio::test]
     async fn mounts_with_an_explicit_driver() {
         let config = Config {

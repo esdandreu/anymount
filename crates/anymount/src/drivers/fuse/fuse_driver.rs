@@ -1,7 +1,10 @@
-use crate::domain::{ConfigMetadata, Driver, DriverConfig, Mount, MountError};
 use crate::drivers::ConfiguredConnector;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
+use crate::{
+    domain::{ConfigMetadata, Driver, Mount, MountError},
+    drivers::DriverConfig,
+};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -11,13 +14,13 @@ pub struct FuseDriverConfig;
 
 #[typetag::serde(name = "fuse")]
 impl DriverConfig for FuseDriverConfig {
-    fn init(&self) -> Box<dyn Driver> {
+    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
         Box::new(FuseDriver)
     }
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    crate::drivers::DefaultDriverConfig {
         priority: 0,
         config: &FuseDriverConfig,
     }
@@ -27,7 +30,7 @@ inventory::submit! {
 pub struct FuseDriver;
 
 #[async_trait(?Send)]
-impl Driver for FuseDriver {
+impl Driver<ConfiguredConnector> for FuseDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,

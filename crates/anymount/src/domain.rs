@@ -1,6 +1,5 @@
 mod authorization;
-mod config;
-mod config_repository;
+mod config_metadata;
 mod dir_entry;
 mod driver;
 mod mount;
@@ -11,15 +10,9 @@ pub use authorization::{
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
-pub use config::{
-    Config, ConfigMetadata, ConfigRecordId, LoadedConfig, MountConfig,
-    StorageConfig,
-};
-pub use config_repository::{
-    ConfigLookupError, ConfigRepository, SaveCredentialsError,
-};
+pub use config_metadata::ConfigMetadata;
 pub use dir_entry::DirEntry;
-pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
+pub use driver::{Driver, MountError};
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };

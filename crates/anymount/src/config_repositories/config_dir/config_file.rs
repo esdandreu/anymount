@@ -6,8 +6,8 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::domain::DriverConfig;
-use crate::domain::{Config, MountConfig, StorageConfig};
+use crate::config::{Config, MountConfig, StorageConfig};
+use crate::drivers::DriverConfig;
 
 use super::config_format::ConfigFormat;
 
@@ -210,8 +210,8 @@ mod tests {
     use super::super::tests::create_file_symlink;
     use super::*;
     use crate::{
-        config_repositories::ConfigDir,
-        domain::{ConfigRepository, CredentialEdit, CredentialUpdate},
+        config_repositories::{ConfigDir, ConfigRepository},
+        domain::{CredentialEdit, CredentialUpdate},
     };
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;

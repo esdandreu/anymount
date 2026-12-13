@@ -1,5 +1,7 @@
-use crate::domain::{
-    ConfigMetadata, ConfigRecordId, ConfigRepository, SaveCredentialsError,
+use crate::{
+    config::ConfigRecordId,
+    config_repositories::{ConfigRepository, SaveCredentialsError},
+    domain::ConfigMetadata,
 };
 use futures::channel::oneshot;
 use std::sync::Mutex;
@@ -47,8 +49,10 @@ impl<R: ConfigRepository> ConfigRepository for ObservedConfigRepository<R> {
     fn find(
         &self,
         name: &str,
-    ) -> Result<crate::domain::LoadedConfig, crate::domain::ConfigLookupError>
-    {
+    ) -> Result<
+        crate::config::LoadedConfig,
+        crate::config_repositories::ConfigLookupError,
+    > {
         self.repository.find(name)
     }
 

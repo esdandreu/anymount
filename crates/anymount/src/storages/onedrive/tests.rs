@@ -1,7 +1,5 @@
 use super::*;
-use crate::domain::{
-    Authorization, AuthorizationError, CredentialUpdate, StorageConnector,
-};
+use crate::domain::{Authorization, AuthorizationError, CredentialUpdate};
 use crate::test_utils::mocks::{BytesWriter, FakeWriter};
 use futures::{FutureExt, StreamExt};
 use serde_json::json;
@@ -842,7 +840,7 @@ async fn detached_refresh_retains_ownership_until_it_finishes() {
     .expect("session");
     let guard = Arc::new(());
     let weak = Arc::downgrade(&guard);
-    StorageConnector::retain_ownership(&owner, guard.clone());
+    owner.retain_ownership(guard.clone());
     drop(guard);
     let response = fake.defer_response();
     let mut waiter = Box::pin(owner.request_credentials(None));
