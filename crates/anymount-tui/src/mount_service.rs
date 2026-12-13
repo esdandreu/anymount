@@ -154,9 +154,8 @@ mod tests {
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
         Config, ConfigMetadata, ConfigRepository, LoadedConfig, MountError,
-        connected_mount::ConnectError,
-        domain::{ConfigLookupError, Mount, MountConfig},
-        storages::OneDriveConfig,
+        config::MountConfig, config_repositories::ConfigLookupError,
+        connected_mount::ConnectError, domain::Mount, storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;
     use ratatui::{Terminal, backend::TestBackend};

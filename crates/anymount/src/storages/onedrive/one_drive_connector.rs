@@ -197,6 +197,11 @@ impl fmt::Debug for OneDriveConnector {
     }
 }
 impl OneDriveConnector {
+    /// Retains the record lock while detached credential work uses this session.
+    pub fn retain_ownership(&self, guard: OwnershipGuard) {
+        self.0.state.lock().expect("session state").ownership = Some(guard);
+    }
+
     /// Creates an independent connector using the supplied runtime.
     ///
     /// # Errors
@@ -1038,10 +1043,6 @@ fn classify_code(code: &BasicErrorResponseType) -> AuthorizationError {
 
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for OneDriveConnector {
-    fn retain_ownership(&self, guard: OwnershipGuard) {
-        self.0.state.lock().expect("session state").ownership = Some(guard);
-    }
-
     fn authorization(&self) -> Option<&dyn Authorization> {
         Some(self)
     }

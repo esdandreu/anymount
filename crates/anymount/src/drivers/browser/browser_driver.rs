@@ -12,14 +12,18 @@ pub use browser_driver_api::BrowserDriverApi;
 
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
-use crate::domain::{
-    AuthorizationError, ConfigMetadata, ConnectMountError, ConnectStorageError,
-    DirEntry, DisconnectMountError, Driver, DriverConfig, Mount, MountError,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
-    StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
-    WriteFileSession,
+use crate::drivers::{ConfiguredConnector, OwnershipGuard};
+use crate::{
+    config::StorageConfig,
+    domain::{
+        AuthorizationError, ConfigMetadata, ConnectMountError,
+        ConnectStorageError, DirEntry, DisconnectMountError, Driver, Mount,
+        MountError, ReadDirError, ReadFileAtError, StartWriteFileError,
+        Storage, StorageConnector, StoragePath, UnregisterMountError,
+        WriteFileError, WriteFileSession,
+    },
+    drivers::DriverConfig,
 };
-use crate::drivers::ConfiguredConnector;
 use async_trait::async_trait;
 use futures::{
     StreamExt,
@@ -41,13 +45,13 @@ pub struct BrowserDriverConfig;
 
 #[typetag::serde(name = "browser")]
 impl DriverConfig for BrowserDriverConfig {
-    fn init(&self) -> Box<dyn Driver> {
+    fn init(&self) -> Box<dyn Driver<ConfiguredConnector>> {
         Box::new(BrowserDriver::default())
     }
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    crate::drivers::DefaultDriverConfig {
         priority: 0,
         config: &BrowserDriverConfig,
     }
@@ -231,7 +235,7 @@ impl std::fmt::Debug for BrowserDriver {
 }
 
 #[async_trait(?Send)]
-impl Driver for BrowserDriver {
+impl Driver<ConfiguredConnector> for BrowserDriver {
     async fn mount(
         &self,
         config: &ConfigMetadata,
@@ -611,6 +615,7 @@ impl StorageConfig for BrowserStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
+        _ownership: Option<OwnershipGuard>,
     ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(*self))
     }
@@ -701,12 +706,13 @@ fn js_message(error: &JsValue) -> String {
 mod tests {
     use std::{path::PathBuf, sync::Arc};
 
-    use crate::domain::{
-        Config, LoadedConfig, MountConfig, Storage, StorageConfig,
-    };
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
         get_default_driver_config,
+    };
+    use crate::{
+        config::{Config, LoadedConfig, MountConfig, StorageConfig},
+        domain::Storage,
     };
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsValue;
@@ -727,9 +733,9 @@ mod tests {
     #[wasm_bindgen_test]
     fn browser_driver_is_public_and_implements_driver() {
         let driver = BrowserDriver::default();
-        let _: &dyn crate::domain::Driver = &driver;
+        let _: &dyn crate::domain::Driver<crate::drivers::ConfiguredConnector> =
+            &driver;
     }
-
     #[wasm_bindgen_test]
     fn browser_driver_is_the_default() {
         let config =
@@ -845,7 +851,7 @@ mod tests {
             .mount(
                 &config,
                 rejecting
-                    .create_connector("workspace".into())
+                    .create_connector("workspace".into(), None)
                     .expect("connector"),
             )
             .await;
@@ -936,7 +942,7 @@ mod tests {
         let config: Box<dyn StorageConfig> =
             serde_json::from_str(r#"{"type":"browser"}"#).expect("config");
         let provider = config
-            .create_connector("workspace".to_owned())
+            .create_connector("workspace".to_owned(), None)
             .expect("open storage session")
             .connect()
             .await

@@ -10,10 +10,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use crate::domain::{
-    AuthorizationError, Config, ConfigLookupError, ConfigMetadata,
-    ConfigRecordId, ConfigRepository, CredentialUpdate, LoadedConfig,
-    SaveCredentialsError,
+use crate::{
+    config::{Config, ConfigRecordId, LoadedConfig},
+    config_repositories::{
+        ConfigLookupError, ConfigRepository, SaveCredentialsError,
+    },
+    domain::{AuthorizationError, ConfigMetadata, CredentialUpdate},
 };
 use async_trait::async_trait;
 
@@ -137,11 +139,12 @@ impl ConfigDir {
     pub fn load_test_record(
         &self,
         path: PathBuf,
-        connector: ConfiguredConnector,
+        connector: Arc<crate::storages::onedrive::OneDriveConnector>,
     ) -> Result<LoadedConfig, ConfigLookupError> {
         self.load_with(path, |mut config, _, guard| {
             config.driver =
                 Some(Box::new(crate::test_utils::mocks::NoOpDriverConfig));
+            connector.retain_ownership(Arc::clone(&guard));
             Ok(LoadedConfig::new_owned_for_test(config, connector, guard))
         })
     }
@@ -344,8 +347,8 @@ mod tests {
 
     #[tokio::test]
     async fn oauth_mount_requires_repository_ownership() {
+        use crate::config::{Config, MountConfig, StorageConfig};
         use crate::connected_mount::{ConnectError, ConnectedMount};
-        use crate::domain::{Config, MountConfig, StorageConfig};
         use crate::mount::MountError;
         use crate::test_utils::mocks::NoOpDriverConfig;
 
@@ -485,12 +488,10 @@ mod tests {
         let independent = runtime
             .connector(provider_config(), "independent-copy".to_owned())
             .expect("independent session");
-        let owner: ConfiguredConnector = Arc::new(connector);
+        let connector = Arc::new(connector);
+        let owner: ConfiguredConnector = connector.clone();
         let record = repository
-            .load_test_record(
-                directory.path().join("drive.json"),
-                Arc::clone(&owner),
-            )
+            .load_test_record(directory.path().join("drive.json"), connector)
             .expect("load record with test connector");
         let other = Arc::clone(&owner);
         let first = owner.connect().await.expect("first connection");
@@ -570,12 +571,10 @@ mod tests {
                     .into_owned(),
             )
             .expect("session");
-        let owner: ConfiguredConnector = Arc::new(connector);
+        let connector = Arc::new(connector);
+        let owner: ConfiguredConnector = connector.clone();
         let record = repository
-            .load_test_record(
-                directory.path().join("drive.json"),
-                Arc::clone(&owner),
-            )
+            .load_test_record(directory.path().join("drive.json"), connector)
             .expect("load record with test connector");
         let record_id = record.record_id().expect("record ID").as_ref();
         let authorization = owner.authorization().expect("authorization");
