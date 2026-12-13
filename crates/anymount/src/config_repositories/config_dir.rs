@@ -20,58 +20,6 @@ mod config_format;
 use config_file::{ConfigFile, ReadConfigError};
 use config_format::ConfigFormat;
 
-#[derive(Debug)]
-struct ConfigOwnership {
-    file: File,
-}
-
-impl Drop for ConfigOwnership {
-    fn drop(&mut self) {
-        // A fork can briefly inherit the descriptor before close-on-exec.
-        let _ = self.file.unlock();
-    }
-}
-
-struct Record {
-    id: Weak<ConfigRecordId>,
-    file: ConfigFile,
-    saved: Mutex<SavedRecord>,
-}
-
-struct SavedRecord {
-    contents: String,
-    generation: Option<u64>,
-}
-
-impl Record {
-    async fn persist(
-        self: Arc<Self>,
-        snapshot: impl FnOnce(&ConfigRecordId, u64) -> Option<CredentialUpdate>
-        + Send
-        + 'static,
-    ) -> Result<Option<u64>, SaveCredentialsError> {
-        let owner = self.id.upgrade().ok_or(SaveCredentialsError)?;
-        tokio::task::spawn_blocking(move || {
-            let mut saved =
-                self.saved.lock().map_err(|_| SaveCredentialsError)?;
-            let Some(update) =
-                snapshot(&owner, saved.generation.unwrap_or_default())
-            else {
-                return Ok(None);
-            };
-            let generation = update.generation;
-            if saved.generation.is_some_and(|last| last >= generation) {
-                return Ok(None);
-            }
-            self.file.patch(&mut saved.contents, update)?;
-            saved.generation = Some(generation);
-            Ok(Some(generation))
-        })
-        .await
-        .map_err(|_| SaveCredentialsError)?
-    }
-}
-
 /// Reads named configurations and preserves their format when saving credentials.
 ///
 /// Clones accept the same loaded record IDs. Saves run on Tokio's blocking pool.
@@ -79,6 +27,55 @@ impl Record {
 pub struct ConfigDir {
     path: PathBuf,
     records: Arc<Mutex<Vec<Arc<Record>>>>,
+}
+
+impl ConfigDir {
+    /// Creates a repository for an explicit configuration directory.
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            records: Arc::default(),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl ConfigRepository for ConfigDir {
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+        Box::new(self.entries().into_values().flatten().filter_map(|path| {
+            let file = ConfigFile::resolve(path)
+                .inspect_err(|(path, error)| error.warn(path))
+                .ok()?;
+            file.read()
+                .inspect_err(|error| error.warn(&file.entry))
+                .ok()
+                .map(ConfigMetadata::from)
+        }))
+    }
+
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+        let path = self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
+                name: name.to_owned(),
+            }
+        })?;
+        self.load(path)
+    }
+
+    async fn save_credentials(
+        &self,
+        record_id: &ConfigRecordId,
+    ) -> Result<Option<u64>, SaveCredentialsError> {
+        self.record(record_id)?
+            .persist(ConfigRecordId::credential_snapshot)
+            .await
+    }
+}
+
+impl Default for ConfigDir {
+    fn default() -> Self {
+        ConfigDir::new(default_config_dir())
+    }
 }
 
 impl std::fmt::Debug for ConfigDir {
@@ -90,14 +87,6 @@ impl std::fmt::Debug for ConfigDir {
 }
 
 impl ConfigDir {
-    /// Creates a repository for an explicit configuration directory.
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            records: Arc::default(),
-        }
-    }
-
     fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
         self.records
             .lock()
@@ -197,6 +186,18 @@ impl ConfigDir {
     }
 }
 
+#[derive(Debug)]
+struct ConfigOwnership {
+    file: File,
+}
+
+impl Drop for ConfigOwnership {
+    fn drop(&mut self) {
+        // A fork can briefly inherit the descriptor before close-on-exec.
+        let _ = self.file.unlock();
+    }
+}
+
 fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
     let mut name = target.as_os_str().to_os_string();
     name.push(".anymount.lock");
@@ -234,42 +235,43 @@ fn default_config_dir() -> PathBuf {
     }
 }
 
-impl Default for ConfigDir {
-    fn default() -> Self {
-        ConfigDir::new(default_config_dir())
-    }
+struct Record {
+    id: Weak<ConfigRecordId>,
+    file: ConfigFile,
+    saved: Mutex<SavedRecord>,
 }
 
-#[async_trait(?Send)]
-impl ConfigRepository for ConfigDir {
-    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
-        Box::new(self.entries().into_values().flatten().filter_map(|path| {
-            let file = ConfigFile::resolve(path)
-                .inspect_err(|(path, error)| error.warn(path))
-                .ok()?;
-            file.read()
-                .inspect_err(|error| error.warn(&file.entry))
-                .ok()
-                .map(ConfigMetadata::from)
-        }))
-    }
+struct SavedRecord {
+    contents: String,
+    generation: Option<u64>,
+}
 
-    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
-        let path = self.entries().remove(name).flatten().ok_or_else(|| {
-            ConfigLookupError::NotFound {
-                name: name.to_owned(),
-            }
-        })?;
-        self.load(path)
-    }
-
-    async fn save_credentials(
-        &self,
-        record_id: &ConfigRecordId,
+impl Record {
+    async fn persist(
+        self: Arc<Self>,
+        snapshot: impl FnOnce(&ConfigRecordId, u64) -> Option<CredentialUpdate>
+        + Send
+        + 'static,
     ) -> Result<Option<u64>, SaveCredentialsError> {
-        self.record(record_id)?
-            .persist(ConfigRecordId::credential_snapshot)
-            .await
+        let owner = self.id.upgrade().ok_or(SaveCredentialsError)?;
+        tokio::task::spawn_blocking(move || {
+            let mut saved =
+                self.saved.lock().map_err(|_| SaveCredentialsError)?;
+            let Some(update) =
+                snapshot(&owner, saved.generation.unwrap_or_default())
+            else {
+                return Ok(None);
+            };
+            let generation = update.generation;
+            if saved.generation.is_some_and(|last| last >= generation) {
+                return Ok(None);
+            }
+            self.file.patch(&mut saved.contents, update)?;
+            saved.generation = Some(generation);
+            Ok(Some(generation))
+        })
+        .await
+        .map_err(|_| SaveCredentialsError)?
     }
 }
 
