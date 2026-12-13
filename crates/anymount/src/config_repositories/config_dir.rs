@@ -407,12 +407,17 @@ mod tests {
             .find("workspace")
             .expect("unowned attempt did not acquire the record")
             .with_test_driver(Box::new(WorkerDriverConfig));
-        assert!(
-            ConnectedMount::connect(&owned, Arc::new(repository))
+        assert!(matches!(
+            owned.mount().await,
+            Err(MountError::RequiresCredentialWatch)
+        ));
+        let mut mounted =
+            ConnectedMount::connect(&owned, Arc::new(repository.clone()))
                 .await
-                .is_ok()
-        );
+                .expect("watched mount");
+        mounted.disconnect().await.expect("drain watched mount");
     }
+
     #[tokio::test]
     async fn disconnected_handle_retains_ownership_until_unregister() {
         use crate::connected_mount::ConnectedMount;

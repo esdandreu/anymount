@@ -9,4 +9,4 @@ expression: terminal.backend()
 "└┬───────────────────────────────────────────────────────────────────────────┴┤█"
 " │ +  Add                                                               [ ↵ ] │█"
 " └────────────────────────────────────────────────────────────────────────────┘▼"
-"       j↑ select ↓k             ⇐ disconnect connect ⇒             info ↵       "
+"       j↑ select ↓k             ⇐ disconnect connect ⇒             r retry      "

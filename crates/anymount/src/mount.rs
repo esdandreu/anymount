@@ -1,10 +1,11 @@
 use crate::drivers::DriverInitError;
 use crate::{domain::Mount, loaded_config::LoadedConfig};
 
-/// Creates a connector and mounts the selected configuration.
+/// Mounts a configuration without a native credential watcher.
 ///
 /// # Errors
 ///
+/// Native saved OAuth mounts require `ConnectedMount::connect` to save renewals.
 /// Propagates driver selection and mount errors.
 pub async fn mount(
     record: &LoadedConfig,
@@ -16,6 +17,9 @@ pub async fn mount(
 pub enum MountError {
     #[error("saved authorization requires an owned configuration")]
     Unowned,
+
+    #[error("use ConnectedMount::connect for native OAuth mounts")]
+    RequiresCredentialWatch,
 
     #[error(transparent)]
     DriverSelection(#[from] DriverInitError),

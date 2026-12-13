@@ -2,8 +2,9 @@ use crate::{
     ConfigRepository, SaveCredentialsError,
     domain::OpenConnector,
     domain::{
-        Authorization, ConnectMountError, DisconnectMountError, Mount,
-        RecordCredentialUpdate, UnregisterMountError,
+        Authorization, AuthorizationError, ConnectMountError,
+        DisconnectMountError, Mount, RecordCredentialUpdate,
+        UnregisterMountError,
     },
     loaded_config::{ConfigRecordId, LoadedConfig},
 };
@@ -72,6 +73,14 @@ impl ConnectedMount {
                 .mount
                 .as_ref()
                 .is_some_and(|mount| mount.is_connected())
+    }
+
+    /// Reports the latest credential renewal failure without starting a request.
+    pub fn authorization_error(&self) -> Option<AuthorizationError> {
+        self.saves
+            .as_ref()?
+            .query(|auth| auth.renewal_error())
+            .flatten()
     }
 
     /// Allows the next request to retry a temporary credential renewal failure.

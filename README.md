@@ -30,28 +30,27 @@ dev tools, environments and tasks.
 
 ### Commands
 
-`connect` ensures configured named drivers are running in the background.
-It is non-blocking.
+`connect NAME` mounts a named configuration in the foreground. `connect --all`
+mounts all configured records. Local storage needs no OAuth authorization.
 
-`connect-sync` runs one provider process and blocks for its lifetime. It
-supports either a configured named driver or a temporary `temp` driver.
+OneDrive interactive native authorization uses a public-client device flow and
+saves credentials into the selected configuration, preserving its format and
+unrelated mount and driver fields. Saving reserializes the configuration and
+removes comments from YAML and TOML files. The host owns the Microsoft registration:
+enable public-client device authorization for the supported account types.
+The legacy built-in client ID remains the default, but its current registration
+and live consent have not been verified.
 
-Build and run the application:
+Authorize a named record in an explicit configuration directory:
 
 ```bash
-mise run anymount -- connect --all
+mise run anymount -- --config-dir /path/to/config auth demo
 ```
 
-Run one configured driver in the foreground:
+Connect that record:
 
 ```bash
-mise run anymount -- connect-sync demo
-```
-
-Ephemeral driver (mount path is the first argument after `temp`):
-
-```bash
-mise run anymount -- connect-sync temp /mnt/demo local /path/to/data
+mise run anymount -- --config-dir /path/to/config connect demo
 ```
 
 Build the release binary (`target/release/anymount-cli`):
@@ -123,7 +122,8 @@ preserve unrelated fields, but rewriting a YAML or TOML document removes comment
 
 OAuth interaction is asynchronous and host-owned through `domain::Authorization`.
 OneDrive uses one portable implementation for native and browser requests.
-Storage reads never open a browser or save configuration. The TUI uses `connected_mount::ConnectedMount` to watch credential generations and save
+Storage reads never open a browser or save configuration. The native CLI and
+TUI use `connected_mount::ConnectedMount` to watch credential generations and save
 through `ConfigRepository::save_credentials`. Disconnect, unregister, and host
 exit stop native requests before draining pending saves. Only provider-designated
 paths change, leaving unknown fields and siblings untouched.
@@ -146,8 +146,12 @@ arbitrary bearer destinations and other cloud authorities are unsupported.
 
 Native authorization and mounts hold exclusive ownership of the configuration
 until pending requests and saves finish. Failed renewal results remain shared.
-Retry is explicit: the next storage request attempts the exchange. Requests
-have a 60-second deadline.
+To retry a temporary failure without remounting, press `r` on the selected
+mount in the TUI, or type `r` and press Enter in an interactive `connect`
+session. The next storage request attempts the exchange. If sign-in is required,
+disconnect the mount, run `auth NAME` using the same configuration directory,
+then reconnect. On Unix, `connect` handles both Ctrl-C and SIGTERM. Failed
+cleanup retains the owner for retry; abandoning it can leave credentials unsaved.
 Ambiguous exchanges are never replayed automatically. A restart can require
 fresh sign-in when rotated credentials were not saved.
 
@@ -194,7 +198,7 @@ mise run test
 ## Roadmap
 
 - [x] Storage write interface.
-- [ ] Storage auth interface.
+- [x] Storage OAuth interface and OneDrive authorization.
 - [ ] Local storage.
 - [ ] FUSE driver.
 - [ ] OneDrive storage.
