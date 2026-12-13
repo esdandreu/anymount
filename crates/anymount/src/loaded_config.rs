@@ -75,7 +75,10 @@ impl LoadedConfig {
                 kind,
                 message: error.to_string(),
             })?;
-            Ok(connector)
+            Ok(crate::domain::OpenedConnector {
+                connector,
+                observe: None,
+            })
         });
         Ok(Self::with_open(config, open, guard))
     }
@@ -100,11 +103,11 @@ impl LoadedConfig {
             })
         });
         let open: OpenConnector = Box::new(move || {
-            let connector = open()?;
-            Ok(match guard {
-                Some(lease) => with_guard(connector, lease),
-                None => connector,
-            })
+            let mut opened = open()?;
+            if let Some(lease) = guard {
+                opened.connector = with_guard(opened.connector, lease);
+            }
+            Ok(opened)
         });
         Self {
             config,
@@ -135,7 +138,7 @@ impl LoadedConfig {
         let open = self.take_open()?;
         Ok(Box::new(move || {
             let opened = open()?;
-            if !owned && opened.authorization().is_some() {
+            if !owned && opened.connector.authorization().is_some() {
                 return Err(ConnectStorageError::CredentialPersistenceRequired);
             }
             Ok(opened)
@@ -149,6 +152,13 @@ impl LoadedConfig {
         let open = self
             .take_mount_connector()
             .map_err(crate::domain::MountError::from)?;
+        let open: OpenConnector = Box::new(move || {
+            let opened = open()?;
+            if opened.connector.authorization().is_some() {
+                return Err(ConnectStorageError::CredentialPersistenceRequired);
+            }
+            Ok(opened)
+        });
         driver
             .mount(&self.metadata(), open)
             .await
@@ -169,7 +179,7 @@ impl LoadedConfig {
             return Ok(local);
         }
         let opened = self.take_open()?()?;
-        Ok(self.local.get_or_init(|| opened))
+        Ok(self.local.get_or_init(|| opened.connector))
     }
 
     fn take_open(&self) -> Result<OpenConnector, ConnectStorageError> {

@@ -240,7 +240,7 @@ impl Driver for BrowserDriver {
         config: &ConfigMetadata,
         open: OpenConnector,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let connector = open()?;
+        let connector = open()?.connector;
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
                 path: config.path.clone(),
@@ -857,7 +857,10 @@ mod tests {
                             message: error.to_string(),
                         }
                     })?;
-                    Ok(connector)
+                    Ok(crate::domain::OpenedConnector {
+                        connector,
+                        observe: None,
+                    })
                 }),
             )
             .await;

@@ -26,10 +26,21 @@ pub trait Driver {
 /// Opens storage on the executor chosen by the driver.
 ///
 /// Only this constructor crosses threads; the connector remains local.
-pub type OpenConnector = Box<
-    dyn FnOnce() -> Result<Rc<dyn StorageConnector>, ConnectStorageError>
-        + Send,
->;
+pub type OpenConnector =
+    Box<dyn FnOnce() -> Result<OpenedConnector, ConnectStorageError> + Send>;
+
+pub struct OpenedConnector {
+    pub connector: Rc<dyn StorageConnector>,
+    pub observe: Option<
+        Box<
+            dyn FnOnce(
+                Rc<dyn StorageConnector>,
+                futures::channel::oneshot::Receiver<()>,
+            )
+                -> futures::future::LocalBoxFuture<'static, ()>,
+        >,
+    >,
+}
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync + Any {
@@ -74,7 +85,15 @@ mod tests {
         let driver: Box<dyn Driver> = Box::new(mock_driver);
         let config = metadata("test");
         let mount = driver
-            .mount(&config, Box::new(|| Ok(Rc::new(EmptyStorageConfig))))
+            .mount(
+                &config,
+                Box::new(|| {
+                    Ok(OpenedConnector {
+                        connector: Rc::new(EmptyStorageConfig),
+                        observe: None,
+                    })
+                }),
+            )
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

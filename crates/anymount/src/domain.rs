@@ -19,7 +19,9 @@ pub use config_repository::{
     SaveCredentialsError,
 };
 pub use dir_entry::DirEntry;
-pub use driver::{Driver, DriverConfig, MountError, OpenConnector};
+pub use driver::{
+    Driver, DriverConfig, MountError, OpenConnector, OpenedConnector,
+};
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };

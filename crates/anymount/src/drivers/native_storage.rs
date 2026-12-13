@@ -1,38 +1,47 @@
 #[cfg(test)]
 use crate::test_utils::mocks::ConnectOnce;
 use crate::{
-    domain::OpenConnector,
     domain::{
         ConnectStorageError, DirEntry, DirStream, ReadDirError,
-        ReadFileAtError, Storage, StoragePath,
+        ReadFileAtError, Storage, StorageConnector, StoragePath,
     },
+    domain::{OpenConnector, OpenedConnector},
 };
 use futures::{
     Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
 };
-#[cfg(test)]
-use std::rc::Rc;
 use std::{
     io::{self, Write},
     ops::Range,
     pin::Pin,
-    sync::mpsc,
+    rc::Rc,
+    sync::{Mutex, mpsc},
     task::{Context, Poll},
     thread::JoinHandle,
 };
 
 pub struct NativeStorage {
     requests: tokio::sync::mpsc::Sender<Request>,
-    // Close the request channel before joining its worker.
+    // Close the request channel before waiting for its worker.
     _worker: StorageWorker,
 }
 
-struct StorageWorker(Option<JoinHandle<()>>);
+enum StorageWorker {
+    Join(Option<JoinHandle<()>>),
+    Drain(Mutex<mpsc::Receiver<()>>),
+}
 
 impl Drop for StorageWorker {
     fn drop(&mut self) {
-        if let Some(worker) = self.0.take() {
-            let _ = worker.join();
+        match self {
+            Self::Join(worker) => {
+                if let Some(worker) = worker.take() {
+                    let _ = worker.join();
+                }
+            }
+            Self::Drain(drained) => {
+                let _ = drained.get_mut().expect("drain lock").recv();
+            }
         }
     }
 }
@@ -278,38 +287,53 @@ impl NativeStorage {
                         }
                     };
                 tokio::task::LocalSet::new().block_on(&runtime, async move {
-                    let connector = match open() {
-                        Ok(connector) => connector,
+                    let OpenedConnector { connector, observe } = match open() {
+                        Ok(opened) => opened,
                         Err(error) => {
                             let _ = started.send(Err(error));
                             return;
                         }
                     };
-                    match connector.connect().await {
-                        Ok(storage) => {
-                            let _ = started.send(Ok(()));
-                            serve_requests(storage, receiver).await;
+                    let Some(observe) = observe else {
+                        serve_connection(connector.as_ref(), receiver, started, None).await;
+                        if let Some(auth) = connector.authorization() {
+                            auth.settle_renewal().await;
                         }
-                        Err(error) => {
-                            let _ = started.send(Err(error));
-                        }
-                    }
-                    if let Some(auth) = connector.authorization() {
-                        auth.settle_renewal().await;
-                    }
+                        return;
+                    };
+
+                    let (stop, stopped) = futures::channel::oneshot::channel();
+                    let (drained, drain) = mpsc::channel();
+                    let observer = observe(Rc::clone(&connector), stopped);
+                    tokio::join!(
+                        biased;
+                        observer,
+                        async move {
+                            serve_connection(connector.as_ref(), receiver, started, Some(drain)).await;
+                            drop(connector);
+                            let _ = stop.send(());
+                            // The observer can keep the worker alive for retries.
+                            drop(drained);
+                        },
+                    );
                 });
             })
             .map_err(|error| ConnectStorageError::Failed {
                 kind: "native",
                 message: error.to_string(),
             })?;
-        ready.recv().map_err(|error| ConnectStorageError::Failed {
-            kind: "native",
-            message: error.to_string(),
-        })??;
+        let drain =
+            ready.recv().map_err(|error| ConnectStorageError::Failed {
+                kind: "native",
+                message: error.to_string(),
+            })??;
         Ok(Self {
             requests,
-            _worker: StorageWorker(Some(worker)),
+            _worker: if let Some(drain) = drain {
+                StorageWorker::Drain(Mutex::new(drain))
+            } else {
+                StorageWorker::Join(Some(worker))
+            },
         })
     }
 
@@ -324,7 +348,10 @@ impl NativeStorage {
             let connector = Rc::new(ConnectOnce::new(move || async move {
                 Ok(Box::new(factory()) as Box<dyn Storage>)
             }));
-            Ok(connector)
+            Ok(OpenedConnector {
+                connector,
+                observe: None,
+            })
         }))
     }
 
@@ -422,6 +449,25 @@ impl NativeStorage {
     }
 }
 
+async fn serve_connection(
+    connector: &dyn StorageConnector,
+    receiver: tokio::sync::mpsc::Receiver<Request>,
+    started: mpsc::SyncSender<
+        Result<Option<mpsc::Receiver<()>>, ConnectStorageError>,
+    >,
+    drain: Option<mpsc::Receiver<()>>,
+) {
+    match connector.connect().await {
+        Ok(storage) => {
+            let _ = started.send(Ok(drain));
+            serve_requests(storage, receiver).await;
+        }
+        Err(error) => {
+            let _ = started.send(Err(error));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,12 +486,33 @@ mod tests {
         let (entered, entered_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let dropped = Arc::new(AtomicBool::new(false));
-        let worker_dropped = dropped.clone();
-        let storage = NativeStorage::from_factory(move || GatedDropStorage {
-            entered,
-            release: release_rx,
-            dropped: worker_dropped,
-        })
+        let worker_dropped = Arc::clone(&dropped);
+        let observer_dropped = Arc::clone(&dropped);
+        let (report, stopped) = mpsc::channel();
+        let (resume, pending) = tokio::sync::oneshot::channel();
+        let (observer_done, completed) = mpsc::channel();
+        let storage = NativeStorage::open(Box::new(move || {
+            let connector = Rc::new(ConnectOnce::new(move || async move {
+                Ok(Box::new(GatedDropStorage {
+                    entered,
+                    release: release_rx,
+                    dropped: worker_dropped,
+                }) as Box<dyn Storage>)
+            }));
+            Ok(OpenedConnector {
+                connector,
+                observe: Some(Box::new(move |_, stop| {
+                    Box::pin(async move {
+                        stop.await.expect("stop observer");
+                        report
+                            .send(observer_dropped.load(Ordering::SeqCst))
+                            .expect("report stop");
+                        pending.await.expect("resume observer");
+                        observer_done.send(()).expect("report completion");
+                    })
+                })),
+            })
+        }))
         .expect("create worker");
 
         let (finished, finished_rx) = mpsc::channel();
@@ -460,11 +527,22 @@ mod tests {
         let early = finished_rx.recv_timeout(Duration::from_millis(100));
         release.send(()).expect("release storage destructor");
         assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        let dropped = finished_rx.recv_timeout(Duration::from_secs(5));
         assert!(
-            finished_rx
+            stopped
                 .recv_timeout(Duration::from_secs(5))
-                .expect("native storage drop finishes after worker cleanup")
+                .expect("observer sees stop after storage drop")
         );
+        resume
+            .send(())
+            .expect("observer still pending after storage drop");
+        assert!(
+            dropped
+                .expect("storage drop finishes without joining the observer")
+        );
+        completed
+            .recv_timeout(Duration::from_secs(5))
+            .expect("observer finishes on its worker");
         drop_thread.join().expect("join drop thread");
     }
 
@@ -529,7 +607,7 @@ mod tests {
         });
         let storage = NativeStorage {
             requests,
-            _worker: StorageWorker(None),
+            _worker: StorageWorker::Join(None),
         };
         let mut writer = Vec::new();
         assert!(matches!(
@@ -565,7 +643,7 @@ mod tests {
             });
             let storage = NativeStorage {
                 requests,
-                _worker: StorageWorker(None),
+                _worker: StorageWorker::Join(None),
             };
             let mut writer = Vec::new();
             let result =
@@ -601,7 +679,7 @@ mod tests {
         });
         let storage = NativeStorage {
             requests,
-            _worker: StorageWorker(None),
+            _worker: StorageWorker::Join(None),
         };
         let mut writer = io::Cursor::new(vec![9, 9]);
         writer.set_position(1);
@@ -735,7 +813,10 @@ mod tests {
                 });
                 Ok(Box::new(storage) as Box<dyn Storage>)
             }));
-            Ok(connector)
+            Ok(OpenedConnector {
+                connector,
+                observe: None,
+            })
         }))
         .expect("create worker");
         let first = storage
@@ -784,18 +865,37 @@ mod tests {
 
     #[test]
     fn reports_initialization_failure() {
-        let result = NativeStorage::open(Box::new(|| {
-            let connector = Rc::new(ConnectOnce::new(|| async {
+        let (stopping, stopped) = mpsc::channel();
+        let result = NativeStorage::open(Box::new(move || {
+            let (armed, observing) = tokio::sync::oneshot::channel();
+            let connector = Rc::new(ConnectOnce::new(move || async move {
+                tokio::time::timeout(Duration::from_secs(5), observing)
+                    .await
+                    .expect("observer runs during connect")
+                    .expect("observer arms before connection failure");
                 Err(ConnectStorageError::Failed {
                     kind: "test",
                     message: "unavailable".into(),
                 })
             }));
-            Ok(connector)
+            Ok(OpenedConnector {
+                connector,
+                observe: Some(Box::new(move |_, stop| {
+                    Box::pin(async move {
+                        armed.send(()).expect("arm observer");
+                        stopping.send(stop.await.is_ok()).expect("report stop");
+                    })
+                })),
+            })
         }));
         assert!(matches!(
             result,
             Err(ConnectStorageError::Failed { message, .. }) if message == "unavailable"
         ));
+        assert!(
+            stopped
+                .recv_timeout(Duration::from_secs(5))
+                .expect("observer stops after connection failure")
+        );
     }
 }
