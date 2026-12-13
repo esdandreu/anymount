@@ -1,0 +1,66 @@
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:10:23
+   |
+LL |     pub trait Direct: Transfer {}
+   |                       ^^^^^^^^
+   |
+   = note: `#[deny(domain_trait_thread_bounds)]` on by default
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:11:26
+   |
+LL |     pub trait Inherited: crate::AliasedBound {}
+   |                          ^^^^^^^^^^^^^^^^^^^
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:14:20
+   |
+LL |         type Item: Sync;
+   |                    ^^^^
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:15:52
+   |
+LL |         fn accept(&self, value: Box<dyn FnOnce() + Transfer>);
+   |                                                    ^^^^^^^^
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:16:35
+   |
+LL |         fn run<T>(&self) where T: Sync;
+   |                                   ^^^^
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:17:55
+   |
+LL |         fn start(&self) -> impl Future<Output = ()> + Transfer;
+   |                                                       ^^^^^^^^
+
+warning: review the type or const parameter on this public domain trait
+  --> $DIR/domain_traits.rs:20:27
+   |
+LL |     pub trait Generic<'a, T, const N: usize> {}
+   |                           ^
+   |
+   = note: `#[warn(domain_trait_generics)]` on by default
+
+warning: review the type or const parameter on this public domain trait
+  --> $DIR/domain_traits.rs:20:30
+   |
+LL |     pub trait Generic<'a, T, const N: usize> {}
+   |                              ^^^^^^^^^^^^^^
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:37:36
+   |
+LL |             fn added_constraint<T: Send>(&self);
+   |                                    ^^^^
+
+error: `Send` and `Sync` bounds belong outside domain traits
+  --> $DIR/domain_traits.rs:42:37
+   |
+LL |         pub trait StorageConnector: Send {}
+   |                                     ^^^^
+
+error: aborting due to 8 previous errors; 2 warnings emitted
+

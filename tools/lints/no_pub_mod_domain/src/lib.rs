@@ -7,10 +7,15 @@ extern crate rustc_lint;
 extern crate rustc_lint_defs;
 extern crate rustc_session;
 extern crate rustc_span;
+extern crate rustc_trait_selection;
 
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use std::fs;
 use std::path::Path;
+
+mod trait_contracts;
+
+use trait_contracts::{DOMAIN_TRAIT_GENERICS, DOMAIN_TRAIT_THREAD_BOUNDS};
 
 dylint_linting::dylint_library!();
 
@@ -20,18 +25,32 @@ rustc_lint_defs::declare_lint!(
     "domain.rs must keep its modules private and re-export their public items"
 );
 
-rustc_lint_defs::declare_lint_pass!(NoPubModDomain => [NO_PUB_MOD_DOMAIN]);
+rustc_lint_defs::declare_lint_pass!(
+    Domain => [NO_PUB_MOD_DOMAIN, DOMAIN_TRAIT_GENERICS, DOMAIN_TRAIT_THREAD_BOUNDS]
+);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
     _sess: &rustc_session::Session,
     lint_store: &mut rustc_lint::LintStore,
 ) {
-    lint_store.register_lints(&[NO_PUB_MOD_DOMAIN]);
-    lint_store.register_late_lint_pass(Box::new(|_| Box::new(NoPubModDomain)));
+    lint_store.register_lints(&[
+        NO_PUB_MOD_DOMAIN,
+        DOMAIN_TRAIT_GENERICS,
+        DOMAIN_TRAIT_THREAD_BOUNDS,
+    ]);
+    lint_store.register_late_lint_pass(Box::new(|_| Box::new(Domain)));
 }
 
-impl<'tcx> LateLintPass<'tcx> for NoPubModDomain {
+impl<'tcx> LateLintPass<'tcx> for Domain {
+    fn check_item(
+        &mut self,
+        cx: &LateContext<'tcx>,
+        item: &'tcx rustc_hir::Item<'tcx>,
+    ) {
+        trait_contracts::check_trait(cx, item);
+    }
+
     fn check_crate(&mut self, cx: &LateContext<'tcx>) {
         if cx.tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).as_str()
             != "anymount"
@@ -89,6 +108,13 @@ fn public_modules(source: &str) -> syn::Result<Vec<String>> {
             _ => None,
         })
         .collect())
+}
+
+#[test]
+fn trait_contracts_ui() {
+    dylint_testing::ui::Test::src_base(env!("CARGO_PKG_NAME"), "ui")
+        .rustc_flags(["--crate-name=anymount", "--edition=2024"])
+        .run();
 }
 
 #[test]

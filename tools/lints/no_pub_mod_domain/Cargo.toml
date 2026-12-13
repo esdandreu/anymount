@@ -2,7 +2,7 @@
 name = "no_pub_mod_domain"
 version = "0.1.0"
 authors = ["esdandreu"]
-description = "Dylint lint that forbids public modules in domain.rs"
+description = "Dylint checks for domain module visibility and trait contracts"
 edition = "2024"
 publish = false
 
