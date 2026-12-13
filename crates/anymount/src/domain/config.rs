@@ -1,7 +1,8 @@
 use std::{fmt, path::PathBuf, sync::Arc};
 
 use super::{
-    AuthorizationError, CredentialUpdate, DriverConfig, StorageConnector,
+    Authorization, AuthorizationError, ConnectStorageError, CredentialUpdate,
+    DriverConfig, RuntimeBounds, Storage, StorageConnector,
 };
 
 pub struct Config {
@@ -104,6 +105,15 @@ impl ConfigRecordId {
 ///     record.record_id = Some(id);
 /// }
 /// ```
+///
+/// ```compile_fail
+/// use anymount::{Config, LoadedConfig, domain::StorageConnector};
+/// use std::sync::Arc;
+///
+/// fn pair(config: Config, unrelated: Arc<dyn StorageConnector>) {
+///     LoadedConfig::new_owned(config, unrelated);
+/// }
+/// ```
 pub struct LoadedConfig {
     config: Config,
     connector: Arc<dyn StorageConnector>,
@@ -136,11 +146,41 @@ impl LoadedConfig {
         })
     }
 
-    /// Pairs a configuration with a connector that retains record ownership.
+    /// Opens a connector under the repository's ownership guard.
+    ///
+    /// The guard must hold ownership of the saved record named by `identity`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates provider setup errors from connector creation.
     pub fn new_owned(
         config: Config,
+        identity: String,
+        guard: Arc<dyn RuntimeBounds>,
+    ) -> Result<Self, AuthorizationError> {
+        let connector = config.mount.storage.create_connector(identity)?;
+        Ok(Self::with_owned_connector(config, connector, guard))
+    }
+
+    #[cfg(test)]
+    pub fn new_owned_for_test(
+        config: Config,
         connector: Arc<dyn StorageConnector>,
+        guard: Arc<dyn RuntimeBounds>,
     ) -> Self {
+        Self::with_owned_connector(config, connector, guard)
+    }
+
+    fn with_owned_connector(
+        config: Config,
+        connector: Arc<dyn StorageConnector>,
+        guard: Arc<dyn RuntimeBounds>,
+    ) -> Self {
+        connector.retain_ownership(Arc::clone(&guard));
+        let connector: Arc<dyn StorageConnector> = Arc::new(OwnedConnector {
+            inner: connector,
+            _guard: guard,
+        });
         let record_id = Some(Arc::new(ConfigRecordId {
             connector: Arc::clone(&connector),
         }));
@@ -208,6 +248,17 @@ impl LoadedConfig {
         &self.connector
     }
 
+    /// Clones this record's connector and keeps `guard` until it is released.
+    pub fn connector_with_guard(
+        &self,
+        guard: impl RuntimeBounds + 'static,
+    ) -> Arc<dyn StorageConnector> {
+        Arc::new(OwnedConnector {
+            inner: Arc::clone(&self.connector),
+            _guard: guard,
+        })
+    }
+
     /// Returns the identity bound to this record, if owned.
     pub fn record_id(&self) -> Option<&Arc<ConfigRecordId>> {
         self.record_id.as_ref()
@@ -219,6 +270,23 @@ impl LoadedConfig {
         self
     }
 }
+
+struct OwnedConnector<G> {
+    inner: Arc<dyn StorageConnector>,
+    _guard: G,
+}
+
+#[async_trait::async_trait(?Send)]
+impl<G: RuntimeBounds> StorageConnector for OwnedConnector<G> {
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        self.inner.authorization()
+    }
+
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        self.inner.connect().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::StorageConfig;

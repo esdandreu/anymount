@@ -1,4 +1,3 @@
-use crate::config_repositories::config_dir::connector_with_guard;
 use crate::domain::{
     Authorization, AuthorizationError, ConfigRecordId, ConfigRepository,
     ConnectMountError, DisconnectMountError, LoadedConfig, Mount,
@@ -38,7 +37,7 @@ impl ConnectedMount {
                         Arc::clone(id),
                         callbacks_stopped,
                     )?;
-                    (connector_with_guard(record, guard), Some(watch))
+                    (record.connector_with_guard(guard), Some(watch))
                 }
                 _ => (Arc::clone(record.connector()), None),
             };
@@ -289,7 +288,6 @@ async fn watch(
 ) {
     const INITIAL_BACKOFF: Duration = Duration::from_millis(100);
     const MAX_BACKOFF: Duration = Duration::from_secs(5);
-    let mut saved = 0;
     let mut observed = 0;
     let mut retry = None;
     let mut backoff = INITIAL_BACKOFF;
@@ -311,10 +309,9 @@ async fn watch(
         }
         let mut result = Ok(());
         loop {
-            match repository.save_credentials(id, saved).await {
+            match repository.save_credentials(id).await {
                 Ok(Some(generation)) => {
                     observed = observed.max(generation);
-                    saved = generation;
                 }
                 Ok(None) => break,
                 Err(error) => {
