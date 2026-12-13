@@ -67,7 +67,7 @@ impl AuthCommand {
             result = flow.poll_device(device.attempt) => result?,
         }
         save_credentials(
-            |generation| repository.save_credentials(record_id, generation),
+            || repository.save_credentials(record_id),
             &mut interrupt,
         )
         .await?;
@@ -77,16 +77,15 @@ impl AuthCommand {
 }
 
 async fn save_credentials<F>(
-    mut save: impl FnMut(u64) -> F,
+    mut save: impl FnMut() -> F,
     mut interrupt: impl Future<Output = io::Result<()>> + Unpin,
 ) -> color_eyre::Result<()>
 where
     F: Future<Output = Result<Option<u64>, SaveCredentialsError>>,
 {
-    let mut saved_generation = 0;
     loop {
-        match save(saved_generation).await {
-            Ok(Some(generation)) => saved_generation = generation,
+        match save().await {
+            Ok(Some(_)) => {}
             Ok(None) => return Ok(()),
             Err(_) => {
                 diagnostic(format_args!(
@@ -141,7 +140,7 @@ mod tests {
         let attempts = Cell::new(0);
         let save_finished = Cell::new(false);
         let signalled = Cell::new(false);
-        let save = |_| {
+        let save = || {
             attempts.set(attempts.get() + 1);
             poll_fn(|_| {
                 if save_finished.get() {
