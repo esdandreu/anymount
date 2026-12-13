@@ -223,7 +223,7 @@ impl AsyncWrite for ChunkWriter {
 
 impl NativeStorage {
     pub fn open(
-        connector: Arc<dyn StorageConnector>,
+        connector: Arc<dyn StorageConnector + Send + Sync>,
     ) -> Result<Self, ConnectStorageError> {
         Self::start(move |runtime| runtime.block_on(connector.connect()))
     }

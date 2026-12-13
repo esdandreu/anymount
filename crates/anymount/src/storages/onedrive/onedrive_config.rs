@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -120,7 +121,7 @@ impl OneDriveConfig {
 
 #[typetag::serde(name = "onedrive")]
 impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
+    fn create_connector(&self, _identity: String) -> ConfiguredConnector {
         Arc::new(OneDriveConnector::new(self.clone()))
     }
 
