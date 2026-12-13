@@ -160,8 +160,9 @@ fn lock_target(target: &Path) -> Result<File, ConfigLookupError> {
     let file = options
         .open(PathBuf::from(name))
         .map_err(|_| ConfigLookupError::Unavailable)?;
-    let metadata =
-        file.metadata().map_err(|_| ConfigLookupError::Unavailable)?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| ConfigLookupError::Unavailable)?;
     if !metadata.is_file() {
         return Err(ConfigLookupError::Unavailable);
     }
