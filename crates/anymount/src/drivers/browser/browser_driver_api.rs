@@ -3,7 +3,7 @@ use super::{
     ConnectPermissionError, FileSystemAccessStorage,
 };
 use crate::domain::{
-    Driver, Mount, MountError, StartWriteFileError, Storage, StoragePath,
+    Mount, MountError, StartWriteFileError, Storage, StoragePath,
     WriteFileError,
 };
 use crate::drivers::browser::{
@@ -52,7 +52,7 @@ impl BrowserDriverApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if the picker, permission check, or cleanup fails.
+    /// Returns an error if the picker or permission check fails.
     pub async fn mount_workspace(
         &self,
         name: String,
@@ -81,14 +81,9 @@ impl BrowserDriverApi {
             Some(handle),
         );
         if let Err(error) = mount.connect().await {
-            let cleanup = Driver::unmount(&self.driver, &name).await;
+            drop(self.driver.remove_mount(&name));
             if let Some(previous) = previous {
                 self.driver.mounts.borrow_mut().insert(name, previous);
-            }
-            if let Err(cleanup_error) = cleanup {
-                return Err(JsValue::from_str(&format!(
-                    "{error}; cleanup failed: {cleanup_error}"
-                )));
             }
             return Err(JsValue::from_str(&error.to_string()));
         }
@@ -163,13 +158,10 @@ impl BrowserDriverApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if disconnection or saving fails. Retry a failed save
+    /// Returns an error if saving fails. Retry a failed save
     /// with `flushPending` on the original authorization host.
     pub async fn unmount_workspace(&self, name: String) -> Result<(), JsValue> {
-        let workspace = self.driver.mounts.borrow().get(&name).cloned();
-        Driver::unmount(&self.driver, &name)
-            .await
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let workspace = self.driver.remove_mount(&name);
         if let Some(workspace) = workspace {
             flush_onedrive(&workspace).await?;
         }

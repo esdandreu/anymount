@@ -1,9 +1,10 @@
 use crate::drivers::OwnershipGuard;
 use crate::{
-    config::StorageConfig,
     domain::{
-        AuthorizationError, ConnectStorageError, Storage, StorageConnector,
+        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+        StorageConnector,
     },
+    storages::StorageProvider,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -12,7 +13,13 @@ pub struct CannotConnectStorageConfig {
 }
 
 #[typetag::serde(name = "cannot-connect")]
-impl StorageConfig for CannotConnectStorageConfig {
+impl StorageConfig for CannotConnectStorageConfig {}
+
+inventory::submit! {
+    crate::storages::StorageAdapter::new::<CannotConnectStorageConfig>()
+}
+
+impl StorageProvider for CannotConnectStorageConfig {
     fn create_connector(
         &self,
         _identity: String,

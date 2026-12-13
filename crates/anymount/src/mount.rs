@@ -1,5 +1,5 @@
-use crate::drivers::NoDefaultDriver;
-use crate::{config::LoadedConfig, domain::Mount};
+use crate::drivers::DriverInitError;
+use crate::{domain::Mount, loaded_config::LoadedConfig};
 
 /// Creates a connector and mounts the selected configuration.
 ///
@@ -18,7 +18,7 @@ pub enum MountError {
     Unowned,
 
     #[error(transparent)]
-    DriverSelection(#[from] NoDefaultDriver),
+    DriverSelection(#[from] DriverInitError),
 
     #[error("failed to mount: {0}")]
     CannotMount(crate::domain::MountError),
@@ -39,7 +39,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::LoadedConfig;
-    use crate::config::{Config, MountConfig};
+    use crate::domain::{Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
     #[tokio::test]
     async fn mounts_with_an_explicit_driver() {

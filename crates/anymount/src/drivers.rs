@@ -7,8 +7,8 @@ pub use get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,
 };
 pub use init_driver::{
-    DefaultDriverConfig, DriverConfig, OpenConnector, OpenedConnector,
-    OwnershipGuard, init_driver, with_guard,
+    DefaultDriverConfig, DriverAdapter, DriverInitError, DriverProvider,
+    OpenConnector, OpenedConnector, OwnershipGuard, init_driver, with_guard,
 };
 
 #[cfg(target_arch = "wasm32")]
