@@ -11,8 +11,9 @@ pub mod test_utils;
 
 pub use domain::{
     Config, ConfigLookupError, ConfigMetadata, ConfigRepository, DirEntry,
-    DirStream, ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StoragePath, WriteFileError, WriteFileSession,
+    DirStream, ReadDirError, ReadFileAtError, SaveCredentialsError,
+    StartWriteFileError, Storage, StoragePath, WriteFileError,
+    WriteFileSession,
 };
 pub use loaded_config::LoadedConfig;
 pub use mount::{MountError, mount};

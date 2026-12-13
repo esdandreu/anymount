@@ -156,7 +156,8 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
             }
             "crates/anymount/src/config_repositories/config_dir.rs"
-            | "crates/anymount/src/config_repositories/config_dir/config_file.rs" => {
+            | "crates/anymount/src/config_repositories/config_dir/config_file.rs"
+            | "crates/anymount/src/config_repositories/config_dir/config_file/patch.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows") || p.is_ident("unix"))
             }
             _ => false,

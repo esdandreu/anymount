@@ -168,6 +168,7 @@ name = "anymount-test"
 version = "0.1.0"
 dependencies = [
  "anymount",
+ "async-trait",
 ]
 
 [[package]]

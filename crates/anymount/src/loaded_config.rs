@@ -2,6 +2,7 @@ use std::{
     cell::{OnceCell, RefCell},
     fmt,
     rc::Rc,
+    sync::Arc,
 };
 
 use crate::domain::OpenConnector;
@@ -13,12 +14,22 @@ use crate::{
     drivers::{OwnershipGuard, with_guard},
 };
 
+pub struct ConfigRecordId {
+    _lease: OwnershipGuard,
+}
+
+impl fmt::Debug for ConfigRecordId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConfigRecordId")
+    }
+}
+
 /// Pairs a saved configuration with one local connector creation.
 pub struct LoadedConfig {
     config: Config,
     open: RefCell<Option<OpenConnector>>,
     local: OnceCell<Rc<dyn StorageConnector>>,
-    owned: bool,
+    record_id: Option<Arc<ConfigRecordId>>,
 }
 
 impl fmt::Debug for LoadedConfig {
@@ -69,12 +80,25 @@ impl LoadedConfig {
         Ok(Self::with_open(config, open, guard))
     }
 
+    #[cfg(test)]
+    pub fn new_owned_for_test(
+        config: Config,
+        open: OpenConnector,
+        guard: OwnershipGuard,
+    ) -> Self {
+        Self::with_open(config, open, Some(guard))
+    }
+
     fn with_open(
         config: Config,
         open: OpenConnector,
         guard: Option<OwnershipGuard>,
     ) -> Self {
-        let owned = guard.is_some();
+        let record_id = guard.as_ref().map(|lease| {
+            Arc::new(ConfigRecordId {
+                _lease: Arc::clone(lease),
+            })
+        });
         let open: OpenConnector = Box::new(move || {
             let connector = open()?;
             Ok(match guard {
@@ -86,7 +110,7 @@ impl LoadedConfig {
             config,
             open: RefCell::new(Some(open)),
             local: OnceCell::new(),
-            owned,
+            record_id,
         }
     }
 
@@ -107,7 +131,7 @@ impl LoadedConfig {
     pub fn take_mount_connector(
         &self,
     ) -> Result<OpenConnector, ConnectStorageError> {
-        let owned = self.owned;
+        let owned = self.record_id.is_some();
         let open = self.take_open()?;
         Ok(Box::new(move || {
             let opened = open()?;
@@ -156,6 +180,11 @@ impl LoadedConfig {
             }
         })
     }
+
+    pub fn record_id(&self) -> Option<&Arc<ConfigRecordId>> {
+        self.record_id.as_ref()
+    }
+
     #[cfg(test)]
     pub fn with_test_driver(
         mut self,
