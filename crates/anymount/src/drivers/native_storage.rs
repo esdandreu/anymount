@@ -5,7 +5,7 @@ use crate::{
         ConnectStorageError, DirEntry, DirStream, ReadDirError,
         ReadFileAtError, Storage, StorageConnector, StoragePath,
     },
-    drivers::{OpenConnector, OpenedConnector},
+    domain::{OpenConnector, OpenedConnector},
 };
 use futures::{
     Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
