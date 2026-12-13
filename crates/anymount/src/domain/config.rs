@@ -1,5 +1,7 @@
 use std::{any::Any, path::PathBuf};
 
+use super::DriverConfig;
+
 pub struct Config {
     pub mount: MountConfig,
     pub driver: Option<Box<dyn DriverConfig>>,
@@ -19,13 +21,6 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync + Any {
 }
 
 dyn_clone::clone_trait_object!(StorageConfig);
-
-#[typetag::serde(tag = "type")]
-pub trait DriverConfig: Send + Sync + Any {
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
-}
 
 #[cfg(test)]
 mod tests {
