@@ -126,8 +126,8 @@ mod tests {
 
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
-        Config, ConfigRepository, MountError,
-        domain::{ConfigLookupError, Mount, MountConfig},
+        Config, ConfigRepository, MountError, config::MountConfig,
+        config_repositories::ConfigLookupError, domain::Mount,
         storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;

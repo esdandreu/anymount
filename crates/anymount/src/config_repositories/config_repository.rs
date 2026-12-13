@@ -1,4 +1,4 @@
-use super::Config;
+use crate::config::Config;
 
 pub trait ConfigRepository {
     type Iter<'a>: Iterator<Item = Config>

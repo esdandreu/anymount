@@ -10,9 +10,9 @@ use thiserror::Error;
 use super::authorization::OneDriveAuthorization;
 use super::token_source::{self, OneDriveTokenSource, jwt_expires_at};
 use super::{DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, OneDriveStorage, UreqHttpGet};
-use crate::domain::{
-    AuthStorageError, ConnectStorageError, StartedAuthorization, Storage,
-    StorageConfig, StorageConnector,
+use crate::{
+    config::{AuthStorageError, StartedAuthorization, StorageConfig},
+    domain::{ConnectStorageError, Storage, StorageConnector},
 };
 
 #[derive(Debug, Error)]

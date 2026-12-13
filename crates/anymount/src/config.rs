@@ -1,5 +1,9 @@
-use super::{AuthStorageError, DriverConfig, StartedAuthorization};
+mod started_authorization;
+
+pub use started_authorization::{AuthStorageError, StartedAuthorization};
+
 use crate::drivers::ConfiguredConnector;
+use crate::drivers::DriverConfig;
 use std::path::PathBuf;
 
 pub struct Config {

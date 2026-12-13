@@ -7,7 +7,7 @@ use thiserror::Error;
 use url::Url;
 
 use super::{ANYMOUNT_AZURE_APP_CLIENT_ID, OneDriveConfig};
-use crate::domain::{AuthStorageError, StartedAuthorization, StorageConfig};
+use crate::config::{AuthStorageError, StartedAuthorization, StorageConfig};
 
 const AUTH_URL: &str =
     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";

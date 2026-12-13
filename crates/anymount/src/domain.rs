@@ -1,10 +1,7 @@
 mod authorization;
-mod config;
-mod config_repository;
 mod dir_entry;
 mod driver;
 mod mount;
-mod started_authorization;
 mod storage;
 
 pub use authorization::{
@@ -12,14 +9,11 @@ pub use authorization::{
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
-pub use config::{Config, MountConfig, StorageConfig};
-pub use config_repository::{ConfigLookupError, ConfigRepository};
 pub use dir_entry::DirEntry;
-pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
+pub use driver::{Driver, MountError};
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
-pub use started_authorization::{AuthStorageError, StartedAuthorization};
 pub use storage::{
     ConnectStorageError, DirStream, InvalidStoragePath,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,

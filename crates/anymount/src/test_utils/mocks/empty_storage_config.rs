@@ -1,7 +1,8 @@
-use crate::domain::{
-    ConnectStorageError, Storage, StorageConfig, StorageConnector,
-};
 use crate::drivers::ConfiguredConnector;
+use crate::{
+    config::StorageConfig,
+    domain::{ConnectStorageError, Storage, StorageConnector},
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]

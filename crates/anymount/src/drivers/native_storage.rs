@@ -756,7 +756,7 @@ mod tests {
 
     #[test]
     fn reports_initialization_failure() {
-        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
+        let config: Box<dyn crate::config::StorageConfig> = toml::from_str(
             "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
         )
         .expect("test config");
