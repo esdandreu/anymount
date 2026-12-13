@@ -45,7 +45,7 @@ impl FakeOAuthRuntime {
         })))
     }
     pub(in crate::storages::onedrive) fn runtime(&self) -> OAuthRuntime {
-        OAuthRuntime::with_port(self.clone())
+        OAuthRuntime::with_port(Arc::new(self.clone()))
     }
     pub fn connector(
         &self,

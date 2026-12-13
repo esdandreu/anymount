@@ -5,19 +5,41 @@ pub use path::{InvalidStoragePath, StoragePath};
 #[doc(inline)]
 pub use write_file_session::{WriteFileError, WriteFileSession};
 
-use std::{ops::Range, pin::Pin, sync::Arc};
+use std::{ops::Range, pin::Pin};
 
 use async_trait::async_trait;
 use futures::{Stream, io::AsyncWrite};
 
-use super::RuntimeBounds;
+use crate::connector::OwnershipGuard;
+
 use super::{Authorization, AuthorizationError, DirEntry};
 
 /// Creates storage handles that share one record's live provider state.
+///
+/// A connector can keep state on the thread that creates it.
+///
+/// ```
+/// use anymount::domain::{ConnectStorageError, Storage, StorageConnector};
+/// use std::rc::Rc;
+///
+/// struct LocalConnector(Rc<str>);
+///
+/// #[async_trait::async_trait(?Send)]
+/// impl StorageConnector for LocalConnector {
+///     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+///         Err(ConnectStorageError::Failed {
+///             kind: "local",
+///             message: self.0.to_string(),
+///         })
+///     }
+/// }
+///
+/// let _: Box<dyn StorageConnector> = Box::new(LocalConnector("offline".into()));
+/// ```
 #[async_trait(?Send)]
-pub trait StorageConnector: RuntimeBounds {
+pub trait StorageConnector {
     /// Retains an ownership guard for detached work belonging to this session.
-    fn retain_ownership(&self, _guard: Arc<dyn RuntimeBounds>) {}
+    fn retain_ownership(&self, _guard: OwnershipGuard) {}
 
     /// Exposes sign-in before connecting, when supported by the provider.
     fn authorization(&self) -> Option<&dyn Authorization> {

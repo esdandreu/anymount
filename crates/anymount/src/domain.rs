@@ -4,7 +4,6 @@ mod config_repository;
 mod dir_entry;
 mod driver;
 mod mount;
-mod runtime_bounds;
 mod storage;
 
 pub use authorization::{
@@ -24,7 +23,6 @@ pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
-pub use runtime_bounds::RuntimeBounds;
 pub use storage::{
     ConnectStorageError, DirStream, InvalidStoragePath,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,

@@ -1,3 +1,4 @@
+use crate::connector::ConfiguredConnector;
 #[cfg(test)]
 mod fake_oauth_runtime;
 mod one_drive_connector;
@@ -11,7 +12,7 @@ pub use one_drive_connector::{
 
 use crate::domain::{
     AuthorizationError, ConnectStorageError, DirEntry, DirStream, ReadDirError,
-    ReadFileAtError, Storage, StorageConfig, StorageConnector, StoragePath,
+    ReadFileAtError, Storage, StorageConfig, StoragePath,
 };
 use futures::{
     StreamExt,
@@ -146,7 +147,7 @@ impl StorageConfig for OneDriveConfig {
     fn create_connector(
         &self,
         identity: String,
-    ) -> Result<Arc<dyn StorageConnector>, AuthorizationError> {
+    ) -> Result<ConfiguredConnector, AuthorizationError> {
         Ok(Arc::new(self.clone().into_connector(identity)?))
     }
 }
