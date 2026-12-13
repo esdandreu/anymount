@@ -1,7 +1,7 @@
 use anymount::{
     ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
-    SaveCredentialsError, config::ConfigRecordId,
-    domain::RecordCredentialUpdate,
+    SaveCredentialsError, domain::RecordCredentialUpdate,
+    loaded_config::ConfigRecordId,
 };
 
 #[derive(Debug)]
