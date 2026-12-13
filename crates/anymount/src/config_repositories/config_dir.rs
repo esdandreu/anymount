@@ -627,17 +627,14 @@ storage:
         assert!(repository.find("drive").is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     #[traced_test]
     fn dangling_alias_is_skipped_when_listing_and_invalid_when_opened() {
         let directory = TempDir::new().expect("temporary directory");
-        let alias = directory.path().join("dangling.json");
-        std::os::unix::fs::symlink(
-            directory.path().join("missing.json"),
-            &alias,
-        )
-        .expect("create dangling alias");
+        create_file_symlink(
+            &directory.path().join("missing.json"),
+            &directory.path().join("dangling.json"),
+        );
         let repository = ConfigDir::new(directory.path().to_path_buf());
 
         assert!(repository.list().next().is_none());
@@ -662,11 +659,8 @@ storage:
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn canonical_aliases_exclude_other_owners_and_release_after_last_handle() {
-        use std::os::unix::fs::symlink;
-
         let directory = TempDir::new().expect("temporary directory");
         let target = directory.path().join("drive.json");
         std::fs::write(
@@ -674,22 +668,32 @@ storage:
             r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
         )
         .expect("write config");
-        symlink(&target, directory.path().join("alias.json"))
-            .expect("create alias");
+        create_file_symlink(&target, &directory.path().join("alias.json"));
         let first = ConfigDir::new(directory.path().to_path_buf());
         let second = ConfigDir::new(directory.path().to_path_buf());
         let record = first.find("drive").expect("first owner");
         let connector = Arc::clone(record.connector());
 
-        assert!(second.find("alias").is_err());
+        assert!(matches!(second.find("alias"), Err(ConfigLookupError::Busy)));
         assert_eq!(second.list().count(), 2);
         drop(record);
-        assert!(second.find("alias").is_err());
+        assert!(matches!(second.find("alias"), Err(ConfigLookupError::Busy)));
         drop(connector);
         let alias = second.find("alias").expect("reacquire through alias");
-        assert!(first.find("drive").is_err());
+        assert_eq!(alias.metadata().name, "alias");
+        assert!(matches!(first.find("drive"), Err(ConfigLookupError::Busy)));
         drop(alias);
         assert!(first.find("drive").is_ok());
+    }
+
+    pub fn create_file_symlink(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as symlink_file;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file;
+
+        symlink_file(target, link)
+            .expect("create a file symlink (Windows requires Developer Mode or symlink privilege)");
     }
 
     #[test]
