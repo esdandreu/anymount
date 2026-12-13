@@ -165,10 +165,7 @@ mod tests {
         Config, ConfigLookupError, ConfigMetadata, ConfigRepository,
         LoadedConfig, MountError,
         connected_mount::ConnectError,
-        domain::{
-            ConnectStorageError, Mount, MountConfig,
-            MountError as DriverMountError,
-        },
+        domain::{Mount, MountConfig},
         loaded_config::ConfigRecordId,
         storages::OneDriveConfig,
     };
@@ -204,26 +201,14 @@ mod tests {
                     refresh_token: None,
                     client_id: None,
                     token_expiry_buffer_secs: None,
+                    expires_at: None,
+                    scopes: None,
+                    binding: None,
+                    credential_generation: 0,
                 }),
             },
             driver: None,
         }
-    }
-
-    fn assert_unconfigured_mount(error: &color_eyre::Report) {
-        assert!(matches!(
-            error.downcast_ref::<ConnectError>(),
-            Some(ConnectError::Mount(
-                MountError::DriverSelection(_)
-                    | MountError::CannotMount(
-                        DriverMountError::CannotConnectStorage(
-                            ConnectStorageError::NotAuthenticated {
-                                kind: "onedrive",
-                            },
-                        ),
-                    ),
-            ))
-        ));
     }
 
     fn workspace_repository()
@@ -372,8 +357,11 @@ mod tests {
         let error = service
             .connect("first")
             .await
-            .expect_err("storage is not configured");
-        assert_unconfigured_mount(&error);
+            .expect_err("unowned saved configuration");
+        assert!(matches!(
+            error.downcast_ref::<ConnectError>(),
+            Some(ConnectError::Mount(MountError::Unowned))
+        ));
         assert_eq!(
             *catalog.last_path.lock().expect("lookup path"),
             Some("/new")
@@ -474,8 +462,11 @@ mod tests {
         let error = service
             .connect("workspace")
             .await
-            .expect_err("storage is not configured");
-        assert_unconfigured_mount(&error);
+            .expect_err("unowned saved configuration");
+        assert!(matches!(
+            error.downcast_ref::<ConnectError>(),
+            Some(ConnectError::Mount(MountError::Unowned))
+        ));
         assert_eq!(
             *catalog.last_path.lock().expect("lookup path"),
             Some("/updated")

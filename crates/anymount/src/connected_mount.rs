@@ -304,3 +304,6 @@ async fn persist_updates(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

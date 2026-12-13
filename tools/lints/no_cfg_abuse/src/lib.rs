@@ -130,6 +130,11 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs"
             | "crates/anymount/src/test_utils/mocks/mod.rs" => is_not_wasm(&predicate),
+            "crates/anymount/src/domain/runtime_bounds.rs"
+            | "crates/anymount/src/storages/onedrive/runtime.rs"
+            | "crates/anymount/src/storages/onedrive/fake_oauth_runtime.rs" => {
+                is_wasm(&predicate) || is_not_wasm(&predicate)
+            }
             "crates/anymount/src/storages/onedrive.rs" => {
                 is_platform_test(&predicate)
             }
@@ -289,6 +294,8 @@ fn accepts_only_explicit_exceptions() {
         .unwrap(),
         2
     );
+    assert_eq!(check_source(Path::new("crates/anymount/src/storages/onedrive/runtime.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(not(target_arch = \"wasm32\"))] mod native; #[cfg(all(test, target_arch = \"wasm32\"))] mod tests {} #[cfg(feature = \"fuse\")] fn other() {}").unwrap(), 2);
     assert_eq!(check_source(Path::new("crates/anymount/src/domain/runtime_bounds.rs"), "#[cfg(target_arch = \"wasm32\")] trait Bounds {} #[cfg(not(target_arch = \"wasm32\"))] trait Bounds {} #[cfg(unix)] fn other() {}").unwrap(), 1);
+    assert_eq!(check_source(Path::new("crates/anymount/src/storages/onedrive/fake_oauth_runtime.rs"), "#[cfg(target_arch = \"wasm32\")] fn browser() {} #[cfg(not(target_arch = \"wasm32\"))] fn native() {} #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/storages/onedrive.rs"), "#[cfg(all(test, not(target_arch = \"wasm32\")))] mod tests {} #[cfg(not(target_arch = \"wasm32\"))] fn production() {} #[cfg(all(test, feature = \"fuse\"))] mod other {}").unwrap(), 2);
 }
