@@ -39,10 +39,6 @@ Use when writing public API documentation and doc comments, creating canonical d
 Use when loading multiple Rust-based dynamic libraries, creating FFI boundaries, sharing data between different Rust compilation artifacts, or dealing with portable vs non-portable data types across DLL boundaries.
 
 
-#### 5. `05_library_guidelines.md`
-Use when creating or modifying Rust libraries, structuring a crate, designing public APIs, or making dependency decisions.
-
-
 #### 6. `06_performance_guidelines.md`
 Use when profiling hot paths, optimizing for throughput and CPU efficiency, managing allocation patterns and memory usage, or implementing yield points in long-running async tasks.
 
