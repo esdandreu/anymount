@@ -1,9 +1,6 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
-use crate::{
-    domain::{Driver, DriverConfig, Mount, MountConfig, MountError},
-    drivers::DriverAdapter,
-};
+use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -12,15 +9,11 @@ use serde::{Deserialize, Serialize};
 pub struct WindowsDriverConfig;
 
 #[typetag::serde(name = "windows")]
-impl DriverConfig for WindowsDriverConfig {}
-
-impl From<&WindowsDriverConfig> for WindowsDriver {
-    fn from(_: &WindowsDriverConfig) -> Self {
-        Self
+impl DriverConfig for WindowsDriverConfig {
+    fn init(&self) -> Box<dyn Driver> {
+        Box::new(WindowsDriver)
     }
 }
-
-inventory::submit! { DriverAdapter::new::<WindowsDriverConfig, WindowsDriver>() }
 
 inventory::submit! {
     crate::drivers::DefaultDriverConfig {

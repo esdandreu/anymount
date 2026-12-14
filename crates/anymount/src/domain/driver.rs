@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use std::{any::Any, path::PathBuf};
+use std::path::PathBuf;
 
 use super::{ConnectStorageError, Mount, MountConfig};
 
@@ -20,7 +20,10 @@ pub trait Driver {
 }
 
 #[typetag::serde(tag = "type")]
-pub trait DriverConfig: Send + Sync + Any {
+pub trait DriverConfig: Send + Sync {
+    /// Constructs the driver without opening mounted storage.
+    fn init(&self) -> Box<dyn Driver>;
+
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
     }

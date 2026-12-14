@@ -19,7 +19,6 @@ use crate::domain::{
     StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
     WriteFileSession,
 };
-use crate::drivers::DriverAdapter;
 use async_trait::async_trait;
 use futures::{
     StreamExt,
@@ -39,15 +38,11 @@ use wasm_bindgen_futures::JsFuture;
 pub struct BrowserDriverConfig;
 
 #[typetag::serde(name = "browser")]
-impl DriverConfig for BrowserDriverConfig {}
-
-impl From<&BrowserDriverConfig> for BrowserDriver {
-    fn from(_: &BrowserDriverConfig) -> Self {
-        Self::default()
+impl DriverConfig for BrowserDriverConfig {
+    fn init(&self) -> Box<dyn Driver> {
+        Box::new(BrowserDriver::default())
     }
 }
-
-inventory::submit! { DriverAdapter::new::<BrowserDriverConfig, BrowserDriver>() }
 
 inventory::submit! {
     crate::drivers::DefaultDriverConfig {
@@ -699,7 +694,8 @@ mod tests {
 
     use crate::domain::{Config, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
-        browser::BrowserDriverConfig, get_default_driver_config, init_driver,
+        browser::{BrowserDriver, BrowserDriverConfig},
+        init_driver,
     };
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsValue;
@@ -719,12 +715,9 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn browser_driver_is_the_default() {
-        let config =
-            get_default_driver_config().expect("default driver is registered");
-
-        assert_eq!(config.kind(), std::any::type_name::<BrowserDriverConfig>());
+        let driver = init_driver(None).expect("default driver is registered");
+        assert_eq!(driver.kind(), std::any::type_name::<BrowserDriver>());
     }
-
     #[wasm_bindgen_test]
     fn shared_read_helpers_are_available() {
         let config: Box<dyn StorageConfig> =
