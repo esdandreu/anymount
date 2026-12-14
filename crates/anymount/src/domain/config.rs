@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc};
 
 use super::{
     AuthStorageError, DriverConfig, StartedAuthorization, StorageConnector,
@@ -17,25 +17,22 @@ pub struct MountConfig {
 
 #[typetag::serde(tag = "type")]
 pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
-    /// Creates a connector for this saved configuration.
-    ///
-    /// The caller supplies the record's stable `identity`. Clone the returned
-    /// handle rather than creating another connector to share live state.
-    fn create_connector(&self, identity: String) -> Arc<dyn StorageConnector>;
-
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
+    /// Creates a local connector for the host’s stable record identity.
+    fn create_connector(&self, identity: String) -> Rc<dyn StorageConnector>;
 
     /// Starts authorization for this storage configuration.
     ///
     /// # Errors
     ///
-    /// Returns an error when authorization cannot be started.
+    /// Returns an error when authorization is unsupported or cannot start.
     fn start_authorization(
         self: Box<Self>,
     ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
         Err(AuthStorageError::NotImplemented { kind: self.kind() })
+    }
+
+    fn kind(&self) -> &'static str {
+        std::any::type_name::<Self>()
     }
 }
 

@@ -1,11 +1,9 @@
-use crate::domain::{
-    Driver, DriverConfig, Mount, MountError, StorageConnector,
-};
+use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 pub struct FuseDriverConfig;
@@ -18,31 +16,25 @@ impl DriverConfig for FuseDriverConfig {
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    crate::drivers::DefaultDriverConfig {
         priority: 0,
         config: &FuseDriverConfig,
     }
 }
 
-#[derive(Default)]
+/// Creates FUSE mounts.
 pub struct FuseDriver;
 
 #[async_trait(?Send)]
 impl Driver for FuseDriver {
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
-        connector: Arc<dyn StorageConnector>,
+        mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let storage = tokio::task::spawn_blocking(move || {
-            super::native_storage::NativeStorage::open(connector)
-        })
-        .await
-        .map_err(|source| MountError::CannotMountAtPath {
-            path: path.to_path_buf(),
-            message: source.to_string(),
-        })??;
+        let name = &mount.name;
+        let path = &mount.path;
+        let storage =
+            super::native_storage::NativeStorage::open_mount(mount).await?;
         std::fs::create_dir_all(path).map_err(|source| {
             MountError::CannotMountAtPath {
                 path: path.to_path_buf(),

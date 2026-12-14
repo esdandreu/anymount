@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use crate::app::MountConfig;
 use anymount::{ConfigRepository, domain::Mount, mount};
 use async_trait::async_trait;
-
 #[async_trait(?Send)]
 pub trait MountService {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>>;
@@ -126,8 +125,8 @@ mod tests {
 
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
-        Config, ConfigRepository, MountError,
-        domain::{ConfigLookupError, Mount, MountConfig},
+        Config, ConfigLookupError, ConfigRepository, MountError,
+        domain::{Mount, MountConfig},
         storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;

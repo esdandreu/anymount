@@ -41,7 +41,6 @@ impl Default for ConfigDir {
 
 impl ConfigRepository for ConfigDir {
     type Iter<'a> = ConfigFileIter;
-
     fn list(&self) -> Self::Iter<'_> {
         match std::fs::read_dir(&self.path) {
             Ok(entries) => {

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use std::{rc::Rc, sync::Arc};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -120,10 +120,9 @@ impl OneDriveConfig {
 
 #[typetag::serde(name = "onedrive")]
 impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(OneDriveConnector::new(self.clone()))
+    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
+        Rc::new(OneDriveConnector::new(self.clone()))
     }
-
     fn start_authorization(
         self: Box<Self>,
     ) -> std::result::Result<Box<dyn StartedAuthorization>, AuthStorageError>

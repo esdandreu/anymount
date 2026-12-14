@@ -1,8 +1,7 @@
-use std::sync::Arc;
-
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector,
 };
+use std::rc::Rc;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CannotConnectStorageConfig {
@@ -11,8 +10,8 @@ pub struct CannotConnectStorageConfig {
 
 #[typetag::serde(name = "cannot-connect")]
 impl StorageConfig for CannotConnectStorageConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(self.clone())
+    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
+        Rc::new(self.clone())
     }
 }
 

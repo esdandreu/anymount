@@ -7,11 +7,8 @@ use crate::drivers::{NoDefaultDriver, init_driver};
 ///
 /// Propagates driver selection and mount errors.
 pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
-    let driver = init_driver(config.driver.as_deref())?;
-    let mount = &config.mount;
-    let connector = mount.storage.create_connector(mount.name.clone());
-    driver
-        .mount(&mount.name, &mount.path, connector)
+    init_driver(config.driver.as_deref())?
+        .mount(&config.mount)
         .await
         .map_err(MountError::from)
 }
@@ -31,7 +28,6 @@ mod tests {
 
     use crate::domain::{Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
-
     #[tokio::test]
     async fn mounts_with_an_explicit_driver() {
         let config = Config {

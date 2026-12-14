@@ -1,24 +1,16 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-
 use async_trait::async_trait;
+use std::path::PathBuf;
 
-use super::{ConnectStorageError, Mount, StorageConnector};
+use super::{ConnectStorageError, Mount, MountConfig};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
 pub trait Driver {
-    /// Registers a mount. No-op if a mount was already registered with the same
-    /// configuration.
+    /// Registers a mount using the configured storage.
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
-        connector: Arc<dyn StorageConnector>,
+        config: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError>;
-
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
 
@@ -29,24 +21,13 @@ pub trait Driver {
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync {
+    /// Constructs the driver without opening mounted storage.
     fn init(&self) -> Box<dyn Driver>;
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
 }
-
-/// Driver config with a priority value to determine which is the default driver
-/// configuration. The driver configuration with the highest priority will be
-/// used by default when the mount does not specify any driver. Users of this
-/// library can override the default driver by submitting a their own drivers
-/// with a higher priority.
-pub struct DefaultDriverConfig {
-    pub priority: i32,
-    pub config: &'static dyn DriverConfig,
-}
-
-inventory::collect!(DefaultDriverConfig);
 
 #[derive(Debug, thiserror::Error)]
 pub enum MountError {
@@ -63,34 +44,19 @@ pub enum MountError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::StorageConfig;
-    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriver, NoOpMount};
-
-    #[tokio::test]
-    async fn driver_and_mount_work_through_trait_objects() {
-        let driver: Box<dyn Driver> = Box::new(NoOpDriver::default());
-        let connector = EmptyStorageConfig.create_connector("local".to_owned());
-        let mount = driver
-            .mount("local", Path::new("/"), connector)
-            .await
-            .expect("mount should succeed");
-        mount.connect().await.expect("connect should succeed");
-        driver
-            .unmount(mount.name())
-            .await
-            .expect("unmount should succeed");
-    }
+    use crate::test_utils::mocks::{EmptyStorageConfig, NoOpMount};
 
     #[tokio::test]
     async fn driver_lifecycle_is_callable_through_trait_object() {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|name, path, _| {
-                name == "test" && path == Path::new("/tmp/test")
+            .withf(|config| {
+                config.name == "test"
+                    && config.path == std::path::Path::new("/tmp/test")
             })
             .times(1)
-            .returning(|_, _, _| {
+            .returning(|_| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -100,9 +66,12 @@ mod tests {
             .times(1)
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
-        let connector = EmptyStorageConfig.create_connector("test".to_owned());
         let mount = driver
-            .mount("test", Path::new("/tmp/test"), connector)
+            .mount(&MountConfig {
+                name: "test".into(),
+                path: "/tmp/test".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

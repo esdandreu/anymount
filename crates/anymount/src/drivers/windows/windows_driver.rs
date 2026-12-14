@@ -1,11 +1,8 @@
 use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
-use crate::domain::{
-    Driver, DriverConfig, Mount, MountError, StorageConnector,
-};
+use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc};
 
 /// Configuration for the Windows CloudFilter driver.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
@@ -19,7 +16,7 @@ impl DriverConfig for WindowsDriverConfig {
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    crate::drivers::DefaultDriverConfig {
         priority: 0,
         config: &WindowsDriverConfig,
     }
@@ -32,17 +29,11 @@ pub struct WindowsDriver;
 impl Driver for WindowsDriver {
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
-        connector: Arc<dyn StorageConnector>,
+        mount: &MountConfig,
     ) -> std::result::Result<Box<dyn Mount>, MountError> {
-        let storage =
-            tokio::task::spawn_blocking(move || NativeStorage::open(connector))
-                .await
-                .map_err(|source| MountError::CannotMountAtPath {
-                    path: path.to_path_buf(),
-                    message: source.to_string(),
-                })??;
+        let name = &mount.name;
+        let path = &mount.path;
+        let storage = NativeStorage::open_mount(mount).await?;
         WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
             .map(|mount| Box::new(mount) as Box<dyn Mount>)
             .map_err(|source| MountError::CannotMountAtPath {
@@ -59,12 +50,12 @@ impl Driver for WindowsDriver {
 #[cfg(test)]
 mod tests {
     use super::{WindowsDriver, WindowsDriverConfig};
-    use crate::domain::{Driver, DriverConfig};
+    use crate::drivers::init_driver;
 
     #[test]
-    fn config_initializes_empty_driver() {
-        let driver = WindowsDriverConfig.init();
-
+    fn config_initializes_the_windows_driver() {
+        let driver = init_driver(Some(&WindowsDriverConfig))
+            .expect("Windows driver should be registered");
         assert_eq!(driver.kind(), std::any::type_name::<WindowsDriver>());
     }
 }
