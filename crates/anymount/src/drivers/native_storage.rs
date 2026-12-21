@@ -422,8 +422,8 @@ impl NativeStorage {
 mod tests {
     use super::*;
     use crate::test_utils::mocks::{
-        GatedDropStorage, GatedReadStorage, LocalStorageConnector, MockStorage,
-        TestDirEntry,
+        GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
+        MockStorage, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -783,7 +783,7 @@ mod tests {
                     accessed: Some(SystemTime::UNIX_EPOCH),
                 })])
             });
-            std::rc::Rc::new(LocalStorageConnector::new(storage))
+            std::rc::Rc::new(LocalTaskStorageConnector::new(storage))
         })
         .expect("open worker-local storage");
         let mut entries =
