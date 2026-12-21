@@ -16,7 +16,7 @@ impl DriverConfig for FuseDriverConfig {
 }
 
 inventory::submit! {
-    crate::drivers::DefaultDriverConfig {
+    crate::domain::DefaultDriverConfig {
         priority: 0,
         config: &FuseDriverConfig,
     }

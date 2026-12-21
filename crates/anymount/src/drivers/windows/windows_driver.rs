@@ -16,7 +16,7 @@ impl DriverConfig for WindowsDriverConfig {
 }
 
 inventory::submit! {
-    crate::drivers::DefaultDriverConfig {
+    crate::domain::DefaultDriverConfig {
         priority: 0,
         config: &WindowsDriverConfig,
     }

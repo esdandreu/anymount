@@ -45,7 +45,7 @@ impl DriverConfig for BrowserDriverConfig {
 }
 
 inventory::submit! {
-    crate::drivers::DefaultDriverConfig {
+    crate::domain::DefaultDriverConfig {
         priority: 0,
         config: &BrowserDriverConfig,
     }

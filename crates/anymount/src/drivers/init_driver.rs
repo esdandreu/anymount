@@ -17,11 +17,3 @@ pub fn init_driver(
     };
     Ok(config.init())
 }
-
-/// Registers a default candidate; the highest priority wins.
-pub struct DefaultDriverConfig {
-    pub priority: i32,
-    pub config: &'static dyn DriverConfig,
-}
-
-inventory::collect!(DefaultDriverConfig);
