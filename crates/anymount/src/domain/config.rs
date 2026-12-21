@@ -1,4 +1,4 @@
-use std::{path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 use super::{
     AuthStorageError, DriverConfig, StartedAuthorization, StorageConnector,
@@ -18,7 +18,7 @@ pub struct MountConfig {
 #[typetag::serde(tag = "type")]
 pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
     /// Creates a local connector for the host’s stable record identity.
-    fn create_connector(&self, identity: String) -> Rc<dyn StorageConnector>;
+    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
 
     /// Starts authorization for this storage configuration.
     ///

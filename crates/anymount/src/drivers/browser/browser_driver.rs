@@ -602,8 +602,8 @@ pub struct BrowserStorageConfig;
 
 #[typetag::serde(name = "browser")]
 impl StorageConfig for BrowserStorageConfig {
-    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
-        Rc::new(*self)
+    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
+        Box::new(*self)
     }
 }
 

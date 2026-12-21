@@ -10,7 +10,6 @@ use std::{
     io::{self, Write},
     ops::Range,
     pin::Pin,
-    rc::Rc,
     sync::mpsc,
     task::{Context, Poll},
     thread::JoinHandle,
@@ -239,7 +238,7 @@ impl BlockingStorage {
     }
 
     fn open(
-        open: impl FnOnce() -> Rc<dyn StorageConnector> + Send + 'static,
+        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
     ) -> Result<Self, ConnectStorageError> {
         Self::start(move || Box::pin(async move { open().connect().await }))
     }
@@ -783,7 +782,7 @@ mod tests {
                     accessed: Some(SystemTime::UNIX_EPOCH),
                 })])
             });
-            std::rc::Rc::new(LocalTaskStorageConnector::new(storage))
+            Box::new(LocalTaskStorageConnector::new(storage))
         })
         .expect("open worker-local storage");
         let mut entries =

@@ -1,15 +1,14 @@
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector,
 };
-use std::rc::Rc;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EmptyStorageConfig;
 
 #[typetag::serde(name = "empty")]
 impl StorageConfig for EmptyStorageConfig {
-    fn create_connector(&self, _identity: String) -> Rc<dyn StorageConnector> {
-        Rc::new(*self)
+    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
+        Box::new(*self)
     }
 }
 
