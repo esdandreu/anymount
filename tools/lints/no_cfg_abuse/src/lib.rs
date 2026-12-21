@@ -131,20 +131,26 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
             "crates/anymount/src/drivers.rs" => {
-                let windows = |meta: &Meta| has_value(meta, "target_os", "windows");
-                let fuse = |meta: &Meta| has_value(meta, "feature", "fuse");
-                match &predicate {
-                    Meta::List(list) if list.path.is_ident("any") => {
-                        Punctuated::<Meta, Token![,]>::parse_terminated
-                            .parse2(list.tokens.clone())
-                            .is_ok_and(|args| {
-                                args.len() == 2
-                                    && args.iter().any(windows)
-                                    && args.iter().any(fuse)
-                            })
-                    }
-                    _ => windows(&predicate) || fuse(&predicate) || is_wasm(&predicate),
-                }
+                has_value(&predicate, "target_os", "windows")
+                    || has_value(&predicate, "feature", "fuse")
+                    || is_wasm(&predicate)
+            }
+            "crates/anymount/src/drivers/adapters.rs" => {
+                let Meta::List(list) = &predicate else {
+                    return false;
+                };
+                list.path.is_ident("any")
+                    && Punctuated::<Meta, Token![,]>::parse_terminated
+                        .parse2(list.tokens.clone())
+                        .is_ok_and(|args| {
+                            args.len() == 2
+                                && args.iter().any(|meta| {
+                                    has_value(meta, "target_os", "windows")
+                                })
+                                && args.iter().any(|meta| {
+                                    has_value(meta, "feature", "fuse")
+                                })
+                        })
             }
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
@@ -226,13 +232,29 @@ fn accepts_only_explicit_exceptions() {
                 #[cfg(target_os = "windows")] mod windows;
                 #[cfg(feature = "fuse")] mod fuse;
                 #[cfg(any(target_os = "windows", feature = "fuse"))] mod adapters;
-                #[cfg(any(target_os = "windows", feature = "other"))] mod wrong_union;
                 #[cfg(feature = "other")] mod other_feature;
                 #[cfg(unix)] mod other;
             "#,
         )
         .unwrap(),
         3
+    );
+    let adapters = Path::new("crates/anymount/src/drivers/adapters.rs");
+    assert_eq!(
+        check_source(
+            adapters,
+            r#"#[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;"#,
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        check_source(
+            adapters,
+            r#"#[cfg(any(target_os = "windows", feature = "other"))] mod wrong_union;"#,
+        )
+        .unwrap(),
+        1
     );
     assert_eq!(check_source(Path::new("other.rs"), "#[cfg(feature = \"fuse\")] mod fuse;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(all(unix, feature = \"fuse\"))] mod fuse; #[cfg(target_arch = \"arm\")] mod other;").unwrap(), 2);

@@ -1,4 +1,3 @@
-#[cfg(any(target_os = "windows", feature = "fuse"))]
 mod adapters;
 mod get_default_driver_config;
 mod init_driver;
