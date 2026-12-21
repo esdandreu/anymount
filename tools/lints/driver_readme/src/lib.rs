@@ -82,7 +82,9 @@ fn validate_driver_readmes(drivers_dir: &Path) -> std::io::Result<Vec<String>> {
         })
         .collect::<std::io::Result<Vec<_>>>()?
         .into_iter()
-        .filter_map(|(path, file_type)| file_type.is_dir().then_some(path))
+        .filter_map(|(path, file_type)| {
+            (file_type.is_dir() && !path.ends_with("adapters")).then_some(path)
+        })
         .collect::<Vec<_>>();
     driver_dirs.sort();
 
@@ -171,6 +173,7 @@ fn reports_missing_readme() {
     let temp_dir = tempfile::tempdir().expect("temporary directory");
     let drivers_dir = temp_dir.path().join("drivers");
     fs::create_dir_all(drivers_dir.join("example")).expect("driver directory");
+    fs::create_dir_all(drivers_dir.join("adapters")).expect("adapter directory");
 
     let issues =
         validate_driver_readmes(&drivers_dir).expect("validate readmes");

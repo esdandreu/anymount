@@ -1,20 +1,21 @@
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError, Storage,
-    StorageConnector, StoragePath,
+    ConnectStorageError, DirEntry, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
 use futures::{
-    Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
+    Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
+    stream::FuturesUnordered,
 };
 use std::{
     io::{self, Write},
     ops::Range,
     pin::Pin,
-    sync::{Arc, mpsc},
+    sync::mpsc,
     task::{Context, Poll},
     thread::JoinHandle,
 };
 
-pub struct NativeStorage {
+pub struct BlockingStorage {
     requests: tokio::sync::mpsc::Sender<Request>,
     // Close the request channel before joining its worker.
     _worker: StorageWorker,
@@ -221,11 +222,25 @@ impl AsyncWrite for ChunkWriter {
     }
 }
 
-impl NativeStorage {
-    pub fn open(
-        connector: Arc<dyn StorageConnector>,
+impl BlockingStorage {
+    pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
+        let identity = config.name.clone();
+        let storage = config.storage.clone();
+        tokio::task::spawn_blocking(move || {
+            Self::open(move || storage.create_connector(identity))
+        })
+        .await
+        .map_err(|error| MountError::CannotMountAtPath {
+            path: config.path.clone(),
+            message: error.to_string(),
+        })?
+        .map_err(MountError::from)
+    }
+
+    fn open(
+        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move |runtime| runtime.block_on(connector.connect()))
+        Self::start(move || Box::pin(async move { open().connect().await }))
     }
 
     #[cfg(test)]
@@ -235,16 +250,16 @@ impl NativeStorage {
     >(
         factory: F,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move |_| Ok(Box::new(factory())))
+        Self::start(move || {
+            Box::pin(async move { Ok(Box::new(factory()) as Box<dyn Storage>) })
+        })
     }
 
     fn start<F>(factory: F) -> Result<Self, ConnectStorageError>
     where
-        F: FnOnce(
-                &tokio::runtime::Runtime,
-            ) -> Result<
-                Box<dyn crate::domain::Storage>,
-                ConnectStorageError,
+        F: FnOnce() -> LocalBoxFuture<
+                'static,
+                Result<Box<dyn Storage>, ConnectStorageError>,
             > + Send
             + 'static,
     {
@@ -269,18 +284,18 @@ impl NativeStorage {
                             return;
                         }
                     };
-                let storage = match factory(&runtime) {
-                    Ok(storage) => {
-                        let _ = started.send(Ok(()));
-                        storage
-                    }
-                    Err(error) => {
-                        let _ = started.send(Err(error));
-                        return;
-                    }
-                };
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&runtime, async move {
+                    let storage = match factory().await {
+                        Ok(storage) => {
+                            let _ = started.send(Ok(()));
+                            storage
+                        }
+                        Err(error) => {
+                            let _ = started.send(Err(error));
+                            return;
+                        }
+                    };
                     const MAX_ACTIVE_REQUESTS: usize = 4;
                     let mut active = FuturesUnordered::new();
                     loop {
@@ -406,7 +421,8 @@ impl NativeStorage {
 mod tests {
     use super::*;
     use crate::test_utils::mocks::{
-        GatedDropStorage, GatedReadStorage, MockStorage, TestDirEntry,
+        GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
+        MockStorage, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -421,7 +437,7 @@ mod tests {
         let (release, release_rx) = mpsc::channel();
         let dropped = Arc::new(AtomicBool::new(false));
         let worker_dropped = dropped.clone();
-        let storage = NativeStorage::from_factory(move || GatedDropStorage {
+        let storage = BlockingStorage::from_factory(move || GatedDropStorage {
             entered,
             release: release_rx,
             dropped: worker_dropped,
@@ -484,7 +500,7 @@ mod tests {
 
     #[test]
     fn preserves_disconnected_errors() {
-        let storage = NativeStorage::from_factory(|| {
+        let storage = BlockingStorage::from_factory(|| {
             let mut storage = MockStorage::new();
             storage
                 .expect_read_dir()
@@ -507,7 +523,7 @@ mod tests {
                 ));
             }
         });
-        let storage = NativeStorage {
+        let storage = BlockingStorage {
             requests,
             _worker: StorageWorker(None),
         };
@@ -543,7 +559,7 @@ mod tests {
                     });
                 }
             });
-            let storage = NativeStorage {
+            let storage = BlockingStorage {
                 requests,
                 _worker: StorageWorker(None),
             };
@@ -579,7 +595,7 @@ mod tests {
                 });
             }
         });
-        let storage = NativeStorage {
+        let storage = BlockingStorage {
             requests,
             _worker: StorageWorker(None),
         };
@@ -598,7 +614,7 @@ mod tests {
         let (reader, finished) = mpsc::channel();
         let release = Arc::new(tokio::sync::Notify::new());
         let signal = Arc::clone(&release);
-        let storage = NativeStorage::from_factory(move || {
+        let storage = BlockingStorage::from_factory(move || {
             GatedReadStorage::new(reader, signal)
         })
         .expect("create worker");
@@ -625,7 +641,7 @@ mod tests {
         let (reader, _finished) = mpsc::channel();
         let release = Arc::new(tokio::sync::Notify::new());
         let signal = Arc::clone(&release);
-        let storage = NativeStorage::from_factory(move || {
+        let storage = BlockingStorage::from_factory(move || {
             GatedReadStorage::new(reader, signal)
         })
         .expect("create worker");
@@ -659,7 +675,7 @@ mod tests {
     fn worker_drives_background_tasks_between_requests() {
         let finished = Arc::new(AtomicBool::new(false));
         let flag = finished.clone();
-        let storage = NativeStorage::from_factory(move || {
+        let storage = BlockingStorage::from_factory(move || {
             let mut storage = MockStorage::new();
             storage.expect_read_dir().returning(move |_| {
                 let flag = flag.clone();
@@ -682,7 +698,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn callback_rejects_blocking_the_runtime() {
         let storage = tokio::task::spawn_blocking(|| {
-            NativeStorage::from_factory(MockStorage::new)
+            BlockingStorage::from_factory(MockStorage::new)
                 .expect("create worker")
         })
         .await
@@ -695,7 +711,7 @@ mod tests {
 
     #[test]
     fn worker_owns_non_send_state() {
-        let storage = NativeStorage::from_factory(|| {
+        let storage = BlockingStorage::from_factory(|| {
             let counter = std::rc::Rc::new(std::cell::Cell::new(0));
             let mut storage = MockStorage::new();
             storage.expect_read_dir().returning_st(move |_| {
@@ -731,7 +747,7 @@ mod tests {
         for (size, accessed) in
             [(None, Some(SystemTime::UNIX_EPOCH)), (Some(1), None)]
         {
-            let storage = NativeStorage::from_factory(move || {
+            let storage = BlockingStorage::from_factory(move || {
                 let mut storage = MockStorage::new();
                 storage.expect_read_dir().returning(move |_| {
                     Ok(vec![Box::new(TestDirEntry {
@@ -755,16 +771,42 @@ mod tests {
     }
 
     #[test]
-    fn reports_initialization_failure() {
-        let config: Box<dyn crate::domain::StorageConfig> = toml::from_str(
+    fn worker_serves_requests_from_a_local_connector() {
+        let worker = BlockingStorage::open(|| {
+            let mut storage = MockStorage::new();
+            storage.expect_read_dir().returning(|_| {
+                Ok(vec![Box::new(TestDirEntry {
+                    name: "worker-local".into(),
+                    is_directory: false,
+                    size: Some(0),
+                    accessed: Some(SystemTime::UNIX_EPOCH),
+                })])
+            });
+            Box::new(LocalTaskStorageConnector::new(storage))
+        })
+        .expect("open worker-local storage");
+        let mut entries =
+            worker.read_dir(StoragePath::root()).expect("list root");
+        assert_eq!(
+            entries.next().unwrap().unwrap().file_name(),
+            "worker-local"
+        );
+    }
+    #[tokio::test]
+    async fn reports_initialization_failure() {
+        let storage = toml::from_str(
             "type = \"cannot-connect\"\nerror_message = \"unavailable\"",
         )
         .expect("test config");
-        let connector = config.create_connector("test".into());
-        let result = NativeStorage::open(connector);
+        let mount = MountConfig {
+            name: "test".into(),
+            path: "/tmp/test".into(),
+            storage,
+        };
+        let result = BlockingStorage::open_mount(&mount).await;
         assert!(matches!(
             result,
-            Err(ConnectStorageError::Failed { message, .. }) if message == "unavailable"
+            Err(MountError::CannotConnectStorage(ConnectStorageError::Failed { message, .. })) if message == "unavailable"
         ));
     }
 }

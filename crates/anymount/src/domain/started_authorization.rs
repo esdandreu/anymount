@@ -1,5 +1,3 @@
-//! Defines storage authorization flows and errors.
-
 use super::StorageConfig;
 
 /// Represents an authorization flow awaiting user completion.

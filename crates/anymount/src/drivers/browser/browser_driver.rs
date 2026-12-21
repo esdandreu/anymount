@@ -14,9 +14,10 @@ use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
 use crate::domain::{
     ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountError, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageConfig, StorageConnector, StoragePath,
-    UnregisterMountError, WriteFileError, WriteFileSession,
+    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
+    StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
+    WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{
@@ -29,7 +30,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -195,6 +195,13 @@ impl Storage for BrowserWorkspace {
 }
 
 impl BrowserDriver {
+    fn remove_mount(&self, name: &str) {
+        let workspace = self.mounts.borrow_mut().remove(name);
+        if let Some(workspace) = workspace {
+            workspace.disconnect();
+        }
+    }
+
     fn register(
         &self,
         name: String,
@@ -224,13 +231,12 @@ impl std::fmt::Debug for BrowserDriver {
 impl Driver for BrowserDriver {
     async fn mount(
         &self,
-        name: &str,
-        path: &Path,
-        connector: Arc<dyn StorageConnector>,
+        mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
+        let connector = mount.storage.create_connector(mount.name.clone());
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
-                path: path.to_path_buf(),
+                path: mount.path.clone(),
                 message: error.to_string(),
             }
         })?;
@@ -242,17 +248,15 @@ impl Driver for BrowserDriver {
             .map(|storage| storage.handle.clone());
         let storage = Rc::from(storage);
         Ok(Box::new(self.register(
-            name.to_owned(),
-            path.to_path_buf(),
+            mount.name.clone(),
+            mount.path.clone(),
             storage,
             handle,
         )))
     }
 
     async fn unmount(&self, name: &str) -> Result<(), MountError> {
-        if let Some(workspace) = self.mounts.borrow_mut().remove(name) {
-            workspace.disconnect();
-        }
+        self.remove_mount(name);
         Ok(())
     }
 }
@@ -599,8 +603,8 @@ pub struct BrowserStorageConfig;
 
 #[typetag::serde(name = "browser")]
 impl StorageConfig for BrowserStorageConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(*self)
+    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
+        Box::new(*self)
     }
 }
 
@@ -687,12 +691,12 @@ fn js_message(error: &JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use crate::domain::{Config, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
-        get_default_driver_config,
+        init_driver,
     };
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsValue;
@@ -711,19 +715,10 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn browser_driver_is_public_and_implements_driver() {
-        let driver = BrowserDriver::default();
-        let _: &dyn crate::domain::Driver = &driver;
-    }
-
-    #[wasm_bindgen_test]
     fn browser_driver_is_the_default() {
-        let config =
-            get_default_driver_config().expect("default driver is registered");
-
-        assert_eq!(config.kind(), std::any::type_name::<BrowserDriverConfig>());
+        let driver = init_driver(None).expect("default driver is registered");
+        assert_eq!(driver.kind(), std::any::type_name::<BrowserDriver>());
     }
-
     #[wasm_bindgen_test]
     fn shared_read_helpers_are_available() {
         let config: Box<dyn StorageConfig> =
@@ -793,9 +788,6 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_mount_propagates_connector_rejection_without_picker() {
-        use crate::domain::Driver;
-
-        let driver = BrowserDriver::default();
         let rejecting: Box<dyn StorageConfig> = serde_json::from_str(
             r#"{"type":"cannot-connect","error_message":"connector rejected"}"#,
         )
@@ -820,12 +812,14 @@ mod tests {
             &picker,
         )
         .expect("install picker");
+        let driver =
+            init_driver(Some(&BrowserDriverConfig)).expect("configured driver");
         let result = driver
-            .mount(
-                "workspace",
-                Path::new("workspace"),
-                rejecting.create_connector("workspace".into()),
-            )
+            .mount(&MountConfig {
+                name: "workspace".into(),
+                path: "workspace".into(),
+                storage: rejecting,
+            })
             .await;
         assert!(
             matches!(result, Err(error) if error.to_string().contains("connector rejected"))
@@ -845,13 +839,15 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_driver_mounts_other_storage_configs() {
-        use crate::domain::Driver;
         use crate::test_utils::mocks::EmptyStorageConfig;
 
-        let driver = BrowserDriver::default();
-        let connector = EmptyStorageConfig.create_connector("other".to_owned());
+        let driver = init_driver(Some(&BrowserDriverConfig)).expect("driver");
         let mount = driver
-            .mount("other", Path::new("other"), connector)
+            .mount(&MountConfig {
+                name: "other".into(),
+                path: "other".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
             .await
             .expect("mount");
         assert!(mount.is_connected());
@@ -859,7 +855,16 @@ mod tests {
         assert!(!mount.is_connected());
         mount.connect().await.expect("reconnect");
         assert!(mount.is_connected());
+        let second = driver
+            .mount(&MountConfig {
+                name: "second".into(),
+                path: "second".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
+            .await
+            .expect("reuse initialized driver for a second mount");
         driver.unmount("other").await.expect("unmount");
+        assert!(second.is_connected());
         assert!(!mount.is_connected());
     }
     #[wasm_bindgen_test]

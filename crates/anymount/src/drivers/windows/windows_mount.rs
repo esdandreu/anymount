@@ -1,9 +1,9 @@
 use super::callbacks::Callbacks;
-use super::native_storage::NativeStorage;
 use super::{Error, Result};
 use crate::domain::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
+use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use async_trait::async_trait;
 use cloud_filter::root::{
     Connection, HydrationType, PopulationType, SecurityId,
@@ -38,7 +38,7 @@ impl WindowsMount {
     pub fn new(
         name: String,
         path: PathBuf,
-        storage: NativeStorage,
+        storage: BlockingStorage,
     ) -> Result<Self> {
         if !path.exists() {
             std::fs::create_dir_all(&path).map_err(|source| Error::Io {

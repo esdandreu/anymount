@@ -1,5 +1,5 @@
-use super::native_storage::NativeStorage;
 use crate::domain::{DirEntry, ReadDirError};
+use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use crate::drivers::windows::placeholder_utils::{
     dehydrate_file, get_placeholder_info,
 };
@@ -19,12 +19,12 @@ use windows::Win32::Storage::CloudFilters::CF_PIN_STATE_UNPINNED;
 
 pub struct Callbacks {
     path: PathBuf,
-    storage: NativeStorage,
+    storage: BlockingStorage,
     pending_dehydrate: Mutex<HashSet<PathBuf>>,
 }
 
 impl Callbacks {
-    pub fn new(path: PathBuf, storage: NativeStorage) -> Self {
+    pub fn new(path: PathBuf, storage: BlockingStorage) -> Self {
         Self {
             path,
             storage,

@@ -120,10 +120,9 @@ impl OneDriveConfig {
 
 #[typetag::serde(name = "onedrive")]
 impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, _identity: String) -> Arc<dyn StorageConnector> {
-        Arc::new(OneDriveConnector::new(self.clone()))
+    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
+        Box::new(OneDriveConnector::new(self.clone()))
     }
-
     fn start_authorization(
         self: Box<Self>,
     ) -> std::result::Result<Box<dyn StartedAuthorization>, AuthStorageError>
