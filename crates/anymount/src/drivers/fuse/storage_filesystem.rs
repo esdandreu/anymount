@@ -1,5 +1,5 @@
-use super::native_storage::NativeStorage;
 use super::{CachePort, CachedDirCache, CachedDirEntry, Result};
+use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Generation, INodeNo, OpenFlags,
     ReplyAttr, ReplyData, ReplyDirectory, ReplyEntry, Request,
@@ -27,7 +27,7 @@ pub struct NodeInfo {
 }
 
 pub struct StorageFilesystem {
-    storage: NativeStorage,
+    storage: BlockingStorage,
     cache: Arc<dyn CachePort>,
     next_ino: AtomicU64,
     ino_to_info: RwLock<HashMap<u64, NodeInfo>>,
@@ -37,7 +37,7 @@ pub struct StorageFilesystem {
 
 impl StorageFilesystem {
     pub fn new_with_cache(
-        storage: NativeStorage,
+        storage: BlockingStorage,
         cache: Arc<dyn CachePort>,
     ) -> Self {
         let next_ino = AtomicU64::new(2);
@@ -424,8 +424,8 @@ impl StorageFilesystem {
 #[cfg(test)]
 mod tests {
     use super::{
-        CachePort, CachedDirCache, CachedDirEntry, DOT_DOT_ENTRY_OFFSET,
-        DOT_ENTRY_OFFSET, FIRST_CHILD_ENTRY_OFFSET, NativeStorage,
+        BlockingStorage, CachePort, CachedDirCache, CachedDirEntry,
+        DOT_DOT_ENTRY_OFFSET, DOT_ENTRY_OFFSET, FIRST_CHILD_ENTRY_OFFSET,
         StorageFilesystem,
     };
     use crate::drivers::fuse::NoCacheFsCache;
@@ -585,7 +585,7 @@ mod tests {
         let storage = || mock_storage(0);
         let cache = Arc::new(NoCacheFsCache::new());
         let fs = StorageFilesystem::new_with_cache(
-            NativeStorage::from_factory(storage).expect("storage worker"),
+            BlockingStorage::from_factory(storage).expect("storage worker"),
             cache,
         );
         let root_info = fs.get_info(1);
@@ -598,7 +598,7 @@ mod tests {
         let storage = || mock_storage(1);
         let cache = Arc::new(mock_cache(1));
         let fs = StorageFilesystem::new_with_cache(
-            NativeStorage::from_factory(storage).expect("storage worker"),
+            BlockingStorage::from_factory(storage).expect("storage worker"),
             cache,
         );
         let path = PathBuf::new();
@@ -629,7 +629,7 @@ mod tests {
             .returning(|_, _| Ok(()));
         let cache = Arc::new(cache);
         let fs = StorageFilesystem::new_with_cache(
-            NativeStorage::from_factory(storage).expect("storage worker"),
+            BlockingStorage::from_factory(storage).expect("storage worker"),
             cache,
         );
 

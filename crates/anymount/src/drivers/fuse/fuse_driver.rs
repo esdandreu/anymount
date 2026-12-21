@@ -1,4 +1,5 @@
 use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
+use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use crate::drivers::fuse::fuse_mount::FuseMount;
 use crate::drivers::fuse::{NoCacheFsCache, StorageFilesystem};
 use async_trait::async_trait;
@@ -33,8 +34,7 @@ impl Driver for FuseDriver {
     ) -> Result<Box<dyn Mount>, MountError> {
         let name = &mount.name;
         let path = &mount.path;
-        let storage =
-            super::native_storage::NativeStorage::open_mount(mount).await?;
+        let storage = BlockingStorage::open_mount(mount).await?;
         std::fs::create_dir_all(path).map_err(|source| {
             MountError::CannotMountAtPath {
                 path: path.to_path_buf(),

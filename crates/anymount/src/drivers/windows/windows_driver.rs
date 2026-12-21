@@ -1,6 +1,6 @@
-use super::native_storage::NativeStorage;
 use super::windows_mount::WindowsMount;
 use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
+use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ impl Driver for WindowsDriver {
     ) -> std::result::Result<Box<dyn Mount>, MountError> {
         let name = &mount.name;
         let path = &mount.path;
-        let storage = NativeStorage::open_mount(mount).await?;
+        let storage = BlockingStorage::open_mount(mount).await?;
         WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
             .map(|mount| Box::new(mount) as Box<dyn Mount>)
             .map_err(|source| MountError::CannotMountAtPath {
