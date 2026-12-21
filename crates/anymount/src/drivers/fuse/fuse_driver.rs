@@ -24,6 +24,7 @@ inventory::submit! {
 }
 
 /// Creates FUSE mounts.
+#[derive(Default)]
 pub struct FuseDriver;
 
 #[async_trait(?Send)]

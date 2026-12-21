@@ -60,7 +60,7 @@ impl BrowserDriverApi {
             Some(handle),
         );
         if let Err(error) = mount.connect().await {
-            drop(self.driver.remove_mount(&name));
+            self.driver.remove_mount(&name);
             if let Some(previous) = previous {
                 self.driver.mounts.borrow_mut().insert(name, previous);
             }
@@ -134,7 +134,7 @@ impl BrowserDriverApi {
 
     /// Unregisters a browser workspace.
     pub async fn unmount_workspace(&self, name: String) -> Result<(), JsValue> {
-        drop(self.driver.remove_mount(&name));
+        self.driver.remove_mount(&name);
         Ok(())
     }
     /// Reads UTF-8 text from a file in the connected workspace.

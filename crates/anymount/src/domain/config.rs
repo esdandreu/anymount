@@ -17,7 +17,9 @@ pub struct MountConfig {
 
 #[typetag::serde(tag = "type")]
 pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
-    /// Creates a local connector for the host’s stable record identity.
+    /// Creates a local connector for the host's stable record identity.
+    ///
+    /// Drivers may clone these settings first. Keep live state in the connector.
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
 
     /// Starts authorization for this storage configuration.

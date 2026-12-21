@@ -195,10 +195,11 @@ impl Storage for BrowserWorkspace {
 }
 
 impl BrowserDriver {
-    fn remove_mount(&self, name: &str) -> Option<BrowserWorkspace> {
-        let workspace = self.mounts.borrow_mut().remove(name)?;
-        workspace.disconnect();
-        Some(workspace)
+    fn remove_mount(&self, name: &str) {
+        let workspace = self.mounts.borrow_mut().remove(name);
+        if let Some(workspace) = workspace {
+            workspace.disconnect();
+        }
     }
 
     fn register(
@@ -255,7 +256,7 @@ impl Driver for BrowserDriver {
     }
 
     async fn unmount(&self, name: &str) -> Result<(), MountError> {
-        drop(self.remove_mount(name));
+        self.remove_mount(name);
         Ok(())
     }
 }
