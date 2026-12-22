@@ -6,8 +6,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::domain::DriverConfig;
-use crate::domain::{Config, MountConfig, StorageConfig};
+use crate::domain::{Config, DriverConfig, MountConfig, StorageConfig};
 
 use super::config_format::ConfigFormat;
 
@@ -351,7 +350,6 @@ error_message = "writable"
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn saved_credentials_have_owner_only_permissions() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.json");
         std::fs::write(

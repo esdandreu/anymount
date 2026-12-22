@@ -29,13 +29,16 @@ impl ConfigDir {
 #[async_trait(?Send)]
 impl ConfigRepository for ConfigDir {
     fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
-        Box::new(self.entries().into_values().flatten().filter_map(|path| {
-            Self::resolve(path).and_then(|file| Self::read(&file)).ok()
-        }))
+        Box::new(
+            self.entries()
+                .into_values()
+                .flatten()
+                .filter_map(|path| Self::read(path).ok()),
+        )
     }
 
     fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
-        Self::read(&Self::resolve(self.named_path(name)?)?)
+        Self::read(self.named_path(name)?)
     }
 
     async fn update(
@@ -112,7 +115,8 @@ impl ConfigDir {
             .map_err(|_| ConfigLookupError::Invalid)
     }
 
-    fn read(file: &ConfigFile) -> Result<Config, ConfigLookupError> {
+    fn read(path: PathBuf) -> Result<Config, ConfigLookupError> {
+        let file = Self::resolve(path)?;
         file.read()
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)

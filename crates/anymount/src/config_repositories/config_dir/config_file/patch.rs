@@ -775,15 +775,25 @@ mod tests {
      {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.toml");
-        std::fs::write(&path, "path = '/mnt/demo'\nlabel = 'untouched'\nwritten_at = 2025-01-20T06:00:00Z\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n[storage.future]\nkeep = true\n")
-            .expect("write config");
+        std::fs::write(
+            &path,
+            "path = '/mnt/demo'
+label = 'untouched'
+written_at = 2025-01-20T06:00:00Z
+[storage]
+type = 'onedrive'
+root = '/'
+endpoint = 'https://graph.microsoft.com/v1.0'
+access_token = 'old'
+[storage.future]
+keep = true
+[driver]
+type = 'host-extension'
+cache = 9
+",
+        )
+        .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .expect("open file")
-            .write_all(b"[driver]\ntype = 'host-extension'\ncache = 9\n")
-            .expect("add unknown driver");
         let mut update = renewed_config("replacement-access");
         update.path = Some("/mnt/new".into());
         repository
@@ -810,15 +820,23 @@ mod tests {
         for extension in ["yaml", "yml"] {
             let directory = TempDir::new().expect("temporary directory");
             let path = directory.path().join(format!("demo.{extension}"));
-            std::fs::write(&path, "path: /mnt/demo\nlabel: untouched\nstorage:\n  type: onedrive\n  root: /\n  endpoint: https://graph.microsoft.com/v1.0\n  access_token: old\n  future: {keep: true, 7: 'numeric key'}\n")
-                .expect("write config");
+            std::fs::write(
+                &path,
+                "path: /mnt/demo
+label: untouched
+storage:
+  type: onedrive
+  root: /
+  endpoint: https://graph.microsoft.com/v1.0
+  access_token: old
+  future: {keep: true, 7: 'numeric key'}
+driver:
+  type: host-extension
+  cache: 9
+",
+            )
+            .expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .expect("open file")
-                .write_all(b"driver:\n  type: host-extension\n  cache: 9\n")
-                .expect("add unknown driver");
             repository
                 .update("demo", renewed_config("replacement-access"))
                 .await
