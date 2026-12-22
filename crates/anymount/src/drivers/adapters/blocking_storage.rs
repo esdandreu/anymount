@@ -3,8 +3,7 @@ use crate::domain::{
     ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
 use futures::{
-    Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
-    stream::FuturesUnordered,
+    Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
 };
 use std::{
     io::{self, Write},
@@ -111,6 +110,24 @@ async fn handle_request(storage: &dyn Storage, request: Request) {
             let _ = writer.sender.send(RangeResponse::Done(result)).await;
         }
     }
+}
+
+async fn serve_requests(
+    storage: &dyn Storage,
+    receiver: &mut tokio::sync::mpsc::Receiver<Request>,
+) {
+    const MAX_ACTIVE_REQUESTS: usize = 4;
+    let mut active = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            _ = active.next(), if !active.is_empty() => {}
+            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
+                let Some(request) = request else { break };
+                active.push(handle_request(storage, request));
+            }
+        }
+    }
+    while active.next().await.is_some() {}
 }
 
 enum RangeResponse {
@@ -237,32 +254,23 @@ impl BlockingStorage {
         .map_err(MountError::from)
     }
 
-    fn open(
-        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
-    ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open().connect().await }))
-    }
-
     #[cfg(test)]
     pub fn from_factory<
-        T: crate::domain::Storage + 'static,
+        T: Storage + 'static,
         F: FnOnce() -> T + Send + 'static,
     >(
         factory: F,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || {
-            Box::pin(async move { Ok(Box::new(factory()) as Box<dyn Storage>) })
+        Self::open(move || {
+            Box::new(crate::test_utils::mocks::LocalTaskStorageConnector::new(
+                factory(),
+            ))
         })
     }
 
-    fn start<F>(factory: F) -> Result<Self, ConnectStorageError>
-    where
-        F: FnOnce() -> LocalBoxFuture<
-                'static,
-                Result<Box<dyn Storage>, ConnectStorageError>,
-            > + Send
-            + 'static,
-    {
+    fn open(
+        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
+    ) -> Result<Self, ConnectStorageError> {
         let (requests, mut receiver) = tokio::sync::mpsc::channel(16);
         let (started, ready) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
@@ -285,30 +293,25 @@ impl BlockingStorage {
                         }
                     };
                 let local = tokio::task::LocalSet::new();
-                local.block_on(&runtime, async move {
-                    let storage = match factory().await {
+                let connector = local.block_on(&runtime, async move {
+                    let connector = open();
+                    match connector.connect().await {
                         Ok(storage) => {
                             let _ = started.send(Ok(()));
-                            storage
+                            serve_requests(storage.as_ref(), &mut receiver)
+                                .await;
                         }
                         Err(error) => {
                             let _ = started.send(Err(error));
-                            return;
-                        }
-                    };
-                    const MAX_ACTIVE_REQUESTS: usize = 4;
-                    let mut active = FuturesUnordered::new();
-                    loop {
-                        tokio::select! {
-                            _ = active.next(), if !active.is_empty() => {}
-                            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
-                                let Some(request) = request else { break };
-                                active.push(handle_request(storage.as_ref(), request));
-                            }
                         }
                     }
-                    while active.next().await.is_some() {}
+                    if let Some(authorization) = connector.authorization() {
+                        authorization.settle_renewal().await;
+                    }
+                    connector
                 });
+                drop(local);
+                drop(connector);
             })
             .map_err(|error| ConnectStorageError::Failed {
                 kind: "native",

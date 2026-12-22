@@ -234,12 +234,16 @@ impl Driver for BrowserDriver {
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
         let connector = mount.storage.create_connector(mount.name.clone());
-        let storage = connector.connect().await.map_err(|error| {
-            MountError::CannotMountAtPath {
-                path: mount.path.clone(),
-                message: error.to_string(),
-            }
-        })?;
+        let storage =
+            connector.connect().await.map_err(|error| match error {
+                ConnectStorageError::CredentialPersistenceRequired => {
+                    error.into()
+                }
+                error => MountError::CannotMountAtPath {
+                    path: mount.path.clone(),
+                    message: error.to_string(),
+                },
+            })?;
         let handle = storage
             .as_any()
             .and_then(|storage| {
@@ -758,7 +762,9 @@ mod tests {
                 storage,
             },
         };
-        let mount = crate::mount(&config).await.expect("mount workspace");
+        let record = crate::LoadedConfig::new(config, "workspace".to_owned())
+            .expect("load config");
+        let mount = crate::mount(&record).await.expect("mount workspace");
         assert_eq!(
             Reflect::get(&handle, &JsValue::from_str("picks"))
                 .expect("picker count")

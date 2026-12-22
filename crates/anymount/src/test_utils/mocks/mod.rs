@@ -1,5 +1,6 @@
 mod bytes_writer;
 mod cannot_connect_storage_config;
+mod connecting_driver;
 mod counting_writer;
 mod empty_storage_config;
 mod fake_writer;

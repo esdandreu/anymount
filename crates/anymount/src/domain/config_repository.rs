@@ -1,30 +1,21 @@
-use super::Config;
+use super::ConfigMetadata;
 
 pub trait ConfigRepository {
-    type Iter<'a>: Iterator<Item = Config>
-    where
-        Self: 'a;
+    type Record;
 
-    fn list(&self) -> Self::Iter<'_>;
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_>;
 
-    /// Finds a mount configuration by name in this repository.
-    fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
-        let mut matches =
-            self.list().filter(|config| config.mount.name == name);
-        let config = matches.next();
-        if matches.next().is_some() {
-            return Err(ConfigLookupError {
-                name: name.to_owned(),
-            });
-        }
-        config.ok_or_else(|| ConfigLookupError {
-            name: name.to_owned(),
-        })
-    }
+    fn find(&self, name: &str) -> Result<Self::Record, ConfigLookupError>;
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("configuration '{name}' was not found or is ambiguous")]
-pub struct ConfigLookupError {
-    pub name: String,
+pub enum ConfigLookupError {
+    #[error("configuration '{name}' was not found or is ambiguous")]
+    NotFound { name: String },
+    #[error("configuration is invalid")]
+    Invalid,
+    #[error("configuration is already owned by another session")]
+    Busy,
+    #[error("configuration ownership could not be established")]
+    Unavailable,
 }

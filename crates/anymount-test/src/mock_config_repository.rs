@@ -1,58 +1,24 @@
-use anymount::{Config, ConfigRepository};
+use anymount::{
+    ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
+};
 
 #[derive(Debug)]
-pub struct MockConfigRepository<F>(pub F);
+pub struct MockConfigRepository<L, F>(pub L, pub F);
 
-impl<F, I> ConfigRepository for MockConfigRepository<F>
+impl<L, F, I> ConfigRepository for MockConfigRepository<L, F>
 where
-    F: Fn() -> I,
-    I: IntoIterator<Item = Config>,
+    L: Fn() -> I,
+    F: Fn(&str) -> Result<LoadedConfig, ConfigLookupError>,
+    I: IntoIterator<Item = ConfigMetadata>,
+    I::IntoIter: 'static,
 {
-    type Iter<'a>
-        = I::IntoIter
-    where
-        Self: 'a;
+    type Record = LoadedConfig;
 
-    fn list(&self) -> Self::Iter<'_> {
-        (self.0)().into_iter()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use anymount::{domain::MountConfig, storages::OneDriveConfig};
-
-    use super::{Config, ConfigRepository, MockConfigRepository};
-
-    fn config(path: &str) -> Config {
-        Config {
-            mount: MountConfig {
-                name: "demo".to_owned(),
-                path: path.into(),
-                storage: Box::new(OneDriveConfig {
-                    root: "/".into(),
-                    endpoint: String::new(),
-                    access_token: None,
-                    refresh_token: None,
-                    client_id: None,
-                    token_expiry_buffer_secs: None,
-                }),
-            },
-            driver: None,
-        }
+    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+        Box::new((self.0)().into_iter())
     }
 
-    #[test]
-    fn find_rejects_multiple_valid_records_with_the_same_name() {
-        let ambiguous =
-            MockConfigRepository(|| [config("/first"), config("/second")]);
-        assert!(ambiguous.find("demo").is_err());
-        assert!(ambiguous.find("missing").is_err());
-
-        let repository = MockConfigRepository(|| [config("/first")]);
-        assert_eq!(
-            repository.find("demo").unwrap().mount.path,
-            std::path::Path::new("/first")
-        );
+    fn find(&self, name: &str) -> Result<LoadedConfig, ConfigLookupError> {
+        (self.1)(name)
     }
 }
