@@ -117,11 +117,14 @@ flowchart TD
     subgraph mounting["anymount::mount(&Config)"]
         settings["Read driver and mount settings"]
         settings --> init["Initialize the configured or default Driver"]
-        settings -->|"MountConfig: name, path, storage settings"| driver["Driver::mount(&MountConfig)"]
+        settings -->|"MountConfig: name, path, storage settings"| driver
         init -->|"Driver"| driver
-        driver --> connector["Create a StorageConnector from StorageConfig"]
-        connector --> storage["Connect to get a live Storage"]
-        storage --> register["Driver registers the mount at the configured path"]
+
+        subgraph driver["Driver::mount(&MountConfig)"]
+            connector["Create a StorageConnector from StorageConfig"]
+            connector --> storage["Connect to get a live Storage"]
+            storage --> register["Driver registers the mount at the configured path"]
+        end
     end
 
     mounting --> result["Mount"]
