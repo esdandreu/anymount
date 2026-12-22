@@ -110,14 +110,38 @@ Dependency direction flows inward: frontends call `application`,
 `application` works in terms of `domain`, and adapters implement the
 external details around those layers.
 
-Storage implementations return directory entries through the domain `DirEntry`
-trait. Each storage implementation defines its own entry type.
+```mermaid
+flowchart TD
+    app["App (TUI, CLI, or library caller)"]
+    app --> repo["ConfigRepository::list() / ConfigRepository::find(name)"]
+    repo -->|"Config"| mounting
 
-`StorageConfig` holds saved data. `create_connector` creates an independent
-`StorageConnector`; share that handle across connections to share credentials.
-`ConfigDir::list()` and `ConfigDir::find()` return full saved settings, including
+    subgraph mounting["anymount::mount(&Config)"]
+        settings["Read driver and mount settings"]
+        settings --> init["Initialize the configured or default Driver"]
+        settings -->|"MountConfig: name, path, storage settings"| driver["Driver::mount(&MountConfig)"]
+        init -->|"Driver"| driver
+        driver --> connector["Create a StorageConnector from StorageConfig"]
+        connector --> storage["Connect to get a live Storage"]
+        storage --> register["Driver registers the mount at the configured path"]
+        register --> result["Return Box<dyn Mount> to the app"]
+    end
+```
+
+The TUI follows this flow; the CLI's `connect` command does not yet mount.
+An app calls `mount(&Config)` once per selected configuration and keeps each
+successful `Mount` handle. `list()` and `find()` return full settings, including
 credentials, without locking. Use a saved configuration in only one active
 session at a time; concurrent reuse is not coordinated.
+
+A [`Mount`](crates/anymount/src/domain/mount.rs) is a lifecycle handle. Use
+`name()`, `root()`, and `is_connected()` to inspect it, `disconnect()` to stop
+the connection, and `unregister()` to request removal of the mount. Whether
+`connect()` can reconnect an existing handle depends on the driver; Windows and
+FUSE require a new mount after disconnecting. File I/O is not part of `Mount`.
+
+Storage implementations return directory entries through the domain `DirEntry`
+trait. Each storage implementation defines its own entry type.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at
