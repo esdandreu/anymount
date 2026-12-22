@@ -190,9 +190,8 @@ impl ReadConfigError {
 mod tests {
     use super::super::tests::create_file_symlink;
     use super::*;
-    #[cfg(unix)]
-    use crate::ConfigRepository;
     use crate::{
+        ConfigRepository,
         config_repositories::ConfigDir,
         domain::{CredentialEdit, CredentialUpdate},
     };
@@ -297,22 +296,24 @@ error_message = "writable"
         .expect("write config");
         create_file_symlink(&target, &link);
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("drive").expect("open record");
-        record
-            .save_credentials(CredentialUpdate {
-                generation: 1,
-                storage_type: "onedrive",
-                fields: vec![
-                    CredentialEdit {
-                        path: &["access_token"],
-                        value: Some("replacement-access".into()),
-                    },
-                    CredentialEdit {
-                        path: &["refresh_token"],
-                        value: Some("replacement-refresh".into()),
-                    },
-                ],
-            })
+        repository
+            .save_credentials(
+                "drive",
+                CredentialUpdate {
+                    generation: 1,
+                    storage_type: "onedrive",
+                    fields: vec![
+                        CredentialEdit {
+                            path: &["access_token"],
+                            value: Some("replacement-access".into()),
+                        },
+                        CredentialEdit {
+                            path: &["refresh_token"],
+                            value: Some("replacement-refresh".into()),
+                        },
+                    ],
+                },
+            )
             .await
             .expect("save credentials");
 
@@ -330,33 +331,6 @@ error_message = "writable"
             actual["storage"]["refresh_token"].as_str(),
             Some("replacement-refresh")
         );
-        let other = directory.path().join("other-credentials");
-        let original = "path = '/mnt/other'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\n";
-        std::fs::write(&other, original).expect("write other record");
-        std::fs::remove_file(&link).expect("remove link");
-        create_file_symlink(&other, &link);
-        let update = CredentialUpdate {
-            generation: 2,
-            storage_type: "onedrive",
-            fields: vec![CredentialEdit {
-                path: &["refresh_token"],
-                value: None,
-            }],
-        };
-        assert!(record.save_credentials(update).await.is_err());
-        assert_eq!(
-            std::fs::read_to_string(other).expect("read other"),
-            original
-        );
-        let retained: toml::Value = toml::from_str(
-            &std::fs::read_to_string(target).expect("read original target"),
-        )
-        .expect("toml");
-        assert_eq!(
-            retained["storage"]["refresh_token"].as_str(),
-            Some("replacement-refresh")
-        );
-        assert!(repository.open_for_update("drive").is_ok());
     }
 
     #[test]
@@ -385,16 +359,18 @@ error_message = "writable"
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
-        record
-            .save_credentials(CredentialUpdate {
-                generation: 1,
-                storage_type: "onedrive",
-                fields: vec![CredentialEdit {
-                    path: &["access_token"],
-                    value: Some("replacement-access".into()),
-                }],
-            })
+        repository
+            .save_credentials(
+                "demo",
+                CredentialUpdate {
+                    generation: 1,
+                    storage_type: "onedrive",
+                    fields: vec![CredentialEdit {
+                        path: &["access_token"],
+                        value: Some("replacement-access".into()),
+                    }],
+                },
+            )
             .await
             .expect("save credentials");
         assert_eq!(

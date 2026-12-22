@@ -14,15 +14,14 @@ use windows::Win32::{
 };
 
 use super::{ConfigFile, ConfigFormat};
-use crate::config_repositories::config_dir::SaveCredentialsError;
-use crate::domain::{CredentialEdit, CredentialUpdate};
+use crate::domain::{CredentialEdit, CredentialUpdate, SaveCredentialsError};
 
 impl ConfigFile {
     pub fn patch(
         &self,
         update: CredentialUpdate,
     ) -> Result<(), SaveCredentialsError> {
-        // A replaced alias must be loaded again before saving to it.
+        // Do not follow an alias that changed after resolution.
         if self
             .entry
             .canonicalize()
@@ -593,9 +592,8 @@ mod tests {
         assert!(std::fs::read(temporary.path()).is_err());
 
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
-        record
-            .save_credentials(renewed_config("replacement-access"))
+        repository
+            .save_credentials("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
         assert_eq!(windows_dacl(&path), expected);
@@ -626,12 +624,10 @@ mod tests {
         assert_eq!(windows_dacl(&sibling), expected);
 
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
-        record
-            .save_credentials(renewed_config("replacement-access"))
+        repository
+            .save_credentials("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
-        drop(record);
         assert_eq!(windows_dacl(&path), expected);
         let saved: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&path).expect("read saved config"),
@@ -648,30 +644,54 @@ mod tests {
         assert_eq!(windows_dacl(&path), inherited);
     }
 
-    #[test]
-    fn rejects_ambiguous_names() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejects_ambiguous_names() {
         let directory = TempDir::new().expect("temporary directory");
-        std::fs::write(
-            directory.path().join("demo.json"),
-            r#"{"path":"/mnt/json","storage":{"type":"empty"}}"#,
-        )
-        .expect("write json");
-        std::fs::write(
-            directory.path().join("demo.toml"),
-            "path = '/mnt/toml'\n[storage]\ntype = 'empty'\n",
-        )
-        .expect("write toml");
+        let json_path = directory.path().join("demo.json");
+        let toml_path = directory.path().join("demo.toml");
+        let json = r#"{"path":"/mnt/json","storage":{"type":"onedrive","access_token":"original"}}"#;
+        let toml = "path = '/mnt/toml'\n[storage]\ntype = 'onedrive'\naccess_token = 'original'\n";
+        std::fs::write(&json_path, json).expect("write json");
+        std::fs::write(&toml_path, toml).expect("write toml");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        assert!(repository.open_for_update("demo").is_err());
+        assert!(
+            repository
+                .save_credentials("demo", renewed_config("uncommitted"))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(json_path).expect("read JSON"),
+            json
+        );
+        assert_eq!(
+            std::fs::read_to_string(toml_path).expect("read TOML"),
+            toml
+        );
         assert!(repository.list().next().is_none());
     }
 
-    #[test]
-    fn rejects_missing_and_path_traversal_names() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejects_missing_and_path_traversal_names() {
         let directory = TempDir::new().expect("temporary directory");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        assert!(repository.open_for_update("missing").is_err());
-        assert!(repository.open_for_update("../demo").is_err());
+        let path = directory.path().join("demo.json");
+        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","access_token":"original"}}"#;
+        std::fs::write(&path, original).expect("write config");
+        let subdirectory = directory.path().join("profiles");
+        std::fs::create_dir(&subdirectory).expect("create repository");
+        let repository = ConfigDir::new(subdirectory);
+        for name in ["missing", "../demo"] {
+            assert!(
+                repository
+                    .save_credentials(name, renewed_config("uncommitted"))
+                    .await
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read config"),
+            original
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -688,16 +708,12 @@ mod tests {
                 "binding": {"client_id": "old", "legacy": "remove", "future": "keep-binding-field"},
                 "future": {"keep": true}}
         });
-        let mut readable = original.clone();
-        readable.as_object_mut().expect("object").remove("driver");
-        std::fs::write(&path, serde_json::to_vec(&readable).expect("encode"))
-            .expect("write config");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
         std::fs::write(&path, serde_json::to_vec(&original).expect("encode"))
-            .expect("add unknown driver");
-        record
-            .save_credentials(renewed_config("replacement-access"))
+            .expect("write config");
+        let repository: &dyn ConfigRepository =
+            &ConfigDir::new(directory.path().to_path_buf());
+        repository
+            .save_credentials("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
         let actual: serde_json::Value = serde_json::from_str(
@@ -721,18 +737,17 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn rejects_hard_links_added_after_load() {
+    async fn rejects_hard_linked_configurations() {
         let directory = TempDir::new().expect("directory");
         let original = directory.path().join("demo.json");
         let alias = directory.path().join("alias.json");
         let config = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","refresh_token":"original"}}"#;
         std::fs::write(&original, config).expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
-        std::fs::hard_link(&original, &alias).expect("hard link after load");
+        std::fs::hard_link(&original, &alias).expect("hard link");
         assert!(
-            record
-                .save_credentials(renewed_config("uncommitted"))
+            repository
+                .save_credentials("demo", renewed_config("uncommitted"))
                 .await
                 .is_err()
         );
@@ -753,15 +768,14 @@ mod tests {
         std::fs::write(&path, "path = '/mnt/demo'\nlabel = 'untouched'\nwritten_at = 2025-01-20T06:00:00Z\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n[storage.future]\nkeep = true\n")
             .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
         std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .expect("open file")
             .write_all(b"[driver]\ntype = 'host-extension'\ncache = 9\n")
             .expect("add unknown driver");
-        record
-            .save_credentials(renewed_config("replacement-access"))
+        repository
+            .save_credentials("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
         let actual: toml::Value = toml::from_str(
@@ -787,16 +801,14 @@ mod tests {
             std::fs::write(&path, "path: /mnt/demo\nlabel: untouched\nstorage:\n  type: onedrive\n  root: /\n  endpoint: https://graph.microsoft.com/v1.0\n  access_token: old\n  future: {keep: true, 7: 'numeric key'}\n")
                 .expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
-            let record =
-                repository.open_for_update("demo").expect("open record");
             std::fs::OpenOptions::new()
                 .append(true)
                 .open(&path)
                 .expect("open file")
                 .write_all(b"driver:\n  type: host-extension\n  cache: 9\n")
                 .expect("add unknown driver");
-            record
-                .save_credentials(renewed_config("replacement-access"))
+            repository
+                .save_credentials("demo", renewed_config("replacement-access"))
                 .await
                 .expect("save credentials");
             let actual: serde_yaml::Value = serde_yaml::from_str(
@@ -828,17 +840,11 @@ mod tests {
     async fn failed_save_does_not_replace_existing_config() {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.json");
-        std::fs::write(
-            &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
-        )
-        .expect("write config");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        let record = repository.open_for_update("demo").expect("open record");
         std::fs::write(&path, "invalid sentinel-secret")
-            .expect("invalidate config");
-        let error = record
-            .save_credentials(renewed_config("replacement-access"))
+            .expect("write invalid config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let error = repository
+            .save_credentials("demo", renewed_config("replacement-access"))
             .await
             .expect_err("save fails");
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));

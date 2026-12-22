@@ -1,7 +1,10 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf};
+
+use async_trait::async_trait;
 
 use crate::domain::{
     Config, ConfigLookupError, ConfigRepository, CredentialUpdate,
+    SaveCredentialsError,
 };
 
 mod config_file;
@@ -10,7 +13,7 @@ mod config_format;
 use config_file::ConfigFile;
 use config_format::ConfigFormat;
 
-/// Reads named configuration files from a directory.
+/// Stores named configurations in a directory.
 #[derive(Debug, Clone)]
 pub struct ConfigDir {
     path: PathBuf,
@@ -21,25 +24,9 @@ impl ConfigDir {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
-
-    /// Opens a named configuration for credential edits.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the name is missing, ambiguous, or unreadable.
-    pub fn open_for_update(
-        &self,
-        name: &str,
-    ) -> Result<ConfigEdit, ConfigLookupError> {
-        let file = Self::resolve(self.named_path(name)?)?;
-        let config = Self::read(&file)?;
-        Ok(ConfigEdit {
-            config,
-            file: Arc::new(file),
-        })
-    }
 }
 
+#[async_trait(?Send)]
 impl ConfigRepository for ConfigDir {
     fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
         Box::new(self.entries().into_values().flatten().filter_map(|path| {
@@ -49,6 +36,24 @@ impl ConfigRepository for ConfigDir {
 
     fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
         Self::read(&Self::resolve(self.named_path(name)?)?)
+    }
+
+    async fn save_credentials(
+        &self,
+        name: &str,
+        update: CredentialUpdate,
+    ) -> Result<(), SaveCredentialsError> {
+        let repository = self.clone();
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            repository
+                .named_path(&name)
+                .and_then(Self::resolve)
+                .map_err(|_| SaveCredentialsError)?
+                .patch(update)
+        })
+        .await
+        .map_err(|_| SaveCredentialsError)?
     }
 }
 
@@ -114,49 +119,6 @@ impl ConfigDir {
     }
 }
 
-/// Saved settings and a handle for updating their credentials.
-pub struct ConfigEdit {
-    config: Config,
-    file: Arc<ConfigFile>,
-}
-
-impl std::fmt::Debug for ConfigEdit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConfigEdit")
-            .field("name", &self.config.mount.name)
-            .finish_non_exhaustive()
-    }
-}
-
-impl ConfigEdit {
-    /// Borrows the settings read when this edit handle was opened.
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
-    /// Writes credential fields without locking the record.
-    ///
-    /// Concurrent saves are not ordered, and update generations are not checked.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration cannot be read, patched, or replaced.
-    pub async fn save_credentials(
-        &self,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
-        let file = Arc::clone(&self.file);
-        tokio::task::spawn_blocking(move || file.patch(update))
-            .await
-            .map_err(|_| SaveCredentialsError)?
-    }
-}
-
-/// The credential edits could not be saved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("could not save the latest credential configuration")]
-pub struct SaveCredentialsError;
-
 /// Returns the default configuration directory for the application.
 fn default_config_dir() -> PathBuf {
     match dirs::config_local_dir() {
@@ -178,7 +140,7 @@ mod tests {
     use tracing_test::traced_test;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn listing_returns_full_config_without_taking_the_record_lock() {
+    async fn listing_returns_full_config() {
         use crate::test_utils::mocks::NoOpDriverConfig;
 
         let directory = tempfile::TempDir::new().expect("temporary directory");
@@ -194,11 +156,7 @@ mod tests {
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let listed = repository.list().next().expect("listed config");
         let found = repository.find("drive").expect("named lookup");
-        let editable = repository
-            .open_for_update("drive")
-            .expect("open for update");
         assert_eq!(found.mount.name, "drive");
-        assert_eq!(editable.config().mount.name, "drive");
         assert_eq!(listed.mount.name, "drive");
         assert_eq!(listed.mount.path, Path::new("/mnt/drive"));
         assert_eq!(
@@ -209,7 +167,6 @@ mod tests {
             listed.mount.storage.create_connector(listed.mount.name).connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
         ));
-        assert!(!directory.path().join("drive.json.anymount.lock").exists());
     }
 
     #[tokio::test(flavor = "current_thread")]
