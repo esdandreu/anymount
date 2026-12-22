@@ -88,7 +88,8 @@ stateDiagram-v2
     For example, on Windows the Cloud Filter driver is not running and there are
     no callbacks for filesystem events.
 
-
+Use a saved configuration in only one active session at a time; concurrent reuse
+is not coordinated.
 
 ## Architecture
 
@@ -124,21 +125,10 @@ flowchart TD
         driver --> connector["Create a StorageConnector from StorageConfig"]
         connector --> storage["Connect to get a live Storage"]
         storage --> register["Driver registers the mount at the configured path"]
-        register --> result["Return Box<dyn Mount> to the app"]
     end
+
+    mounting --> result["Mount"]
 ```
-
-The TUI follows this flow; the CLI's `connect` command does not yet mount.
-An app calls `mount(&Config)` once per selected configuration and keeps each
-successful `Mount` handle. `list()` and `find()` return full settings, including
-credentials, without locking. Use a saved configuration in only one active
-session at a time; concurrent reuse is not coordinated.
-
-A [`Mount`](crates/anymount/src/domain/mount.rs) is a lifecycle handle. Use
-`name()`, `root()`, and `is_connected()` to inspect it, `disconnect()` to stop
-the connection, and `unregister()` to request removal of the mount. Whether
-`connect()` can reconnect an existing handle depends on the driver; Windows and
-FUSE require a new mount after disconnecting. File I/O is not part of `Mount`.
 
 Storage implementations return directory entries through the domain `DirEntry`
 trait. Each storage implementation defines its own entry type.
