@@ -317,13 +317,14 @@ impl BlockingStorage {
                 kind: "native",
                 message: error.to_string(),
             })?;
+        let worker = StorageWorker(Some(worker));
         ready.recv().map_err(|error| ConnectStorageError::Failed {
             kind: "native",
             message: error.to_string(),
         })??;
         Ok(Self {
             requests,
-            _worker: StorageWorker(Some(worker)),
+            _worker: worker,
         })
     }
     pub fn read_dir(
@@ -423,9 +424,13 @@ impl BlockingStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::{
-        GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
-        MockStorage, TestDirEntry,
+    use crate::{
+        ConfigLookupError, ConfigRepository,
+        config_repositories::ConfigDir,
+        test_utils::mocks::{
+            GatedDropConnector, GatedDropStorage, GatedReadStorage,
+            LocalTaskStorageConnector, MockStorage, TestDirEntry,
+        },
     };
     use std::sync::{
         Arc,
@@ -433,6 +438,51 @@ mod tests {
     };
     use std::time::Duration;
     use std::time::SystemTime;
+
+    #[test]
+    fn failed_startup_releases_record_before_returning() {
+        let directory = tempfile::tempdir().expect("configuration directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let worker_repository = repository.clone();
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (finished, finished_rx) = mpsc::channel();
+        let open_thread = std::thread::spawn(move || {
+            let error = BlockingStorage::open(move || {
+                Box::new(GatedDropConnector {
+                    record: worker_repository
+                        .find("drive")
+                        .expect("own record"),
+                    entered,
+                    release: release_rx,
+                })
+            })
+            .err();
+            let _ = finished.send(error);
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker enters connector destructor");
+        let lookup = repository.find("drive");
+        let early = finished_rx.recv_timeout(Duration::from_millis(100));
+        release.send(()).expect("release connector destructor");
+        assert!(matches!(lookup, Err(ConfigLookupError::Busy)));
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(matches!(
+            finished_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("startup reports the connection error"),
+            Some(ConnectStorageError::NotAuthenticated { kind: "test" })
+        ));
+        assert!(repository.find("drive").is_ok());
+        open_thread.join().expect("join startup caller");
+    }
 
     #[test]
     fn drop_waits_for_worker_storage_destructor() {
