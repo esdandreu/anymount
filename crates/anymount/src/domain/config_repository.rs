@@ -1,12 +1,15 @@
 use super::Config;
 
 pub trait ConfigRepository {
-    type Record: AsRef<Config>;
-
-    /// Lists saved settings, including credentials, without locking records.
+    /// Lists saved settings, including credentials.
     fn list(&self) -> Box<dyn Iterator<Item = Config> + '_>;
 
-    fn find(&self, name: &str) -> Result<Self::Record, ConfigLookupError>;
+    /// Reads the saved settings for a named configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing, ambiguous, or invalid settings.
+    fn find(&self, name: &str) -> Result<Config, ConfigLookupError>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -15,8 +18,4 @@ pub enum ConfigLookupError {
     NotFound { name: String },
     #[error("configuration is invalid")]
     Invalid,
-    #[error("configuration is already owned by another session")]
-    Busy,
-    #[error("configuration ownership could not be established")]
-    Unavailable,
 }

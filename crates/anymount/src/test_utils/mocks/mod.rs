@@ -1,10 +1,8 @@
 mod bytes_writer;
 mod cannot_connect_storage_config;
-mod connecting_driver;
 mod counting_writer;
 mod empty_storage_config;
 mod fake_writer;
-mod gated_drop_connector;
 mod gated_drop_storage;
 mod gated_read_storage;
 mod local_task_storage_connector;
@@ -22,7 +20,6 @@ pub use cannot_connect_storage_config::CannotConnectStorageConfig;
 pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;
 pub use fake_writer::FakeWriter;
-pub use gated_drop_connector::GatedDropConnector;
 pub use gated_drop_storage::GatedDropStorage;
 pub use gated_read_storage::GatedReadStorage;
 pub use local_task_storage_connector::LocalTaskStorageConnector;

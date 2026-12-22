@@ -11,7 +11,7 @@ use futures::{Stream, io::AsyncWrite};
 
 use async_trait::async_trait;
 
-use super::{Authorization, AuthorizationError, DirEntry};
+use super::{Authorization, DirEntry};
 
 /// Opens storage handles that share a record's live provider state.
 ///
@@ -52,9 +52,6 @@ pub trait StorageConnector {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectStorageError {
-    #[error("mount requires a credential persistence owner")]
-    CredentialPersistenceRequired,
-
     #[error("{kind} storage is not authenticated")]
     NotAuthenticated { kind: &'static str },
 
@@ -145,9 +142,6 @@ impl<T: Storage + ?Sized> Storage for Box<T> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadDirError {
-    #[error(transparent)]
-    Authorization(#[from] AuthorizationError),
-
     #[error("invalid storage path")]
     InvalidPath(#[from] InvalidStoragePath),
 
@@ -188,9 +182,6 @@ impl From<std::io::Error> for ReadDirError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadFileAtError {
-    #[error(transparent)]
-    Authorization(#[from] AuthorizationError),
-
     #[error("invalid storage path")]
     InvalidPath(#[from] InvalidStoragePath),
 

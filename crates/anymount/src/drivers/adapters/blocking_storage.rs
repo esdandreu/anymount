@@ -3,7 +3,8 @@ use crate::domain::{
     ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
 use futures::{
-    Sink, SinkExt, StreamExt, io::AsyncWrite, stream::FuturesUnordered,
+    Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
+    stream::FuturesUnordered,
 };
 use std::{
     io::{self, Write},
@@ -110,24 +111,6 @@ async fn handle_request(storage: &dyn Storage, request: Request) {
             let _ = writer.sender.send(RangeResponse::Done(result)).await;
         }
     }
-}
-
-async fn serve_requests(
-    storage: &dyn Storage,
-    receiver: &mut tokio::sync::mpsc::Receiver<Request>,
-) {
-    const MAX_ACTIVE_REQUESTS: usize = 4;
-    let mut active = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            _ = active.next(), if !active.is_empty() => {}
-            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
-                let Some(request) = request else { break };
-                active.push(handle_request(storage, request));
-            }
-        }
-    }
-    while active.next().await.is_some() {}
 }
 
 enum RangeResponse {
@@ -254,23 +237,32 @@ impl BlockingStorage {
         .map_err(MountError::from)
     }
 
+    fn open(
+        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
+    ) -> Result<Self, ConnectStorageError> {
+        Self::start(move || Box::pin(async move { open().connect().await }))
+    }
+
     #[cfg(test)]
     pub fn from_factory<
-        T: Storage + 'static,
+        T: crate::domain::Storage + 'static,
         F: FnOnce() -> T + Send + 'static,
     >(
         factory: F,
     ) -> Result<Self, ConnectStorageError> {
-        Self::open(move || {
-            Box::new(crate::test_utils::mocks::LocalTaskStorageConnector::new(
-                factory(),
-            ))
+        Self::start(move || {
+            Box::pin(async move { Ok(Box::new(factory()) as Box<dyn Storage>) })
         })
     }
 
-    fn open(
-        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
-    ) -> Result<Self, ConnectStorageError> {
+    fn start<F>(factory: F) -> Result<Self, ConnectStorageError>
+    where
+        F: FnOnce() -> LocalBoxFuture<
+                'static,
+                Result<Box<dyn Storage>, ConnectStorageError>,
+            > + Send
+            + 'static,
+    {
         let (requests, mut receiver) = tokio::sync::mpsc::channel(16);
         let (started, ready) = mpsc::sync_channel(1);
         let worker = std::thread::Builder::new()
@@ -293,38 +285,42 @@ impl BlockingStorage {
                         }
                     };
                 let local = tokio::task::LocalSet::new();
-                let connector = local.block_on(&runtime, async move {
-                    let connector = open();
-                    match connector.connect().await {
+                local.block_on(&runtime, async move {
+                    let storage = match factory().await {
                         Ok(storage) => {
                             let _ = started.send(Ok(()));
-                            serve_requests(storage.as_ref(), &mut receiver)
-                                .await;
+                            storage
                         }
                         Err(error) => {
                             let _ = started.send(Err(error));
+                            return;
+                        }
+                    };
+                    const MAX_ACTIVE_REQUESTS: usize = 4;
+                    let mut active = FuturesUnordered::new();
+                    loop {
+                        tokio::select! {
+                            _ = active.next(), if !active.is_empty() => {}
+                            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
+                                let Some(request) = request else { break };
+                                active.push(handle_request(storage.as_ref(), request));
+                            }
                         }
                     }
-                    if let Some(authorization) = connector.authorization() {
-                        authorization.settle_renewal().await;
-                    }
-                    connector
+                    while active.next().await.is_some() {}
                 });
-                drop(local);
-                drop(connector);
             })
             .map_err(|error| ConnectStorageError::Failed {
                 kind: "native",
                 message: error.to_string(),
             })?;
-        let worker = StorageWorker(Some(worker));
         ready.recv().map_err(|error| ConnectStorageError::Failed {
             kind: "native",
             message: error.to_string(),
         })??;
         Ok(Self {
             requests,
-            _worker: worker,
+            _worker: StorageWorker(Some(worker)),
         })
     }
     pub fn read_dir(
@@ -424,13 +420,9 @@ impl BlockingStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        ConfigLookupError, ConfigRepository,
-        config_repositories::ConfigDir,
-        test_utils::mocks::{
-            GatedDropConnector, GatedDropStorage, GatedReadStorage,
-            LocalTaskStorageConnector, MockStorage, TestDirEntry,
-        },
+    use crate::test_utils::mocks::{
+        GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
+        MockStorage, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -438,51 +430,6 @@ mod tests {
     };
     use std::time::Duration;
     use std::time::SystemTime;
-
-    #[test]
-    fn failed_startup_releases_record_before_returning() {
-        let directory = tempfile::tempdir().expect("configuration directory");
-        std::fs::write(
-            directory.path().join("drive.json"),
-            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
-        )
-        .expect("write config");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        let worker_repository = repository.clone();
-        let (entered, entered_rx) = mpsc::channel();
-        let (release, release_rx) = mpsc::channel();
-        let (finished, finished_rx) = mpsc::channel();
-        let open_thread = std::thread::spawn(move || {
-            let error = BlockingStorage::open(move || {
-                Box::new(GatedDropConnector {
-                    record: worker_repository
-                        .find("drive")
-                        .expect("own record"),
-                    entered,
-                    release: release_rx,
-                })
-            })
-            .err();
-            let _ = finished.send(error);
-        });
-
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("worker enters connector destructor");
-        let lookup = repository.find("drive");
-        let early = finished_rx.recv_timeout(Duration::from_millis(100));
-        release.send(()).expect("release connector destructor");
-        assert!(matches!(lookup, Err(ConfigLookupError::Busy)));
-        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
-        assert!(matches!(
-            finished_rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("startup reports the connection error"),
-            Some(ConnectStorageError::NotAuthenticated { kind: "test" })
-        ));
-        assert!(repository.find("drive").is_ok());
-        open_thread.join().expect("join startup caller");
-    }
 
     #[test]
     fn drop_waits_for_worker_storage_destructor() {

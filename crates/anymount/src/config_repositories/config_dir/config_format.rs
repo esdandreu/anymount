@@ -2,9 +2,8 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
-use super::config_file::ReadConfigError;
+use super::read_config::ReadConfigError;
 
-#[derive(Clone, Copy, Debug)]
 pub enum ConfigFormat {
     Toml,
     Json,

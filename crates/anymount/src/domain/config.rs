@@ -1,8 +1,7 @@
 use std::path::PathBuf;
 
 use super::{
-    AuthStorageError, AuthorizationError, DriverConfig, StartedAuthorization,
-    StorageConnector,
+    AuthStorageError, DriverConfig, StartedAuthorization, StorageConnector,
 };
 
 pub struct Config {
@@ -32,10 +31,6 @@ pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
         self: Box<Self>,
     ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
         Err(AuthStorageError::NotImplemented { kind: self.kind() })
-    }
-
-    fn validate(&self) -> Result<(), AuthorizationError> {
-        Ok(())
     }
 
     fn kind(&self) -> &'static str {

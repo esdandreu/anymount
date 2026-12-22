@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::app::MountConfig;
-use anymount::{ConfigRepository, LoadedConfig, domain::Mount};
+use anymount::{ConfigRepository, domain::Mount, mount};
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -32,9 +32,7 @@ impl<R> AnymountMountService<R> {
 }
 
 #[async_trait(?Send)]
-impl<R: ConfigRepository<Record = LoadedConfig>> MountService
-    for AnymountMountService<R>
-{
+impl<R: ConfigRepository> MountService for AnymountMountService<R> {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
         let mut mounts: Vec<_> = self
             .repository
@@ -63,12 +61,12 @@ impl<R: ConfigRepository<Record = LoadedConfig>> MountService
                 "mount '{name}' is already owned by this TUI session"
             ));
         }
-        let record = self.repository.find(name)?;
-        let mount = record.mount().await?;
-        let config = &record.as_ref().mount;
+        let config = self.repository.find(name)?;
+        let mount = mount(&config).await?;
+        let config = config.mount;
         let config = MountConfig {
-            name: config.name.clone(),
-            path: config.path.clone(),
+            name: config.name,
+            path: config.path,
             storage_type: config.storage.kind().to_owned(),
             is_connected: true,
         };
@@ -120,7 +118,7 @@ mod tests {
 
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
-        Config, ConfigLookupError, ConfigRepository, LoadedConfig, MountError,
+        Config, ConfigLookupError, ConfigRepository, MountError,
         domain::{
             ConnectStorageError, Mount, MountConfig,
             MountError as DriverMountError,
@@ -179,7 +177,7 @@ mod tests {
         ));
     }
 
-    fn workspace_repository() -> impl ConfigRepository<Record = LoadedConfig> {
+    fn workspace_repository() -> impl ConfigRepository {
         TestCatalog::new(vec![("workspace", "/workspace")]).repository()
     }
 
@@ -199,9 +197,7 @@ mod tests {
             })
         }
 
-        fn repository(
-            self: &Arc<Self>,
-        ) -> impl ConfigRepository<Record = LoadedConfig> + use<> {
+        fn repository(self: &Arc<Self>) -> impl ConfigRepository + use<> {
             let list = Arc::clone(self);
             let lookup = Arc::clone(self);
             MockConfigRepository(
@@ -229,8 +225,7 @@ mod tests {
                         return Err(not_found());
                     }
                     *lookup.last_path.lock().expect("lookup path") = Some(path);
-                    LoadedConfig::new(config(name, path), name.to_owned())
-                        .map_err(|_| ConfigLookupError::Invalid)
+                    Ok(config(name, path))
                 },
             )
         }
