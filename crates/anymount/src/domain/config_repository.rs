@@ -1,7 +1,7 @@
 use super::Config;
 
 pub trait ConfigRepository {
-    type Record;
+    type Record: AsRef<Config>;
 
     /// Lists saved settings, including credentials, without locking records.
     fn list(&self) -> Box<dyn Iterator<Item = Config> + '_>;

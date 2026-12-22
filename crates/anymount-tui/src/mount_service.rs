@@ -65,7 +65,7 @@ impl<R: ConfigRepository<Record = LoadedConfig>> MountService
         }
         let record = self.repository.find(name)?;
         let mount = record.mount().await?;
-        let config = &record.config().mount;
+        let config = &record.as_ref().mount;
         let config = MountConfig {
             name: config.name.clone(),
             path: config.path.clone(),

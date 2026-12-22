@@ -44,6 +44,12 @@ impl fmt::Debug for LoadedConfig {
     }
 }
 
+impl AsRef<Config> for LoadedConfig {
+    fn as_ref(&self) -> &Config {
+        &self.config
+    }
+}
+
 impl LoadedConfig {
     pub fn new(
         config: Config,
@@ -68,11 +74,6 @@ impl LoadedConfig {
             lease: Some(lease),
             ..Self::new(config, identity)?
         })
-    }
-
-    /// Borrows the saved settings for this record opening.
-    pub fn config(&self) -> &Config {
-        &self.config
     }
 
     /// Opens the connector locally for standalone sign-in.

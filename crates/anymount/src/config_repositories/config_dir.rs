@@ -490,7 +490,7 @@ storage:
         assert!(matches!(second.find("alias"), Err(ConfigLookupError::Busy)));
         drop(connector);
         let alias = second.find("alias").expect("reacquire through alias");
-        assert_eq!(alias.config().mount.name, "alias");
+        assert_eq!(alias.as_ref().mount.name, "alias");
         assert!(matches!(first.find("drive"), Err(ConfigLookupError::Busy)));
         drop(alias);
         assert!(first.find("drive").is_ok());
