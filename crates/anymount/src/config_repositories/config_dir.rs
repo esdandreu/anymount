@@ -3,8 +3,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 use async_trait::async_trait;
 
 use crate::domain::{
-    Config, ConfigLookupError, ConfigRepository, CredentialUpdate,
-    SaveCredentialsError,
+    Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
+    ConfigUpdateError,
 };
 
 mod config_file;
@@ -38,22 +38,22 @@ impl ConfigRepository for ConfigDir {
         Self::read(&Self::resolve(self.named_path(name)?)?)
     }
 
-    async fn save_credentials(
+    async fn update(
         &self,
         name: &str,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
+        update: ConfigUpdate,
+    ) -> Result<(), ConfigUpdateError> {
         let repository = self.clone();
         let name = name.to_owned();
         tokio::task::spawn_blocking(move || {
             repository
                 .named_path(&name)
                 .and_then(Self::resolve)
-                .map_err(|_| SaveCredentialsError)?
+                .map_err(|_| ConfigUpdateError)?
                 .patch(update)
         })
         .await
-        .map_err(|_| SaveCredentialsError)?
+        .map_err(|_| ConfigUpdateError)?
     }
 }
 

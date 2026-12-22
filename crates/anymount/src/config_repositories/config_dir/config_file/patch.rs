@@ -14,54 +14,50 @@ use windows::Win32::{
 };
 
 use super::{ConfigFile, ConfigFormat};
-use crate::domain::{CredentialEdit, CredentialUpdate, SaveCredentialsError};
+use crate::domain::{
+    ConfigUpdate, ConfigUpdateError, CredentialEdit, CredentialUpdate,
+    StorageUpdate,
+};
 
 impl ConfigFile {
-    pub fn patch(
-        &self,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
+    pub fn patch(&self, update: ConfigUpdate) -> Result<(), ConfigUpdateError> {
         // Do not follow an alias that changed after resolution.
-        if self
-            .entry
-            .canonicalize()
-            .map_err(|_| SaveCredentialsError)?
+        if self.entry.canonicalize().map_err(|_| ConfigUpdateError)?
             != self.target
         {
-            return Err(SaveCredentialsError);
+            return Err(ConfigUpdateError);
         }
-        let repository = self.entry.parent().ok_or(SaveCredentialsError)?;
-        let directory = self.target.parent().ok_or(SaveCredentialsError)?;
+        let repository = self.entry.parent().ok_or(ConfigUpdateError)?;
+        let directory = self.target.parent().ok_or(ConfigUpdateError)?;
         let owners: &[&std::path::Path] = if directory == repository {
             &[repository]
         } else {
             &[repository, directory]
         };
-        let contents = self
-            .contents(owners, true)
-            .map_err(|_| SaveCredentialsError)?;
-        let replacement = replace_storage(self.format, &contents, update)?;
+        let contents =
+            self.contents(owners, true).map_err(|_| ConfigUpdateError)?;
+        let replacement = patch_document(self.format, &contents, update)?;
         #[cfg(unix)]
         let mut temporary = tempfile::NamedTempFile::new_in(directory)
-            .map_err(|_| SaveCredentialsError)?;
+            .map_err(|_| ConfigUpdateError)?;
         #[cfg(windows)]
         let mut temporary = secure_windows_temp(&self.target, directory)
-            .map_err(|_| SaveCredentialsError)?;
+            .map_err(|_| ConfigUpdateError)?;
         temporary
             .write_all(replacement.as_bytes())
-            .map_err(|_| SaveCredentialsError)?;
+            .map_err(|_| ConfigUpdateError)?;
         temporary
             .as_file()
             .sync_all()
-            .map_err(|_| SaveCredentialsError)?;
+            .map_err(|_| ConfigUpdateError)?;
         #[cfg(unix)]
         let parent =
-            std::fs::File::open(directory).map_err(|_| SaveCredentialsError)?;
+            std::fs::File::open(directory).map_err(|_| ConfigUpdateError)?;
         temporary
             .persist(&self.target)
-            .map_err(|_| SaveCredentialsError)?;
+            .map_err(|_| ConfigUpdateError)?;
         #[cfg(unix)]
-        sync_directory(&parent).map_err(|_| SaveCredentialsError)?;
+        sync_directory(&parent).map_err(|_| ConfigUpdateError)?;
         Ok(())
     }
 }
@@ -247,56 +243,67 @@ fn secure_windows_temp(
     Ok(temporary)
 }
 
-fn replace_storage(
+fn patch_document(
     format: ConfigFormat,
     contents: &str,
-    update: CredentialUpdate,
-) -> Result<String, SaveCredentialsError> {
+    update: ConfigUpdate,
+) -> Result<String, ConfigUpdateError> {
     match format {
         ConfigFormat::Json => {
             let mut document: serde_json::Value =
                 serde_json::from_str(contents)
-                    .map_err(|_| SaveCredentialsError)?;
-            StorageNode::Json(
-                document.get_mut("storage").ok_or(SaveCredentialsError)?,
-            )
-            .apply(update)?;
+                    .map_err(|_| ConfigUpdateError)?;
+            ConfigNode::Json(&mut document).apply(update)?;
             serde_json::to_string_pretty(&document)
-                .map_err(|_| SaveCredentialsError)
+                .map_err(|_| ConfigUpdateError)
         }
         ConfigFormat::Toml => {
             let mut document: toml::Value =
-                toml::from_str(contents).map_err(|_| SaveCredentialsError)?;
-            StorageNode::Toml(
-                document.get_mut("storage").ok_or(SaveCredentialsError)?,
-            )
-            .apply(update)?;
-            toml::to_string_pretty(&document).map_err(|_| SaveCredentialsError)
+                toml::from_str(contents).map_err(|_| ConfigUpdateError)?;
+            ConfigNode::Toml(&mut document).apply(update)?;
+            toml::to_string_pretty(&document).map_err(|_| ConfigUpdateError)
         }
         ConfigFormat::Yaml => {
             let mut document: serde_yaml::Value =
                 serde_yaml::from_str(contents)
-                    .map_err(|_| SaveCredentialsError)?;
-            StorageNode::Yaml(
-                document.get_mut("storage").ok_or(SaveCredentialsError)?,
-            )
-            .apply(update)?;
-            serde_yaml::to_string(&document).map_err(|_| SaveCredentialsError)
+                    .map_err(|_| ConfigUpdateError)?;
+            ConfigNode::Yaml(&mut document).apply(update)?;
+            serde_yaml::to_string(&document).map_err(|_| ConfigUpdateError)
         }
     }
 }
 
-enum StorageNode<'a> {
+enum ConfigNode<'a> {
     Json(&'a mut serde_json::Value),
     Toml(&'a mut toml::Value),
     Yaml(&'a mut serde_yaml::Value),
 }
 
-impl StorageNode<'_> {
-    fn apply(
+impl ConfigNode<'_> {
+    fn apply(&mut self, update: ConfigUpdate) -> Result<(), ConfigUpdateError> {
+        if update.path.is_none() && update.storage.is_none() {
+            return Err(ConfigUpdateError);
+        }
+        if let Some(path) = update.path {
+            let path = path
+                .into_os_string()
+                .into_string()
+                .map_err(|_| ConfigUpdateError)?;
+            self.edit(&["path"], Some(path.into()))?;
+        }
+        match update.storage {
+            Some(StorageUpdate::Credentials(update)) => self
+                .child("storage", false)?
+                .ok_or(ConfigUpdateError)?
+                .apply_credentials(update),
+            None => Ok(()),
+        }
+    }
+
+    fn apply_credentials(
         &mut self,
         update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
+    ) -> Result<(), ConfigUpdateError> {
         let provider = match self {
             Self::Json(node) => {
                 node.get("type").and_then(serde_json::Value::as_str)
@@ -307,11 +314,11 @@ impl StorageNode<'_> {
             }
         };
         if provider != Some(update.storage_type) {
-            return Err(SaveCredentialsError);
+            return Err(ConfigUpdateError);
         }
         for CredentialEdit { path, value } in update.fields {
             if path.is_empty() || path[0] == "type" {
-                return Err(SaveCredentialsError);
+                return Err(ConfigUpdateError);
             }
             self.edit(path, value)?;
         }
@@ -322,8 +329,8 @@ impl StorageNode<'_> {
         &mut self,
         path: &[&str],
         value: Option<serde_json::Value>,
-    ) -> Result<(), SaveCredentialsError> {
-        let (&key, tail) = path.split_first().ok_or(SaveCredentialsError)?;
+    ) -> Result<(), ConfigUpdateError> {
+        let (&key, tail) = path.split_first().ok_or(ConfigUpdateError)?;
         if !tail.is_empty() {
             if let Some(mut child) = self.child(key, value.is_some())? {
                 child.edit(tail, value)?;
@@ -332,7 +339,7 @@ impl StorageNode<'_> {
         }
         match self {
             Self::Json(node) => {
-                let map = node.as_object_mut().ok_or(SaveCredentialsError)?;
+                let map = node.as_object_mut().ok_or(ConfigUpdateError)?;
                 if let Some(value) = value {
                     map.insert(key.into(), value);
                 } else {
@@ -340,24 +347,24 @@ impl StorageNode<'_> {
                 }
             }
             Self::Toml(node) => {
-                let map = node.as_table_mut().ok_or(SaveCredentialsError)?;
+                let map = node.as_table_mut().ok_or(ConfigUpdateError)?;
                 if let Some(value) = value {
                     map.insert(
                         key.into(),
                         toml::Value::try_from(value)
-                            .map_err(|_| SaveCredentialsError)?,
+                            .map_err(|_| ConfigUpdateError)?,
                     );
                 } else {
                     map.remove(key);
                 }
             }
             Self::Yaml(node) => {
-                let map = node.as_mapping_mut().ok_or(SaveCredentialsError)?;
+                let map = node.as_mapping_mut().ok_or(ConfigUpdateError)?;
                 if let Some(value) = value {
                     map.insert(
                         key.into(),
                         serde_yaml::to_value(value)
-                            .map_err(|_| SaveCredentialsError)?,
+                            .map_err(|_| ConfigUpdateError)?,
                     );
                 } else {
                     map.remove(key);
@@ -371,26 +378,26 @@ impl StorageNode<'_> {
         &mut self,
         key: &str,
         create: bool,
-    ) -> Result<Option<StorageNode<'_>>, SaveCredentialsError> {
+    ) -> Result<Option<ConfigNode<'_>>, ConfigUpdateError> {
         match self {
             Self::Json(node) => {
-                let map = node.as_object_mut().ok_or(SaveCredentialsError)?;
+                let map = node.as_object_mut().ok_or(ConfigUpdateError)?;
                 if create {
                     let child =
                         map.entry(key).or_insert(serde_json::Value::Null);
                     if child.is_null() {
                         *child = serde_json::Value::Object(Default::default());
                     }
-                    Ok(Some(StorageNode::Json(child)))
+                    Ok(Some(ConfigNode::Json(child)))
                 } else {
                     Ok(map
                         .get_mut(key)
                         .filter(|child| !child.is_null())
-                        .map(StorageNode::Json))
+                        .map(ConfigNode::Json))
                 }
             }
             Self::Toml(node) => {
-                let map = node.as_table_mut().ok_or(SaveCredentialsError)?;
+                let map = node.as_table_mut().ok_or(ConfigUpdateError)?;
                 let child = if create {
                     Some(map.entry(key).or_insert_with(|| {
                         toml::Value::Table(Default::default())
@@ -398,10 +405,10 @@ impl StorageNode<'_> {
                 } else {
                     map.get_mut(key)
                 };
-                Ok(child.map(StorageNode::Toml))
+                Ok(child.map(ConfigNode::Toml))
             }
             Self::Yaml(node) => {
-                let map = node.as_mapping_mut().ok_or(SaveCredentialsError)?;
+                let map = node.as_mapping_mut().ok_or(ConfigUpdateError)?;
                 if create {
                     let child = map
                         .entry(key.into())
@@ -409,12 +416,12 @@ impl StorageNode<'_> {
                     if child.is_null() {
                         *child = serde_yaml::Value::Mapping(Default::default());
                     }
-                    Ok(Some(StorageNode::Yaml(child)))
+                    Ok(Some(ConfigNode::Yaml(child)))
                 } else {
                     Ok(map
                         .get_mut(key)
                         .filter(|child| !child.is_null())
-                        .map(StorageNode::Yaml))
+                        .map(ConfigNode::Yaml))
                 }
             }
         }
@@ -427,7 +434,7 @@ mod tests {
     use crate::{ConfigRepository, config_repositories::ConfigDir};
     use tempfile::TempDir;
 
-    fn renewed_config(access_token: &str) -> CredentialUpdate {
+    fn renewed_config(access_token: &str) -> ConfigUpdate {
         let fields = vec![
             CredentialEdit {
                 path: &["access_token"],
@@ -451,13 +458,14 @@ mod tests {
             storage_type: "onedrive",
             fields,
         }
+        .into()
     }
 
     #[test]
     fn json_null_is_distinct_from_explicit_removal() {
         let original =
             r#"{"storage":{"type":"test","keep":"old","remove":"old"}}"#;
-        let replacement = replace_storage(
+        let replacement = patch_document(
             ConfigFormat::Json,
             original,
             CredentialUpdate {
@@ -473,7 +481,8 @@ mod tests {
                         value: None,
                     },
                 ],
-            },
+            }
+            .into(),
         )
         .expect("patch JSON credentials");
         let saved: serde_json::Value =
@@ -593,7 +602,7 @@ mod tests {
 
         let repository = ConfigDir::new(directory.path().to_path_buf());
         repository
-            .save_credentials("demo", renewed_config("replacement-access"))
+            .update("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
         assert_eq!(windows_dacl(&path), expected);
@@ -625,7 +634,7 @@ mod tests {
 
         let repository = ConfigDir::new(directory.path().to_path_buf());
         repository
-            .save_credentials("demo", renewed_config("replacement-access"))
+            .update("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
         assert_eq!(windows_dacl(&path), expected);
@@ -656,7 +665,7 @@ mod tests {
         let repository = ConfigDir::new(directory.path().to_path_buf());
         assert!(
             repository
-                .save_credentials("demo", renewed_config("uncommitted"))
+                .update("demo", renewed_config("uncommitted"))
                 .await
                 .is_err()
         );
@@ -683,7 +692,7 @@ mod tests {
         for name in ["missing", "../demo"] {
             assert!(
                 repository
-                    .save_credentials(name, renewed_config("uncommitted"))
+                    .update(name, renewed_config("uncommitted"))
                     .await
                     .is_err()
             );
@@ -713,7 +722,7 @@ mod tests {
         let repository: &dyn ConfigRepository =
             &ConfigDir::new(directory.path().to_path_buf());
         repository
-            .save_credentials("demo", renewed_config("replacement-access"))
+            .update("demo", renewed_config("replacement-access"))
             .await
             .expect("save credentials");
         let actual: serde_json::Value = serde_json::from_str(
@@ -747,7 +756,7 @@ mod tests {
         std::fs::hard_link(&original, &alias).expect("hard link");
         assert!(
             repository
-                .save_credentials("demo", renewed_config("uncommitted"))
+                .update("demo", renewed_config("uncommitted"))
                 .await
                 .is_err()
         );
@@ -762,7 +771,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn saves_toml_preserving_mount_driver_and_unknown_fields() {
+    async fn updates_toml_path_and_credentials_preserving_driver_and_unknown_fields()
+     {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.toml");
         std::fs::write(&path, "path = '/mnt/demo'\nlabel = 'untouched'\nwritten_at = 2025-01-20T06:00:00Z\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n[storage.future]\nkeep = true\n")
@@ -774,15 +784,17 @@ mod tests {
             .expect("open file")
             .write_all(b"[driver]\ntype = 'host-extension'\ncache = 9\n")
             .expect("add unknown driver");
+        let mut update = renewed_config("replacement-access");
+        update.path = Some("/mnt/new".into());
         repository
-            .save_credentials("demo", renewed_config("replacement-access"))
+            .update("demo", update)
             .await
-            .expect("save credentials");
+            .expect("update config");
         let actual: toml::Value = toml::from_str(
             &std::fs::read_to_string(path).expect("read replacement"),
         )
         .expect("toml format retained");
-        assert_eq!(actual["path"].as_str(), Some("/mnt/demo"));
+        assert_eq!(actual["path"].as_str(), Some("/mnt/new"));
         assert_eq!(actual["label"].as_str(), Some("untouched"));
         assert!(actual["written_at"].as_datetime().is_some());
         assert_eq!(actual["driver"]["cache"].as_integer(), Some(9));
@@ -808,7 +820,7 @@ mod tests {
                 .write_all(b"driver:\n  type: host-extension\n  cache: 9\n")
                 .expect("add unknown driver");
             repository
-                .save_credentials("demo", renewed_config("replacement-access"))
+                .update("demo", renewed_config("replacement-access"))
                 .await
                 .expect("save credentials");
             let actual: serde_yaml::Value = serde_yaml::from_str(
@@ -837,6 +849,73 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn setting_path_alone_preserves_credentials_and_unknown_fields() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("demo.yaml");
+        std::fs::write(
+            &path,
+            "path: /mnt/demo\nstorage:\n  type: onedrive\n  refresh_token: original\n  extra: {7: retained}\n",
+        )
+        .expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let update = ConfigUpdate {
+            path: Some("/mnt/résumé".into()),
+            ..ConfigUpdate::default()
+        };
+        repository
+            .update("demo", update)
+            .await
+            .expect("update path");
+        let actual: serde_yaml::Value =
+            serde_yaml::from_slice(&std::fs::read(path).expect("read config"))
+                .expect("YAML");
+        assert_eq!(actual["path"], "/mnt/résumé");
+        assert_eq!(actual["storage"]["refresh_token"], "original");
+        assert_eq!(
+            actual["storage"]["extra"][serde_yaml::Value::from(7)],
+            "retained"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejects_empty_update_without_rewriting_the_file() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("demo.toml");
+        let original = "# retain this comment\npath = '/mnt/demo'\n[storage]\ntype = 'onedrive'\n";
+        std::fs::write(&path, original).expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+
+        assert!(
+            repository
+                .update("demo", ConfigUpdate::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read config"),
+            original
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn rejects_entire_update_when_credentials_target_a_different_provider()
+     {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("demo.json");
+        let original = r#"{"path":"/mnt/demo","storage":{"type":"another-provider","refresh_token":"original"}}"#;
+        std::fs::write(&path, original).expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let mut update = renewed_config("uncommitted");
+        update.path = Some("/mnt/new".into());
+
+        assert!(repository.update("demo", update).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read config"),
+            original
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn failed_save_does_not_replace_existing_config() {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.json");
@@ -844,7 +923,7 @@ mod tests {
             .expect("write invalid config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let error = repository
-            .save_credentials("demo", renewed_config("replacement-access"))
+            .update("demo", renewed_config("replacement-access"))
             .await
             .expect_err("save fails");
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));

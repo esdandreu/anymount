@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use async_trait::async_trait;
 
 use super::{Config, CredentialUpdate};
@@ -14,19 +16,47 @@ pub trait ConfigRepository {
     /// Returns an error for missing, ambiguous, or invalid settings.
     fn find(&self, name: &str) -> Result<Config, ConfigLookupError>;
 
-    /// Saves credential changes to the configuration currently named `name`.
+    /// Applies a partial update to the configuration currently named `name`.
     ///
-    /// The caller must not assume that `name` still refers to a record it read
-    /// earlier or that concurrent saves apply in order.
+    /// Omitted settings are unchanged. Changes in one update are applied
+    /// together. The name is resolved at update time; concurrent updates
+    /// need not apply in order.
     ///
     /// # Errors
     ///
-    /// Returns an error if the record cannot be identified or updated.
-    async fn save_credentials(
+    /// Returns an error for an empty update or if the record cannot be updated.
+    async fn update(
         &self,
         name: &str,
-        update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError>;
+        update: ConfigUpdate,
+    ) -> Result<(), ConfigUpdateError>;
+}
+
+/// Changes to a saved configuration. Omitted fields keep their current values.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct ConfigUpdate {
+    /// New mount path, without changing the saved configuration's name.
+    pub path: Option<PathBuf>,
+    /// Changes to the saved storage settings.
+    pub storage: Option<StorageUpdate>,
+}
+
+/// An edit to the saved storage settings.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StorageUpdate {
+    /// Changes credential fields without replacing the storage configuration.
+    Credentials(CredentialUpdate),
+}
+
+impl From<CredentialUpdate> for ConfigUpdate {
+    fn from(update: CredentialUpdate) -> Self {
+        Self {
+            storage: Some(StorageUpdate::Credentials(update)),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -37,7 +67,7 @@ pub enum ConfigLookupError {
     Invalid,
 }
 
-/// The credential changes could not be saved.
+/// The configuration could not be updated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("could not save configuration credentials")]
-pub struct SaveCredentialsError;
+#[error("could not update configuration")]
+pub struct ConfigUpdateError;

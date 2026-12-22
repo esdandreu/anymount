@@ -297,7 +297,7 @@ error_message = "writable"
         create_file_symlink(&target, &link);
         let repository = ConfigDir::new(directory.path().to_path_buf());
         repository
-            .save_credentials(
+            .update(
                 "drive",
                 CredentialUpdate {
                     generation: 1,
@@ -312,7 +312,8 @@ error_message = "writable"
                             value: Some("replacement-refresh".into()),
                         },
                     ],
-                },
+                }
+                .into(),
             )
             .await
             .expect("save credentials");
@@ -360,7 +361,7 @@ error_message = "writable"
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         repository
-            .save_credentials(
+            .update(
                 "demo",
                 CredentialUpdate {
                     generation: 1,
@@ -369,7 +370,8 @@ error_message = "writable"
                         path: &["access_token"],
                         value: Some("replacement-access".into()),
                     }],
-                },
+                }
+                .into(),
             )
             .await
             .expect("save credentials");

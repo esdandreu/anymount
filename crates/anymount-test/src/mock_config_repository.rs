@@ -1,6 +1,6 @@
 use anymount::{
-    Config, ConfigLookupError, ConfigRepository, SaveCredentialsError,
-    domain::CredentialUpdate,
+    Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
+    ConfigUpdateError,
 };
 use async_trait::async_trait;
 
@@ -23,11 +23,11 @@ where
         (self.1)(name)
     }
 
-    async fn save_credentials(
+    async fn update(
         &self,
         _name: &str,
-        _update: CredentialUpdate,
-    ) -> Result<(), SaveCredentialsError> {
-        Err(SaveCredentialsError)
+        _update: ConfigUpdate,
+    ) -> Result<(), ConfigUpdateError> {
+        Err(ConfigUpdateError)
     }
 }

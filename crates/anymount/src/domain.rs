@@ -14,7 +14,8 @@ pub use authorization::{
 };
 pub use config::{Config, MountConfig, StorageConfig};
 pub use config_repository::{
-    ConfigLookupError, ConfigRepository, SaveCredentialsError,
+    ConfigLookupError, ConfigRepository, ConfigUpdate, ConfigUpdateError,
+    StorageUpdate,
 };
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
