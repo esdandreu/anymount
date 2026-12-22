@@ -108,11 +108,9 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::{Cell, RefCell},
         future::Future,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicUsize, Ordering},
-        },
+        rc::Rc,
         task::{Context, Poll, Waker},
     };
 
@@ -183,37 +181,35 @@ mod tests {
 
     #[derive(Default)]
     struct TestCatalog {
-        entries: Mutex<Vec<(&'static str, &'static str)>>,
-        last_path: Mutex<Option<&'static str>>,
-        reads: AtomicUsize,
-        lookups: AtomicUsize,
+        entries: RefCell<Vec<(&'static str, &'static str)>>,
+        last_path: Cell<Option<&'static str>>,
+        reads: Cell<usize>,
+        lookups: Cell<usize>,
     }
 
     impl TestCatalog {
-        fn new(entries: Vec<(&'static str, &'static str)>) -> Arc<Self> {
-            Arc::new(Self {
-                entries: Mutex::new(entries),
+        fn new(entries: Vec<(&'static str, &'static str)>) -> Rc<Self> {
+            Rc::new(Self {
+                entries: RefCell::new(entries),
                 ..Self::default()
             })
         }
 
-        fn repository(self: &Arc<Self>) -> impl ConfigRepository + use<> {
-            let list = Arc::clone(self);
-            let lookup = Arc::clone(self);
+        fn repository(self: &Rc<Self>) -> impl ConfigRepository + use<> {
+            let list = Rc::clone(self);
+            let lookup = Rc::clone(self);
             MockConfigRepository(
                 move || {
-                    list.reads.fetch_add(1, Ordering::Relaxed);
+                    list.reads.set(list.reads.get() + 1);
                     list.entries
-                        .lock()
-                        .expect("catalog entries")
+                        .borrow()
                         .iter()
                         .map(|&(name, path)| config(name, path))
                         .collect::<Vec<_>>()
                 },
                 move |name: &str| {
-                    lookup.lookups.fetch_add(1, Ordering::Relaxed);
-                    let entries =
-                        lookup.entries.lock().expect("catalog entries");
+                    lookup.lookups.set(lookup.lookups.get() + 1);
+                    let entries = lookup.entries.borrow();
                     let not_found = || ConfigLookupError::NotFound {
                         name: name.to_owned(),
                     };
@@ -224,7 +220,7 @@ mod tests {
                     if matches.next().is_some() {
                         return Err(not_found());
                     }
-                    *lookup.last_path.lock().expect("lookup path") = Some(path);
+                    lookup.last_path.set(Some(path));
                     Ok(config(name, path))
                 },
             )
@@ -233,7 +229,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_an_empty_repository() {
-        let catalog = Arc::new(TestCatalog::default());
+        let catalog = Rc::new(TestCatalog::default());
         let service = AnymountMountService::new(catalog.repository());
 
         assert!(
@@ -247,13 +243,13 @@ mod tests {
 
     #[tokio::test]
     async fn refreshes_configuration_records_for_each_operation() {
-        let catalog = Arc::new(TestCatalog::default());
+        let catalog = Rc::new(TestCatalog::default());
         let mut service = AnymountMountService::new(catalog.repository());
         service.list().await.expect("first list");
         service.list().await.expect("second list");
         assert!(service.connect("missing").await.is_err());
-        assert_eq!(catalog.reads.load(Ordering::Relaxed), 2);
-        assert_eq!(catalog.lookups.load(Ordering::Relaxed), 1);
+        assert_eq!(catalog.reads.get(), 2);
+        assert_eq!(catalog.lookups.get(), 1);
     }
 
     #[tokio::test]
@@ -265,12 +261,12 @@ mod tests {
             service.list().await.expect("list")[0].path,
             std::path::Path::new("/first")
         );
-        *catalog.entries.lock().expect("catalog entries") =
+        *catalog.entries.borrow_mut() =
             vec![("first", "/updated"), ("second", "/second")];
         let mounts = service.list().await.expect("refreshed list");
         assert_eq!(mounts[0].path, std::path::Path::new("/updated"));
         assert_eq!(mounts[1].name, "second");
-        catalog.entries.lock().expect("catalog entries").clear();
+        catalog.entries.borrow_mut().clear();
         assert!(service.list().await.expect("empty list").is_empty());
     }
 
@@ -278,7 +274,7 @@ mod tests {
     async fn connecting_a_removed_configuration_fails() {
         let catalog = TestCatalog::new(vec![("first", "/first")]);
         let mut service = AnymountMountService::new(catalog.repository());
-        catalog.entries.lock().expect("catalog entries").clear();
+        catalog.entries.borrow_mut().clear();
 
         let error = service.connect("first").await.expect_err("removed config");
         assert_eq!(
@@ -301,22 +297,18 @@ mod tests {
             Some(ConfigLookupError::NotFound { .. })
         ));
 
-        *catalog.entries.lock().expect("catalog entries") =
-            vec![("first", "/new")];
+        *catalog.entries.borrow_mut() = vec![("first", "/new")];
         let error = service
             .connect("first")
             .await
             .expect_err("storage is not configured");
         assert_unconfigured_mount(&error);
-        assert_eq!(
-            *catalog.last_path.lock().expect("lookup path"),
-            Some("/new")
-        );
+        assert_eq!(catalog.last_path.get(), Some("/new"));
     }
 
     #[tokio::test]
     async fn cannot_disconnect_mount_not_connected_by_session() {
-        let catalog = Arc::new(TestCatalog::default());
+        let catalog = Rc::new(TestCatalog::default());
         let mut service = AnymountMountService::new(catalog.repository());
 
         let error = service
@@ -341,15 +333,14 @@ mod tests {
         service
             .active_mounts
             .insert("workspace".to_owned(), owned(mount));
-        catalog.entries.lock().expect("catalog entries")[0].1 = "/changed";
+        catalog.entries.borrow_mut()[0].1 = "/changed";
         let listed = service.list().await.expect("list");
         assert!(listed[0].is_connected);
         assert_eq!(listed[0].path, std::path::Path::new("/workspace"));
         assert_eq!(listed[0].storage_type, "original");
         catalog
             .entries
-            .lock()
-            .expect("catalog entries")
+            .borrow_mut()
             .push(("workspace", "/duplicate"));
         let listed = service.list().await.expect("ambiguous list");
         assert_eq!(listed.len(), 1);
@@ -365,7 +356,7 @@ mod tests {
         state.connected.set(false);
         assert!(!service.list().await.expect("list")[0].is_connected);
         assert!(service.connect("workspace").await.is_err());
-        catalog.entries.lock().expect("catalog entries").clear();
+        catalog.entries.borrow_mut().clear();
         let listed = service.list().await.expect("removed list");
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].path, std::path::Path::new("/workspace"));
@@ -376,7 +367,7 @@ mod tests {
             error.to_string(),
             "mount 'workspace' is already owned by this TUI session"
         );
-        assert_eq!(catalog.lookups.load(Ordering::Relaxed), 0);
+        assert_eq!(catalog.lookups.get(), 0);
         assert_eq!(state.drops.get(), 0);
     }
 
@@ -410,10 +401,7 @@ mod tests {
             .await
             .expect_err("storage is not configured");
         assert_unconfigured_mount(&error);
-        assert_eq!(
-            *catalog.last_path.lock().expect("lookup path"),
-            Some("/updated")
-        );
+        assert_eq!(catalog.last_path.get(), Some("/updated"));
     }
 
     #[tokio::test]

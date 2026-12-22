@@ -76,10 +76,9 @@ impl ConfigDir {
             entries
                 .entry(name.to_owned())
                 .and_modify(|entry| {
-                    if entry.is_some() {
+                    if entry.take().is_some() {
                         tracing::warn!(name, "ambiguous configuration name");
                     }
-                    *entry = None;
                 })
                 .or_insert(Some(path));
         }
