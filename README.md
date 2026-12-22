@@ -88,8 +88,6 @@ stateDiagram-v2
     For example, on Windows the Cloud Filter driver is not running and there are
     no callbacks for filesystem events.
 
-
-
 ## Architecture
 
 `anymount` is organized around three layers.
@@ -110,11 +108,30 @@ Dependency direction flows inward: frontends call `application`,
 `application` works in terms of `domain`, and adapters implement the
 external details around those layers.
 
+```mermaid
+flowchart TD
+    app["App (TUI, CLI, or library caller)"]
+    app --> repo["ConfigRepository::list() / ConfigRepository::find(name)"]
+    repo -->|"Config"| mounting
+
+    subgraph mounting["anymount::mount(&Config)"]
+        settings["Read driver and mount settings"]
+        settings --> init["Initialize the configured or default Driver"]
+        settings -->|"MountConfig: name, path, storage settings"| driver
+        init -->|"Driver"| driver
+
+        subgraph driver["Driver::mount(&MountConfig)"]
+            connector["Create a StorageConnector from StorageConfig"]
+            connector --> storage["Connect to get a live Storage"]
+            storage --> register["Driver registers the mount at the configured path"]
+        end
+    end
+
+    mounting --> result["Mount"]
+```
+
 Storage implementations return directory entries through the domain `DirEntry`
 trait. Each storage implementation defines its own entry type.
-
-Mounting creates a `StorageConnector` from the saved config. Reuse the
-connector to share live provider state across storage handles.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at

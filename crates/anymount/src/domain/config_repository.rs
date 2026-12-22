@@ -1,30 +1,21 @@
 use super::Config;
 
 pub trait ConfigRepository {
-    type Iter<'a>: Iterator<Item = Config>
-    where
-        Self: 'a;
+    /// Lists saved settings, including credentials.
+    fn list(&self) -> Box<dyn Iterator<Item = Config> + '_>;
 
-    fn list(&self) -> Self::Iter<'_>;
-
-    /// Finds a mount configuration by name in this repository.
-    fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
-        let mut matches =
-            self.list().filter(|config| config.mount.name == name);
-        let config = matches.next();
-        if matches.next().is_some() {
-            return Err(ConfigLookupError {
-                name: name.to_owned(),
-            });
-        }
-        config.ok_or_else(|| ConfigLookupError {
-            name: name.to_owned(),
-        })
-    }
+    /// Reads the saved settings for a named configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for missing, ambiguous, or invalid settings.
+    fn find(&self, name: &str) -> Result<Config, ConfigLookupError>;
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("configuration '{name}' was not found or is ambiguous")]
-pub struct ConfigLookupError {
-    pub name: String,
+pub enum ConfigLookupError {
+    #[error("configuration '{name}' was not found or is ambiguous")]
+    NotFound { name: String },
+    #[error("configuration is invalid")]
+    Invalid,
 }

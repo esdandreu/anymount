@@ -155,7 +155,8 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
-            "crates/anymount/src/storages/local.rs" => {
+            "crates/anymount/src/storages/local.rs"
+            | "crates/anymount/src/config_repositories/config_dir.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
             }
             "crates/anymount/src/config_repositories/config_dir/read_config.rs" => {
@@ -269,13 +270,34 @@ fn accepts_only_explicit_exceptions() {
         .unwrap(),
         0
     );
+    let platforms = r#"
+        #[cfg(unix)] fn unix() {}
+        #[cfg(windows)] fn windows() {}
+        #[cfg(target_arch = "wasm32")] fn wasm() {}
+    "#;
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/config_repositories/config_dir/read_config.rs"),
-            "#[cfg(unix)] fn unix() {} #[cfg(windows)] fn windows() {}"
+            Path::new("crates/anymount/src/config_repositories/config_dir.rs"),
+            platforms,
         )
         .unwrap(),
         1
+    );
+    assert_eq!(
+        check_source(
+            Path::new("crates/anymount/src/config_repositories/config_dir/read_config.rs"),
+            platforms,
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        check_source(
+            Path::new("crates/anymount/src/config_repositories/config_dir/config_format.rs"),
+            platforms,
+        )
+        .unwrap(),
+        3
     );
     assert_eq!(
         check_source(

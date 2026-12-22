@@ -1,6 +1,9 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-use crate::domain::{Config, ConfigRepository};
+use crate::domain::{Config, ConfigLookupError, ConfigRepository};
 
 mod config_format;
 mod read_config;
@@ -8,8 +11,7 @@ mod read_config;
 use config_format::ConfigFormat;
 use read_config::{ReadConfigError, read_config};
 
-/// A configuration repository that reads configuration from files within a
-/// folder. The name of the file determines the name of the configuration.
+/// Reads named configuration files from a directory.
 #[derive(Debug, Clone)]
 pub struct ConfigDir {
     path: PathBuf,
@@ -19,6 +21,78 @@ impl ConfigDir {
     /// Creates a repository for an explicit configuration directory.
     pub fn new(path: PathBuf) -> Self {
         Self { path }
+    }
+}
+
+impl ConfigRepository for ConfigDir {
+    fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
+        Box::new(
+            self.entries()
+                .into_values()
+                .flatten()
+                .filter_map(|path| Self::load(&path).ok()),
+        )
+    }
+
+    fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
+        let path = self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
+                name: name.to_owned(),
+            }
+        })?;
+        Self::load(&path)
+    }
+}
+
+impl Default for ConfigDir {
+    fn default() -> Self {
+        ConfigDir::new(default_config_dir())
+    }
+}
+
+impl ConfigDir {
+    fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
+        let paths = match std::fs::read_dir(&self.path) {
+            Ok(paths) => paths,
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    path = %self.path.display(),
+                    "failed to read configuration directory",
+                );
+                return BTreeMap::new();
+            }
+        };
+        let mut entries: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
+        for entry in paths.filter_map(Result::ok) {
+            let path = entry.path();
+            if ConfigFormat::from_path(&path).is_none() {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            else {
+                continue;
+            };
+            entries
+                .entry(name.to_owned())
+                .and_modify(|entry| {
+                    if entry.take().is_some() {
+                        tracing::warn!(name, "ambiguous configuration name");
+                    }
+                })
+                .or_insert(Some(path));
+        }
+        entries
+    }
+
+    fn load(path: &Path) -> Result<Config, ConfigLookupError> {
+        read_config(path)
+            .inspect_err(|error| {
+                if !matches!(error, ReadConfigError::NotAConfigFile) {
+                    tracing::warn!(%error, path = %path.display(), "failed to read config");
+                }
+            })
+            .map_err(|_| ConfigLookupError::Invalid)
     }
 }
 
@@ -33,88 +107,43 @@ fn default_config_dir() -> PathBuf {
     }
 }
 
-impl Default for ConfigDir {
-    fn default() -> Self {
-        ConfigDir::new(default_config_dir())
-    }
-}
-
-impl ConfigRepository for ConfigDir {
-    type Iter<'a> = ConfigFileIter;
-    fn list(&self) -> Self::Iter<'_> {
-        match std::fs::read_dir(&self.path) {
-            Ok(entries) => {
-                let mut paths = BTreeMap::new();
-                for entry in entries.filter_map(Result::ok) {
-                    let path = entry.path();
-                    if ConfigFormat::from_path(&path).is_none() {
-                        continue;
-                    }
-                    let Some(name) =
-                        path.file_stem().and_then(|stem| stem.to_str())
-                    else {
-                        continue;
-                    };
-                    paths
-                        .entry(name.to_owned())
-                        .and_modify(|entry: &mut Option<PathBuf>| {
-                            if entry.is_some() {
-                                tracing::warn!(
-                                    name,
-                                    "ambiguous configuration name"
-                                );
-                            }
-                            *entry = None;
-                        })
-                        .or_insert(Some(path));
-                }
-                ConfigFileIter(
-                    paths
-                        .into_values()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .into_iter(),
-                )
-            }
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    path = %self.path.display(),
-                    "failed to read configuration directory",
-                );
-                ConfigFileIter(Vec::new().into_iter())
-            }
-        }
-    }
-}
-
-pub struct ConfigFileIter(std::vec::IntoIter<PathBuf>);
-
-impl Iterator for ConfigFileIter {
-    type Item = Config;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.find_map(|path| match read_config(&path) {
-            Ok(config) => Some(config),
-            Err(ReadConfigError::NotAConfigFile) => None,
-            Err(error) => {
-                tracing::warn!(
-                    error = %error,
-                    path = %path.display(),
-                    "failed to read config",
-                );
-                None
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::ConnectStorageError;
     use tempfile::TempDir;
     use tracing_test::traced_test;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn listing_returns_full_config_without_taking_the_record_lock() {
+        use crate::test_utils::mocks::NoOpDriverConfig;
+
+        let directory = tempfile::TempDir::new().expect("temporary directory");
+        std::fs::write(
+            directory.path().join("drive.json"),
+            r#"{
+                "path":"/mnt/drive",
+                "storage":{"type":"cannot-connect","error_message":"listed settings"},
+                "driver":{"type":"no-op"}
+            }"#,
+        )
+        .expect("write configuration");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let listed = repository.list().next().expect("listed config");
+        let found = repository.find("drive").expect("named lookup");
+        assert_eq!(found.mount.name, "drive");
+        assert_eq!(listed.mount.name, "drive");
+        assert_eq!(listed.mount.path, Path::new("/mnt/drive"));
+        assert_eq!(
+            listed.driver.expect("listed driver settings").kind(),
+            std::any::type_name::<NoOpDriverConfig>()
+        );
+        assert!(matches!(
+            listed.mount.storage.create_connector(listed.mount.name).connect().await,
+            Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
+        ));
+        assert!(!directory.path().join("drive.json.anymount.lock").exists());
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn reads_toml_config_file() {
@@ -130,9 +159,9 @@ error_message = "toml test"
         )
         .expect("write toml config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config_dir.list().collect::<Vec<_>>();
-        let mount = mounts.into_iter().next().expect("read config").mount;
-        assert_eq!(mount.name, "demo");
+        let listed = config_dir.list().next().expect("read config");
+        assert_eq!(listed.mount.name, "demo");
+        let mount = config_dir.find("demo").expect("read named config").mount;
         match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
@@ -158,9 +187,9 @@ error_message = "toml test"
         .expect("write json config");
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config_dir.list().collect::<Vec<_>>();
-        let mount = mounts.into_iter().next().expect("read config").mount;
-        assert_eq!(mount.name, "demo");
+        let listed = config_dir.list().next().expect("read config");
+        assert_eq!(listed.mount.name, "demo");
+        let mount = config_dir.find("demo").expect("read named config").mount;
         match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
@@ -185,9 +214,9 @@ storage:
         .expect("write yaml config");
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config_dir.list().collect::<Vec<_>>();
-        let mount = mounts.into_iter().next().expect("read config").mount;
-        assert_eq!(mount.name, "demo");
+        let listed = config_dir.list().next().expect("read config");
+        assert_eq!(listed.mount.name, "demo");
+        let mount = config_dir.find("demo").expect("read named config").mount;
         match mount.storage.create_connector(mount.name).connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
@@ -211,9 +240,51 @@ storage:
         let repository = ConfigDir::new(dir.path().to_path_buf());
         let names = repository
             .list()
-            .map(|config| config.mount.name)
+            .map(|record| record.mount.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["alpha", "middle", "zebra"]);
+    }
+
+    #[test]
+    #[traced_test]
+    fn dangling_alias_is_skipped_when_listing_and_invalid_when_found() {
+        let directory = TempDir::new().expect("temporary directory");
+        create_file_symlink(
+            &directory.path().join("missing.json"),
+            &directory.path().join("dangling.json"),
+        );
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+
+        assert!(repository.list().next().is_none());
+        assert!(logs_contain("dangling.json"));
+        assert!(matches!(
+            repository.find("dangling"),
+            Err(ConfigLookupError::Invalid)
+        ));
+        logs_assert(|lines| {
+            let warnings = lines
+                .iter()
+                .filter(|line| {
+                    line.contains("failed to read config")
+                        && line.contains("dangling.json")
+                })
+                .count();
+            if warnings == 2 {
+                Ok(())
+            } else {
+                Err(format!("expected one warning per lookup, got {warnings}"))
+            }
+        });
+    }
+
+    fn create_file_symlink(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as symlink_file;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file;
+
+        symlink_file(target, link)
+            .expect("create a file symlink (Windows requires Developer Mode or symlink privilege)");
     }
 
     #[test]
@@ -240,10 +311,22 @@ storage:
         assert!(repository.find("other").is_ok());
         let names = repository
             .list()
-            .map(|config| config.mount.name)
+            .map(|record| record.mount.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["other"]);
         assert!(logs_contain("ambiguous configuration name"));
+
+        std::fs::write(
+            dir.path().join("demo.json"),
+            r#"{"path":"/mnt/second","storage":{"type":"empty"}}"#,
+        )
+        .expect("write valid duplicate");
+        for name in ["demo", "missing"] {
+            assert!(matches!(
+                repository.find(name),
+                Err(ConfigLookupError::NotFound { name: rejected }) if rejected == name
+            ));
+        }
     }
 
     #[test]

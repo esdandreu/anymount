@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::app::MountConfig;
 use anymount::{ConfigRepository, domain::Mount, mount};
 use async_trait::async_trait;
+
 #[async_trait(?Send)]
 pub trait MountService {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>>;
@@ -33,33 +34,23 @@ impl<R> AnymountMountService<R> {
 #[async_trait(?Send)]
 impl<R: ConfigRepository> MountService for AnymountMountService<R> {
     async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
-        let mut mounts = Vec::new();
-        for config in self.repository.list().map(|config| config.mount) {
-            if let Some(owned) = self.active_mounts.get(&config.name) {
-                if !mounts
-                    .iter()
-                    .any(|row: &MountConfig| row.name == config.name)
-                {
-                    let mut row = owned.config.clone();
-                    row.is_connected = owned.mount.is_connected();
-                    mounts.push(row);
-                }
-            } else {
-                mounts.push(MountConfig {
-                    name: config.name,
-                    path: config.path,
-                    storage_type: config.storage.kind().to_owned(),
-                    is_connected: false,
-                });
-            }
-        }
-        for (name, owned) in &self.active_mounts {
-            if !mounts.iter().any(|row| &row.name == name) {
-                let mut row = owned.config.clone();
-                row.is_connected = owned.mount.is_connected();
-                mounts.push(row);
-            }
-        }
+        let mut mounts: Vec<_> = self
+            .repository
+            .list()
+            .map(|config| config.mount)
+            .filter(|config| !self.active_mounts.contains_key(&config.name))
+            .map(|config| MountConfig {
+                name: config.name,
+                path: config.path,
+                storage_type: config.storage.kind().to_owned(),
+                is_connected: false,
+            })
+            .collect();
+        mounts.extend(self.active_mounts.values().map(|owned| {
+            let mut row = owned.config.clone();
+            row.is_connected = owned.mount.is_connected();
+            row
+        }));
         mounts.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(mounts)
     }
@@ -117,7 +108,7 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
 #[cfg(test)]
 mod tests {
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         future::Future,
         rc::Rc,
         task::{Context, Poll, Waker},
@@ -126,7 +117,10 @@ mod tests {
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
         Config, ConfigLookupError, ConfigRepository, MountError,
-        domain::{Mount, MountConfig},
+        domain::{
+            ConnectStorageError, Mount, MountConfig,
+            MountError as DriverMountError,
+        },
         storages::OneDriveConfig,
     };
     use anymount_test::MockConfigRepository;
@@ -154,7 +148,7 @@ mod tests {
                 path: path.into(),
                 storage: Box::new(OneDriveConfig {
                     root: "/".into(),
-                    endpoint: String::new(),
+                    endpoint: "https://graph.microsoft.com/v1.0".to_owned(),
                     access_token: None,
                     refresh_token: None,
                     client_id: None,
@@ -165,31 +159,78 @@ mod tests {
         }
     }
 
+    fn assert_unconfigured_mount(error: &color_eyre::Report) {
+        assert!(matches!(
+            error.downcast_ref::<MountError>(),
+            Some(
+                MountError::DriverSelection(_)
+                    | MountError::CannotMount(
+                        DriverMountError::CannotConnectStorage(
+                            ConnectStorageError::NotAuthenticated {
+                                kind: "onedrive",
+                            },
+                        ),
+                    ),
+            )
+        ));
+    }
+
     fn workspace_repository() -> impl ConfigRepository {
-        MockConfigRepository(|| [config("workspace", "/workspace")])
+        TestCatalog::new(vec![("workspace", "/workspace")]).repository()
     }
 
     #[derive(Default)]
     struct TestCatalog {
         entries: RefCell<Vec<(&'static str, &'static str)>>,
+        last_path: Cell<Option<&'static str>>,
+        reads: Cell<usize>,
+        lookups: Cell<usize>,
     }
 
     impl TestCatalog {
-        fn repository(self: Rc<Self>) -> impl ConfigRepository {
-            MockConfigRepository(move || {
-                self.entries
-                    .borrow()
-                    .iter()
-                    .map(|&(name, path)| config(name, path))
-                    .collect::<Vec<_>>()
+        fn new(entries: Vec<(&'static str, &'static str)>) -> Rc<Self> {
+            Rc::new(Self {
+                entries: RefCell::new(entries),
+                ..Self::default()
             })
+        }
+
+        fn repository(self: &Rc<Self>) -> impl ConfigRepository + use<> {
+            let list = Rc::clone(self);
+            let lookup = Rc::clone(self);
+            MockConfigRepository(
+                move || {
+                    list.reads.set(list.reads.get() + 1);
+                    list.entries
+                        .borrow()
+                        .iter()
+                        .map(|&(name, path)| config(name, path))
+                        .collect::<Vec<_>>()
+                },
+                move |name: &str| {
+                    lookup.lookups.set(lookup.lookups.get() + 1);
+                    let entries = lookup.entries.borrow();
+                    let not_found = || ConfigLookupError::NotFound {
+                        name: name.to_owned(),
+                    };
+                    let mut matches = entries
+                        .iter()
+                        .filter(|&&(candidate, _)| candidate == name);
+                    let &(_, path) = matches.next().ok_or_else(not_found)?;
+                    if matches.next().is_some() {
+                        return Err(not_found());
+                    }
+                    lookup.last_path.set(Some(path));
+                    Ok(config(name, path))
+                },
+            )
         }
     }
 
     #[tokio::test]
     async fn lists_an_empty_repository() {
-        let service =
-            AnymountMountService::new(MockConfigRepository(std::iter::empty));
+        let catalog = Rc::new(TestCatalog::default());
+        let service = AnymountMountService::new(catalog.repository());
 
         assert!(
             service
@@ -201,10 +242,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listing_reflects_repository_changes() {
+    async fn refreshes_configuration_records_for_each_operation() {
         let catalog = Rc::new(TestCatalog::default());
-        catalog.entries.borrow_mut().push(("first", "/first"));
-        let service = AnymountMountService::new(catalog.clone().repository());
+        let mut service = AnymountMountService::new(catalog.repository());
+        service.list().await.expect("first list");
+        service.list().await.expect("second list");
+        assert!(service.connect("missing").await.is_err());
+        assert_eq!(catalog.reads.get(), 2);
+        assert_eq!(catalog.lookups.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn listing_reflects_repository_changes() {
+        let catalog = TestCatalog::new(vec![("first", "/first")]);
+        let service = AnymountMountService::new(catalog.repository());
 
         assert_eq!(
             service.list().await.expect("list")[0].path,
@@ -221,10 +272,8 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_a_removed_configuration_fails() {
-        let catalog = Rc::new(TestCatalog::default());
-        catalog.entries.borrow_mut().push(("first", "/first"));
-        let mut service =
-            AnymountMountService::new(catalog.clone().repository());
+        let catalog = TestCatalog::new(vec![("first", "/first")]);
+        let mut service = AnymountMountService::new(catalog.repository());
         catalog.entries.borrow_mut().clear();
 
         let error = service.connect("first").await.expect_err("removed config");
@@ -236,29 +285,31 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_uses_the_latest_configuration() {
-        let catalog = Rc::new(TestCatalog::default());
-        *catalog.entries.borrow_mut() =
-            vec![("first", "/old"), ("first", "/duplicate")];
-        let mut service =
-            AnymountMountService::new(catalog.clone().repository());
+        let catalog =
+            TestCatalog::new(vec![("first", "/old"), ("first", "/duplicate")]);
+        let mut service = AnymountMountService::new(catalog.repository());
         let error = service
             .connect("first")
             .await
             .expect_err("ambiguous config");
-        assert!(error.downcast_ref::<ConfigLookupError>().is_some());
+        assert!(matches!(
+            error.downcast_ref::<ConfigLookupError>(),
+            Some(ConfigLookupError::NotFound { .. })
+        ));
 
         *catalog.entries.borrow_mut() = vec![("first", "/new")];
         let error = service
             .connect("first")
             .await
             .expect_err("storage is not configured");
-        assert!(error.downcast_ref::<MountError>().is_some());
+        assert_unconfigured_mount(&error);
+        assert_eq!(catalog.last_path.get(), Some("/new"));
     }
 
     #[tokio::test]
     async fn cannot_disconnect_mount_not_connected_by_session() {
-        let mut service =
-            AnymountMountService::new(MockConfigRepository(std::iter::empty));
+        let catalog = Rc::new(TestCatalog::default());
+        let mut service = AnymountMountService::new(catalog.repository());
 
         let error = service
             .disconnect("missing")
@@ -275,13 +326,8 @@ mod tests {
     async fn regression_listing_and_duplicate_connect_preserve_the_owned_mount()
     {
         let (mount, state) = MockMount::new("workspace", "/workspace");
-        let catalog = Rc::new(TestCatalog::default());
-        catalog
-            .entries
-            .borrow_mut()
-            .push(("workspace", "/workspace"));
-        let mut service =
-            AnymountMountService::new(catalog.clone().repository());
+        let catalog = TestCatalog::new(vec![("workspace", "/workspace")]);
+        let mut service = AnymountMountService::new(catalog.repository());
         assert!(!service.list().await.expect("list")[0].is_connected);
         state.connected.set(true);
         service
@@ -321,6 +367,7 @@ mod tests {
             error.to_string(),
             "mount 'workspace' is already owned by this TUI session"
         );
+        assert_eq!(catalog.lookups.get(), 0);
         assert_eq!(state.drops.get(), 0);
     }
 
@@ -330,8 +377,7 @@ mod tests {
         state.allow_disconnect();
         state.failure.set(Some("gated failure"));
         state.connected.set(true);
-        let catalog = Rc::new(TestCatalog::default());
-        catalog.entries.borrow_mut().push(("workspace", "/updated"));
+        let catalog = TestCatalog::new(vec![("workspace", "/updated")]);
         let mut service = AnymountMountService::new(catalog.repository());
         service
             .active_mounts
@@ -354,7 +400,8 @@ mod tests {
             .connect("workspace")
             .await
             .expect_err("storage is not configured");
-        assert!(error.downcast_ref::<MountError>().is_some());
+        assert_unconfigured_mount(&error);
+        assert_eq!(catalog.last_path.get(), Some("/updated"));
     }
 
     #[tokio::test]
@@ -381,8 +428,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_exit_waits_for_all_owners_and_reports_loop_and_cleanup_errors()
-     {
+    async fn regression_exit_waits_for_all_and_reports_both_errors() {
         let (workspace, first) = MockMount::new("workspace", "/workspace");
         let (other, second) = MockMount::new("other", "/other");
         first.failure.set(Some("gated failure"));
