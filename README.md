@@ -88,9 +88,6 @@ stateDiagram-v2
     For example, on Windows the Cloud Filter driver is not running and there are
     no callbacks for filesystem events.
 
-Use a saved configuration in only one active session at a time; concurrent reuse
-is not coordinated.
-
 ## Architecture
 
 `anymount` is organized around three layers.
