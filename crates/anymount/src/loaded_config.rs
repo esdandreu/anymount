@@ -12,11 +12,11 @@ use futures::io::AsyncWrite;
 
 use crate::{
     domain::{
-        Authorization, AuthorizationError, Config, ConfigMetadata,
-        ConnectMountError, ConnectStorageError, DirStream,
-        DisconnectMountError, Mount, MountConfig, ReadDirError,
-        ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
-        StorageConnector, StoragePath, UnregisterMountError, WriteFileSession,
+        Authorization, AuthorizationError, Config, ConnectMountError,
+        ConnectStorageError, DirStream, DisconnectMountError, Mount,
+        MountConfig, ReadDirError, ReadFileAtError, StartWriteFileError,
+        Storage, StorageConfig, StorageConnector, StoragePath,
+        UnregisterMountError, WriteFileSession,
     },
     drivers::{NoDefaultDriver, init_driver},
     mount::MountError,
@@ -35,8 +35,11 @@ pub struct LoadedConfig {
 
 impl fmt::Debug for LoadedConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mount = &self.config.mount;
         f.debug_struct("LoadedConfig")
-            .field("metadata", &self.metadata())
+            .field("name", &mount.name)
+            .field("path", &mount.path)
+            .field("storage_type", &mount.storage.kind())
             .finish_non_exhaustive()
     }
 }
@@ -67,8 +70,9 @@ impl LoadedConfig {
         })
     }
 
-    pub fn metadata(&self) -> ConfigMetadata {
-        (&self.config).into()
+    /// Borrows the saved settings for this record opening.
+    pub fn config(&self) -> &Config {
+        &self.config
     }
 
     /// Opens the connector locally for standalone sign-in.

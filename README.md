@@ -115,8 +115,9 @@ trait. Each storage implementation defines its own entry type.
 
 `StorageConfig` holds saved data. `create_connector` creates an independent
 `StorageConnector`; share that handle across connections to share credentials.
-`ConfigDir` lists metadata and opens named configurations under an exclusive
-record lock; hard-linked configurations cannot be opened for ownership.
+`ConfigDir::list()` returns full configurations, including credentials, without
+locking records. `ConfigDir::find()` opens a named configuration under an
+exclusive record lock; hard-linked configurations cannot be opened for ownership.
 
 Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
 `WriteFileSession` directly. Requested source bytes are written sequentially at

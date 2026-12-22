@@ -1,9 +1,10 @@
-use super::ConfigMetadata;
+use super::Config;
 
 pub trait ConfigRepository {
     type Record;
 
-    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_>;
+    /// Lists saved settings, including credentials, without locking records.
+    fn list(&self) -> Box<dyn Iterator<Item = Config> + '_>;
 
     fn find(&self, name: &str) -> Result<Self::Record, ConfigLookupError>;
 }

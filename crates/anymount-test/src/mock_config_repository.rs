@@ -1,6 +1,4 @@
-use anymount::{
-    ConfigLookupError, ConfigMetadata, ConfigRepository, LoadedConfig,
-};
+use anymount::{Config, ConfigLookupError, ConfigRepository, LoadedConfig};
 
 #[derive(Debug)]
 pub struct MockConfigRepository<L, F>(pub L, pub F);
@@ -9,12 +7,12 @@ impl<L, F, I> ConfigRepository for MockConfigRepository<L, F>
 where
     L: Fn() -> I,
     F: Fn(&str) -> Result<LoadedConfig, ConfigLookupError>,
-    I: IntoIterator<Item = ConfigMetadata>,
+    I: IntoIterator<Item = Config>,
     I::IntoIter: 'static,
 {
     type Record = LoadedConfig;
 
-    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+    fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
         Box::new((self.0)().into_iter())
     }
 

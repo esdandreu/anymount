@@ -1,6 +1,5 @@
 mod authorization;
 mod config;
-mod config_metadata;
 mod config_repository;
 mod dir_entry;
 mod driver;
@@ -14,7 +13,6 @@ pub use authorization::{
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
 pub use config::{Config, MountConfig, StorageConfig};
-pub use config_metadata::ConfigMetadata;
 pub use config_repository::{ConfigLookupError, ConfigRepository};
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};

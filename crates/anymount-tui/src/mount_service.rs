@@ -39,11 +39,12 @@ impl<R: ConfigRepository<Record = LoadedConfig>> MountService
         let mut mounts: Vec<_> = self
             .repository
             .list()
+            .map(|config| config.mount)
             .filter(|config| !self.active_mounts.contains_key(&config.name))
             .map(|config| MountConfig {
                 name: config.name,
                 path: config.path,
-                storage_type: config.storage_type,
+                storage_type: config.storage.kind().to_owned(),
                 is_connected: false,
             })
             .collect();
@@ -64,11 +65,11 @@ impl<R: ConfigRepository<Record = LoadedConfig>> MountService
         }
         let record = self.repository.find(name)?;
         let mount = record.mount().await?;
-        let config = record.metadata();
+        let config = &record.config().mount;
         let config = MountConfig {
-            name: config.name,
-            path: config.path,
-            storage_type: config.storage_type,
+            name: config.name.clone(),
+            path: config.path.clone(),
+            storage_type: config.storage.kind().to_owned(),
             is_connected: true,
         };
         self.active_mounts
@@ -119,8 +120,7 @@ mod tests {
 
     use crate::{app::App, event::AppEvent, test_utils::MockMount};
     use anymount::{
-        Config, ConfigLookupError, ConfigMetadata, ConfigRepository,
-        LoadedConfig, MountError,
+        Config, ConfigLookupError, ConfigRepository, LoadedConfig, MountError,
         domain::{
             ConnectStorageError, Mount, MountConfig,
             MountError as DriverMountError,
@@ -211,11 +211,7 @@ mod tests {
                         .lock()
                         .expect("catalog entries")
                         .iter()
-                        .map(|&(name, path)| ConfigMetadata {
-                            name: name.to_owned(),
-                            path: path.into(),
-                            storage_type: "onedrive".to_owned(),
-                        })
+                        .map(|&(name, path)| config(name, path))
                         .collect::<Vec<_>>()
                 },
                 move |name: &str| {

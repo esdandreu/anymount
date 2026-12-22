@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::{
-    domain::{ConfigLookupError, ConfigMetadata, ConfigRepository},
+    domain::{Config, ConfigLookupError, ConfigRepository},
     loaded_config::{LoadedConfig, OwnershipGuard},
 };
 
@@ -18,7 +18,7 @@ mod config_format;
 use config_file::{ConfigFile, ReadConfigError};
 use config_format::ConfigFormat;
 
-/// Lists configuration metadata and opens named records under an exclusive lock.
+/// Lists configurations and opens named records under an exclusive lock.
 #[derive(Clone)]
 pub struct ConfigDir {
     path: PathBuf,
@@ -34,7 +34,7 @@ impl ConfigDir {
 impl ConfigRepository for ConfigDir {
     type Record = LoadedConfig;
 
-    fn list(&self) -> Box<dyn Iterator<Item = ConfigMetadata> + '_> {
+    fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
         Box::new(self.entries().into_values().flatten().filter_map(|path| {
             let file = ConfigFile::resolve(path)
                 .inspect_err(|(path, error)| error.warn(path))
@@ -42,7 +42,6 @@ impl ConfigRepository for ConfigDir {
             file.read()
                 .inspect_err(|error| error.warn(&file.entry))
                 .ok()
-                .map(ConfigMetadata::from)
         }))
     }
 
@@ -277,20 +276,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn listing_is_metadata_and_connector_retains_the_record_lock() {
+    async fn listing_returns_full_config_without_taking_the_record_lock() {
+        use crate::test_utils::mocks::NoOpDriverConfig;
+
         let directory = tempfile::TempDir::new().expect("temporary directory");
         std::fs::write(
             directory.path().join("drive.json"),
-            r#"{"path":"/mnt/drive","storage":{"type":"empty"}}"#,
+            r#"{
+                "path":"/mnt/drive",
+                "storage":{"type":"cannot-connect","error_message":"listed settings"},
+                "driver":{"type":"no-op"}
+            }"#,
         )
         .expect("write configuration");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let metadata = repository.list().next().expect("metadata");
-        assert_eq!(metadata.name, "drive");
-        assert_eq!(metadata.path, Path::new("/mnt/drive"));
-        assert!(!metadata.storage_type.is_empty());
-
+        let listed = repository.list().next().expect("listed config");
         let record = repository.find("drive").expect("owned record");
+        assert_eq!(listed.mount.name, "drive");
+        assert_eq!(listed.mount.path, Path::new("/mnt/drive"));
+        assert_eq!(
+            listed.driver.expect("listed driver settings").kind(),
+            std::any::type_name::<NoOpDriverConfig>()
+        );
+        assert!(matches!(
+            listed.mount.storage.create_connector(listed.mount.name).connect().await,
+            Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
+        ));
         let connector = Rc::clone(record.connector().expect("open connector"));
         drop(record);
         assert!(matches!(
@@ -315,9 +326,8 @@ error_message = "toml test"
         )
         .expect("write toml config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config_dir.list().collect::<Vec<_>>();
-        let record = mounts.into_iter().next().expect("read config");
-        assert_eq!(record.name, "demo");
+        let listed = config_dir.list().next().expect("read config");
+        assert_eq!(listed.mount.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
         match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
@@ -344,9 +354,8 @@ error_message = "toml test"
         .expect("write json config");
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config_dir.list().collect::<Vec<_>>();
-        let record = mounts.into_iter().next().expect("read config");
-        assert_eq!(record.name, "demo");
+        let listed = config_dir.list().next().expect("read config");
+        assert_eq!(listed.mount.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
         match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
@@ -372,9 +381,8 @@ storage:
         .expect("write yaml config");
 
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
-        let mounts = config_dir.list().collect::<Vec<_>>();
-        let record = mounts.into_iter().next().expect("read config");
-        assert_eq!(record.name, "demo");
+        let listed = config_dir.list().next().expect("read config");
+        assert_eq!(listed.mount.name, "demo");
         let record = config_dir.find("demo").expect("owned config");
         match record.connector().expect("open connector").connect().await {
             Ok(_) => panic!("should not connect"),
@@ -399,7 +407,7 @@ storage:
         let repository = ConfigDir::new(dir.path().to_path_buf());
         let names = repository
             .list()
-            .map(|record| record.name)
+            .map(|record| record.mount.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["alpha", "middle", "zebra"]);
     }
@@ -417,7 +425,7 @@ storage:
         std::fs::hard_link(&original, &alias).expect("hard link");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let names: Vec<_> =
-            repository.list().map(|config| config.name).collect();
+            repository.list().map(|config| config.mount.name).collect();
         assert_eq!(names, ["alias", "drive"]);
         for name in ["drive", "alias"] {
             assert!(matches!(
@@ -482,7 +490,7 @@ storage:
         assert!(matches!(second.find("alias"), Err(ConfigLookupError::Busy)));
         drop(connector);
         let alias = second.find("alias").expect("reacquire through alias");
-        assert_eq!(alias.metadata().name, "alias");
+        assert_eq!(alias.config().mount.name, "alias");
         assert!(matches!(first.find("drive"), Err(ConfigLookupError::Busy)));
         drop(alias);
         assert!(first.find("drive").is_ok());
@@ -544,7 +552,7 @@ storage:
         assert!(repository.find("other").is_ok());
         let names = repository
             .list()
-            .map(|record| record.name)
+            .map(|record| record.mount.name)
             .collect::<Vec<_>>();
         assert_eq!(names, ["other"]);
         assert!(logs_contain("ambiguous configuration name"));
