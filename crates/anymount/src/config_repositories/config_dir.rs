@@ -1,15 +1,14 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+use crate::domain::{
+    Config, ConfigLookupError, ConfigRepository, CredentialUpdate,
 };
 
-use crate::domain::{Config, ConfigLookupError, ConfigRepository};
-
+mod config_file;
 mod config_format;
-mod read_config;
 
+use config_file::ConfigFile;
 use config_format::ConfigFormat;
-use read_config::{ReadConfigError, read_config};
 
 /// Reads named configuration files from a directory.
 #[derive(Debug, Clone)]
@@ -22,25 +21,34 @@ impl ConfigDir {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
+
+    /// Opens a named configuration for credential edits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the name is missing, ambiguous, or unreadable.
+    pub fn open_for_update(
+        &self,
+        name: &str,
+    ) -> Result<ConfigEdit, ConfigLookupError> {
+        let file = Self::resolve(self.named_path(name)?)?;
+        let config = Self::read(&file)?;
+        Ok(ConfigEdit {
+            config,
+            file: Arc::new(file),
+        })
+    }
 }
 
 impl ConfigRepository for ConfigDir {
     fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
-        Box::new(
-            self.entries()
-                .into_values()
-                .flatten()
-                .filter_map(|path| Self::load(&path).ok()),
-        )
+        Box::new(self.entries().into_values().flatten().filter_map(|path| {
+            Self::resolve(path).and_then(|file| Self::read(&file)).ok()
+        }))
     }
 
     fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
-        let path = self.entries().remove(name).flatten().ok_or_else(|| {
-            ConfigLookupError::NotFound {
-                name: name.to_owned(),
-            }
-        })?;
-        Self::load(&path)
+        Self::read(&Self::resolve(self.named_path(name)?)?)
     }
 }
 
@@ -51,6 +59,14 @@ impl Default for ConfigDir {
 }
 
 impl ConfigDir {
+    fn named_path(&self, name: &str) -> Result<PathBuf, ConfigLookupError> {
+        self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
+                name: name.to_owned(),
+            }
+        })
+    }
+
     fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
         let paths = match std::fs::read_dir(&self.path) {
             Ok(paths) => paths,
@@ -85,16 +101,61 @@ impl ConfigDir {
         entries
     }
 
-    fn load(path: &Path) -> Result<Config, ConfigLookupError> {
-        read_config(path)
-            .inspect_err(|error| {
-                if !matches!(error, ReadConfigError::NotAConfigFile) {
-                    tracing::warn!(%error, path = %path.display(), "failed to read config");
-                }
-            })
+    fn resolve(path: PathBuf) -> Result<ConfigFile, ConfigLookupError> {
+        ConfigFile::resolve(path)
+            .inspect_err(|(path, error)| error.warn(path))
+            .map_err(|_| ConfigLookupError::Invalid)
+    }
+
+    fn read(file: &ConfigFile) -> Result<Config, ConfigLookupError> {
+        file.read()
+            .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)
     }
 }
+
+/// Saved settings and a handle for updating their credentials.
+pub struct ConfigEdit {
+    config: Config,
+    file: Arc<ConfigFile>,
+}
+
+impl std::fmt::Debug for ConfigEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigEdit")
+            .field("name", &self.config.mount.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ConfigEdit {
+    /// Borrows the settings read when this edit handle was opened.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Writes credential fields without locking the record.
+    ///
+    /// Concurrent saves are not ordered, and update generations are not checked.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be read, patched, or replaced.
+    pub async fn save_credentials(
+        &self,
+        update: CredentialUpdate,
+    ) -> Result<(), SaveCredentialsError> {
+        let file = Arc::clone(&self.file);
+        tokio::task::spawn_blocking(move || file.patch(update))
+            .await
+            .map_err(|_| SaveCredentialsError)?
+    }
+}
+
+/// The credential edits could not be saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("could not save the latest credential configuration")]
+pub struct SaveCredentialsError;
 
 /// Returns the default configuration directory for the application.
 fn default_config_dir() -> PathBuf {
@@ -109,8 +170,10 @@ fn default_config_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::config_file::ReadConfigError;
     use super::*;
     use crate::domain::ConnectStorageError;
+    use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
 
@@ -131,7 +194,11 @@ mod tests {
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let listed = repository.list().next().expect("listed config");
         let found = repository.find("drive").expect("named lookup");
+        let editable = repository
+            .open_for_update("drive")
+            .expect("open for update");
         assert_eq!(found.mount.name, "drive");
+        assert_eq!(editable.config().mount.name, "drive");
         assert_eq!(listed.mount.name, "drive");
         assert_eq!(listed.mount.path, Path::new("/mnt/drive"));
         assert_eq!(
@@ -277,7 +344,7 @@ storage:
         });
     }
 
-    fn create_file_symlink(target: &Path, link: &Path) {
+    pub fn create_file_symlink(target: &Path, link: &Path) {
         #[cfg(unix)]
         use std::os::unix::fs::symlink as symlink_file;
         #[cfg(windows)]
@@ -347,7 +414,11 @@ storage:
 
         for (name, _) in cases {
             let path = dir.path().join(name);
-            let error = read_config(&path).err().expect("invalid config");
+            let error = ConfigFile::resolve(path)
+                .expect("config file")
+                .read()
+                .err()
+                .expect("invalid config");
             match error {
                 ReadConfigError::CannotDeserializeAtOffset { offset } => {
                     assert!(offset > 0);
