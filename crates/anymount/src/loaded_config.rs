@@ -7,10 +7,7 @@ use std::{
 
 use crate::domain::OpenConnector;
 use crate::{
-    domain::{
-        AuthorizationError, Config, ConfigMetadata, ConnectStorageError,
-        StorageConnector,
-    },
+    domain::{Config, ConfigMetadata, ConnectStorageError, StorageConnector},
     drivers::{OwnershipGuard, with_guard},
 };
 
@@ -41,10 +38,7 @@ impl fmt::Debug for LoadedConfig {
 }
 
 impl LoadedConfig {
-    pub fn new(
-        config: Config,
-        identity: String,
-    ) -> Result<Self, AuthorizationError> {
+    pub fn new(config: Config, identity: String) -> Self {
         Self::prepare(config, identity, None)
     }
 
@@ -52,7 +46,7 @@ impl LoadedConfig {
         config: Config,
         identity: String,
         guard: OwnershipGuard,
-    ) -> Result<Self, AuthorizationError> {
+    ) -> Self {
         Self::prepare(config, identity, Some(guard))
     }
 
@@ -60,8 +54,7 @@ impl LoadedConfig {
         config: Config,
         identity: String,
         guard: Option<OwnershipGuard>,
-    ) -> Result<Self, AuthorizationError> {
-        config.mount.storage.validate()?;
+    ) -> Self {
         let storage = config.mount.storage.clone();
         let lease = guard.clone();
         let kind = storage.kind();
@@ -77,7 +70,7 @@ impl LoadedConfig {
             })?;
             Ok(connector)
         });
-        Ok(Self::with_open(config, open, guard))
+        Self::with_open(config, open, guard)
     }
 
     #[cfg(test)]

@@ -192,9 +192,6 @@ pub enum ReadConfigError {
         "failed to deserialize configuration: invalid configuration at line {line}, column {column}"
     )]
     CannotDeserializeAtLine { line: usize, column: usize },
-
-    #[error("failed to initialize storage connector")]
-    CannotInitializeConnector,
 }
 
 impl ReadConfigError {

@@ -232,11 +232,8 @@ mod tests {
                     if matches.next().is_some() {
                         return Err(not_found());
                     }
-                    let record =
-                        LoadedConfig::new(config(name, path), name.to_owned())
-                            .map_err(|_| ConfigLookupError::Invalid)?;
                     *lookup.last_path.lock().expect("lookup path") = Some(path);
-                    Ok(record)
+                    Ok(LoadedConfig::new(config(name, path), name.to_owned()))
                 },
             )
         }

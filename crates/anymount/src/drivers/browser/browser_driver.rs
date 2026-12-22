@@ -779,8 +779,7 @@ mod tests {
                 storage,
             },
         };
-        let record = LoadedConfig::new(config, "workspace".to_owned())
-            .expect("open storage session");
+        let record = LoadedConfig::new(config, "workspace".to_owned());
         let mount = crate::mount(&record).await.expect("mount workspace");
         assert_eq!(
             Reflect::get(&handle, &JsValue::from_str("picks"))
@@ -889,8 +888,7 @@ mod tests {
                 storage: Box::new(EmptyStorageConfig),
             },
         };
-        let record = LoadedConfig::new(config, "other".to_owned())
-            .expect("open storage session");
+        let record = LoadedConfig::new(config, "other".to_owned());
         let driver = init_driver(Some(&BrowserDriverConfig)).expect("driver");
         let mount = driver
             .mount(

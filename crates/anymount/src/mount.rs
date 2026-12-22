@@ -52,8 +52,7 @@ mod tests {
             },
         };
 
-        let record = LoadedConfig::new(config, "workspace".to_owned())
-            .expect("open storage session");
+        let record = LoadedConfig::new(config, "workspace".to_owned());
         let mount = super::mount(&record).await.expect("mount should succeed");
 
         assert_eq!(mount.name(), "no-op");

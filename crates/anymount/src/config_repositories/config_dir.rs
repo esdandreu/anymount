@@ -20,7 +20,7 @@ use async_trait::async_trait;
 mod config_file;
 mod config_format;
 
-use config_file::{ConfigFile, ReadConfigError};
+use config_file::ConfigFile;
 use config_format::ConfigFormat;
 
 /// Reads named configurations and preserves their format when saving credentials.
@@ -147,10 +147,7 @@ impl ConfigDir {
             .inspect_err(|error| error.warn(&file.entry))
             .map_err(|_| ConfigLookupError::Invalid)?;
         let identity = file.target.to_string_lossy().into_owned();
-        let loaded = LoadedConfig::new_owned(config, identity, guard)
-            .map_err(|_| ReadConfigError::CannotInitializeConnector)
-            .inspect_err(|error| error.warn(&file.entry))
-            .map_err(|_| ConfigLookupError::Invalid)?;
+        let loaded = LoadedConfig::new_owned(config, identity, guard);
         let id = loaded.record_id().expect("owned record");
         self.records
             .lock()
@@ -289,6 +286,7 @@ impl Record {
 
 #[cfg(test)]
 mod tests {
+    use super::config_file::ReadConfigError;
     use super::*;
     use crate::domain::ConnectStorageError;
     use std::rc::Rc;
@@ -326,7 +324,6 @@ mod tests {
                 },
                 "workspace".to_owned(),
             )
-            .expect("connector")
         };
         assert!(
             open_record()

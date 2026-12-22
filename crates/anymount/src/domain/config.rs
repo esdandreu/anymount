@@ -1,6 +1,6 @@
 use std::{any::Any, path::PathBuf};
 
-use super::{AuthorizationError, ConfigMetadata, DriverConfig};
+use super::{ConfigMetadata, DriverConfig};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -17,10 +17,6 @@ pub struct MountConfig {
 pub trait StorageConfig: dyn_clone::DynClone + Send + Sync + Any {
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
-    }
-
-    fn validate(&self) -> Result<(), AuthorizationError> {
-        Ok(())
     }
 }
 
