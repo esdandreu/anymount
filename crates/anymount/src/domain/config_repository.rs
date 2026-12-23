@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::{fmt, path::PathBuf};
 
 use async_trait::async_trait;
 
-use super::{Config, CredentialUpdate};
+use super::{Config, CredentialUpdate, DriverConfig, StorageConfig};
 
 #[async_trait(?Send)]
 pub trait ConfigRepository {
@@ -36,25 +36,68 @@ pub trait ConfigRepository {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct ConfigUpdate {
-    /// New mount path, without changing the saved configuration's name.
+    /// Changes to the saved mount settings.
+    pub mount: MountConfigUpdate,
+    /// Driver change, or `None` to keep the current driver settings.
+    pub driver: Option<DriverUpdate>,
+}
+
+/// Changes to mount settings, excluding the name used to identify the record.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct MountConfigUpdate {
+    /// New mount path, or `None` to keep the current path.
     pub path: Option<PathBuf>,
-    /// Changes to the saved storage settings.
+    /// Storage change, or `None` to keep the current storage settings.
     pub storage: Option<StorageUpdate>,
 }
 
+/// An edit to the saved driver settings.
+#[non_exhaustive]
+pub enum DriverUpdate {
+    /// Replaces the entire driver configuration.
+    Set(Box<dyn DriverConfig>),
+    /// Removes the configured driver so the mount uses the default driver.
+    Clear,
+}
+
+impl fmt::Debug for DriverUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Set(_) => "Set(..)",
+            Self::Clear => "Clear",
+        })
+    }
+}
+
 /// An edit to the saved storage settings.
-#[derive(Debug)]
 #[non_exhaustive]
 pub enum StorageUpdate {
+    /// Replaces the entire storage configuration, including credentials.
+    Replace(Box<dyn StorageConfig>),
     /// Changes credential fields without replacing the storage configuration.
     Credentials(CredentialUpdate),
+}
+
+impl fmt::Debug for StorageUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Replace(_) => f.write_str("Replace(..)"),
+            Self::Credentials(update) => {
+                f.debug_tuple("Credentials").field(update).finish()
+            }
+        }
+    }
 }
 
 impl From<CredentialUpdate> for ConfigUpdate {
     fn from(update: CredentialUpdate) -> Self {
         Self {
-            storage: Some(StorageUpdate::Credentials(update)),
-            ..Self::default()
+            mount: MountConfigUpdate {
+                path: None,
+                storage: Some(StorageUpdate::Credentials(update)),
+            },
+            driver: None,
         }
     }
 }

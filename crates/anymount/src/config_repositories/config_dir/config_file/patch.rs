@@ -16,7 +16,7 @@ use windows::Win32::{
 use super::{ConfigFile, ConfigFormat};
 use crate::domain::{
     ConfigUpdate, ConfigUpdateError, CredentialEdit, CredentialUpdate,
-    StorageUpdate,
+    DriverUpdate, StorageUpdate,
 };
 
 impl ConfigFile {
@@ -281,23 +281,58 @@ enum ConfigNode<'a> {
 
 impl ConfigNode<'_> {
     fn apply(&mut self, update: ConfigUpdate) -> Result<(), ConfigUpdateError> {
-        if update.path.is_none() && update.storage.is_none() {
+        let ConfigUpdate { mount, driver } = update;
+        if mount.path.is_none() && mount.storage.is_none() && driver.is_none() {
             return Err(ConfigUpdateError);
         }
-        if let Some(path) = update.path {
-            let path = path
-                .into_os_string()
-                .into_string()
-                .map_err(|_| ConfigUpdateError)?;
-            self.edit(&["path"], Some(path.into()))?;
+        if let Some(path) = mount.path {
+            self.replace("path", path)?;
         }
-        match update.storage {
+        match driver {
+            Some(DriverUpdate::Set(driver)) => {
+                self.replace("driver", driver)?
+            }
+            Some(DriverUpdate::Clear) => self.edit(&["driver"], None)?,
+            None => {}
+        }
+        match mount.storage {
+            Some(StorageUpdate::Replace(storage)) => {
+                self.replace("storage", storage)
+            }
             Some(StorageUpdate::Credentials(update)) => self
                 .child("storage", false)?
                 .ok_or(ConfigUpdateError)?
                 .apply_credentials(update),
             None => Ok(()),
         }
+    }
+
+    fn replace(
+        &mut self,
+        key: &str,
+        value: impl serde::Serialize,
+    ) -> Result<(), ConfigUpdateError> {
+        match self {
+            Self::Json(node) => {
+                let map = node.as_object_mut().ok_or(ConfigUpdateError)?;
+                let value = serde_json::to_value(value)
+                    .map_err(|_| ConfigUpdateError)?;
+                map.insert(key.into(), value);
+            }
+            Self::Toml(node) => {
+                let map = node.as_table_mut().ok_or(ConfigUpdateError)?;
+                let value = toml::Value::try_from(value)
+                    .map_err(|_| ConfigUpdateError)?;
+                map.insert(key.into(), value);
+            }
+            Self::Yaml(node) => {
+                let map = node.as_mapping_mut().ok_or(ConfigUpdateError)?;
+                let value = serde_yaml::to_value(value)
+                    .map_err(|_| ConfigUpdateError)?;
+                map.insert(key.into(), value);
+            }
+        }
+        Ok(())
     }
 
     fn apply_credentials(
@@ -795,7 +830,7 @@ cache = 9
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let mut update = renewed_config("replacement-access");
-        update.path = Some("/mnt/new".into());
+        update.mount.path = Some("/mnt/new".into());
         repository
             .update("demo", update)
             .await
@@ -876,10 +911,8 @@ driver:
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let update = ConfigUpdate {
-            path: Some("/mnt/résumé".into()),
-            ..ConfigUpdate::default()
-        };
+        let mut update = ConfigUpdate::default();
+        update.mount.path = Some("/mnt/résumé".into());
         repository
             .update("demo", update)
             .await
@@ -893,6 +926,72 @@ driver:
             actual["storage"]["extra"][serde_yaml::Value::from(7)],
             "retained"
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn replaces_storage_and_sets_or_clears_the_driver() {
+        use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
+
+        let original_json = r#"{"path":"/mnt/demo","label":"retained","driver":{"type":"old-driver","setting":"old-setting"},"storage":{"type":"onedrive","access_token":"old-token"}}"#;
+        let original_toml = "path = '/mnt/demo'\nlabel = 'retained'\n[driver]\ntype = 'old-driver'\nsetting = 'old-setting'\n[storage]\ntype = 'onedrive'\naccess_token = 'old-token'\n";
+        for (extension, original) in [
+            ("json", original_json),
+            ("toml", original_toml),
+            ("yaml", original_json),
+        ] {
+            let directory = TempDir::new().expect("temporary directory");
+            let path = directory.path().join(format!("demo.{extension}"));
+            std::fs::write(&path, original).expect("write config");
+            let repository = ConfigDir::new(directory.path().to_path_buf());
+            let mut update = ConfigUpdate::default();
+            update.mount.storage =
+                Some(StorageUpdate::Replace(Box::new(EmptyStorageConfig)));
+            update.driver = Some(DriverUpdate::Set(Box::new(NoOpDriverConfig)));
+            repository
+                .update("demo", update)
+                .await
+                .expect("replace storage and driver");
+
+            let config =
+                repository.find("demo").expect("read replaced settings");
+            assert_eq!(config.mount.name, "demo");
+            assert_eq!(config.mount.path, std::path::Path::new("/mnt/demo"));
+            assert_eq!(
+                config.mount.storage.kind(),
+                std::any::type_name::<EmptyStorageConfig>()
+            );
+            assert_eq!(
+                config.driver.expect("configured driver").kind(),
+                std::any::type_name::<NoOpDriverConfig>()
+            );
+
+            let format = ConfigFormat::from_path(&path).expect("file format");
+            let read_document = || {
+                format
+                    .deserialize::<serde_json::Value>(
+                        &std::fs::read_to_string(&path).expect("read file"),
+                    )
+                    .expect("parse updated file")
+            };
+            assert_eq!(
+                read_document()["driver"],
+                serde_json::json!({"type": "no-op"})
+            );
+
+            let update = ConfigUpdate {
+                driver: Some(DriverUpdate::Clear),
+                ..ConfigUpdate::default()
+            };
+            repository
+                .update("demo", update)
+                .await
+                .expect("clear driver");
+
+            let actual = read_document();
+            assert!(actual.get("driver").is_none());
+            assert_eq!(actual["storage"], serde_json::json!({"type": "empty"}));
+            assert_eq!(actual["label"], "retained");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -924,7 +1023,10 @@ driver:
         std::fs::write(&path, original).expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         let mut update = renewed_config("uncommitted");
-        update.path = Some("/mnt/new".into());
+        update.mount.path = Some("/mnt/new".into());
+        update.driver = Some(DriverUpdate::Set(Box::new(
+            crate::test_utils::mocks::NoOpDriverConfig,
+        )));
 
         assert!(repository.update("demo", update).await.is_err());
         assert_eq!(
