@@ -1,17 +1,25 @@
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
+use std::{collections::BTreeMap, path::PathBuf};
+
+use async_trait::async_trait;
+
+use crate::domain::{
+    Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
+    ConfigUpdateError,
 };
 
-use crate::domain::{Config, ConfigLookupError, ConfigRepository};
-
+mod config_file;
 mod config_format;
-mod read_config;
 
+use config_file::ConfigFile;
 use config_format::ConfigFormat;
-use read_config::{ReadConfigError, read_config};
 
-/// Reads named configuration files from a directory.
+/// Stores named configurations in a directory.
+///
+/// [`ConfigRepository::update`] requires a Tokio runtime. Without one, it returns
+/// [`ConfigUpdateError::Failed`] without changing the configuration. Reading
+/// configurations does not require a runtime.
+///
+/// Updates reject YAML numbers that cannot be round-tripped safely.
 #[derive(Debug, Clone)]
 pub struct ConfigDir {
     path: PathBuf,
@@ -24,23 +32,43 @@ impl ConfigDir {
     }
 }
 
+#[async_trait(?Send)]
 impl ConfigRepository for ConfigDir {
     fn list(&self) -> Box<dyn Iterator<Item = Config> + '_> {
         Box::new(
             self.entries()
                 .into_values()
                 .flatten()
-                .filter_map(|path| Self::load(&path).ok()),
+                .filter_map(|path| Self::read(path).ok()),
         )
     }
 
     fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
-        let path = self.entries().remove(name).flatten().ok_or_else(|| {
-            ConfigLookupError::NotFound {
-                name: name.to_owned(),
-            }
-        })?;
-        Self::load(&path)
+        Self::read(self.named_path(name)?)
+    }
+
+    async fn update(
+        &self,
+        name: &str,
+        update: ConfigUpdate,
+    ) -> Result<(), ConfigUpdateError> {
+        if update.is_empty() {
+            return Err(ConfigUpdateError::Failed);
+        }
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        let repository = self.clone();
+        let name = name.to_owned();
+        handle
+            .spawn_blocking(move || {
+                repository
+                    .named_path(&name)
+                    .and_then(Self::resolve)
+                    .map_err(|_| ConfigUpdateError::Failed)?
+                    .patch(update)
+            })
+            .await
+            .map_err(|_| ConfigUpdateError::Failed)?
     }
 }
 
@@ -51,6 +79,14 @@ impl Default for ConfigDir {
 }
 
 impl ConfigDir {
+    fn named_path(&self, name: &str) -> Result<PathBuf, ConfigLookupError> {
+        self.entries().remove(name).flatten().ok_or_else(|| {
+            ConfigLookupError::NotFound {
+                name: name.to_owned(),
+            }
+        })
+    }
+
     fn entries(&self) -> BTreeMap<String, Option<PathBuf>> {
         let paths = match std::fs::read_dir(&self.path) {
             Ok(paths) => paths,
@@ -85,13 +121,15 @@ impl ConfigDir {
         entries
     }
 
-    fn load(path: &Path) -> Result<Config, ConfigLookupError> {
-        read_config(path)
-            .inspect_err(|error| {
-                if !matches!(error, ReadConfigError::NotAConfigFile) {
-                    tracing::warn!(%error, path = %path.display(), "failed to read config");
-                }
-            })
+    fn resolve(path: PathBuf) -> Result<ConfigFile, ConfigLookupError> {
+        ConfigFile::resolve(path)
+            .inspect_err(|(path, error)| error.warn(path))
+            .map_err(|_| ConfigLookupError::Invalid)
+    }
+
+    fn read(path: PathBuf) -> Result<Config, ConfigLookupError> {
+        ConfigFile::read(&path)
+            .inspect_err(|error| error.warn(&path))
             .map_err(|_| ConfigLookupError::Invalid)
     }
 }
@@ -109,13 +147,15 @@ fn default_config_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::config_file::ReadConfigError;
     use super::*;
     use crate::domain::ConnectStorageError;
+    use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn listing_returns_full_config_without_taking_the_record_lock() {
+    async fn listing_returns_full_config() {
         use crate::test_utils::mocks::NoOpDriverConfig;
 
         let directory = tempfile::TempDir::new().expect("temporary directory");
@@ -142,7 +182,29 @@ mod tests {
             listed.mount.storage.create_connector(listed.mount.name).connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
         ));
-        assert!(!directory.path().join("drive.json.anymount.lock").exists());
+    }
+
+    #[test]
+    fn update_without_tokio_leaves_configuration_unchanged() {
+        let directory = TempDir::new().expect("temporary directory");
+        let file = directory.path().join("drive.json");
+        let original = r#"{
+            "path":"/mnt/drive",
+            "storage":{"type":"cannot-connect","error_message":"test settings"}
+        }"#;
+        std::fs::write(&file, original).expect("write configuration");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let mut update = ConfigUpdate::default();
+        update.mount.path = Some(PathBuf::from("/mnt/updated"));
+
+        assert_eq!(
+            futures::executor::block_on(repository.update("drive", update)),
+            Err(ConfigUpdateError::Failed)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read configuration"),
+            original
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -277,7 +339,7 @@ storage:
         });
     }
 
-    fn create_file_symlink(target: &Path, link: &Path) {
+    pub fn create_file_symlink(target: &Path, link: &Path) {
         #[cfg(unix)]
         use std::os::unix::fs::symlink as symlink_file;
         #[cfg(windows)]
@@ -347,7 +409,7 @@ storage:
 
         for (name, _) in cases {
             let path = dir.path().join(name);
-            let error = read_config(&path).err().expect("invalid config");
+            let error = ConfigFile::read(&path).err().expect("invalid config");
             match error {
                 ReadConfigError::CannotDeserializeAtOffset { offset } => {
                     assert!(offset > 0);

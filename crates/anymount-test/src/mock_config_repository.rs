@@ -1,8 +1,13 @@
-use anymount::{Config, ConfigLookupError, ConfigRepository};
+use anymount::{
+    Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
+    ConfigUpdateError,
+};
+use async_trait::async_trait;
 
 #[derive(Debug)]
 pub struct MockConfigRepository<L, F>(pub L, pub F);
 
+#[async_trait(?Send)]
 impl<L, F, I> ConfigRepository for MockConfigRepository<L, F>
 where
     L: Fn() -> I,
@@ -16,5 +21,13 @@ where
 
     fn find(&self, name: &str) -> Result<Config, ConfigLookupError> {
         (self.1)(name)
+    }
+
+    async fn update(
+        &self,
+        _name: &str,
+        _update: ConfigUpdate,
+    ) -> Result<(), ConfigUpdateError> {
+        Err(ConfigUpdateError::Failed)
     }
 }

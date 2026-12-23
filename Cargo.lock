@@ -136,6 +136,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "toml",
+ "toml_edit 0.22.27",
  "tonic",
  "tracing",
  "tracing-appender",
@@ -168,6 +169,7 @@ name = "anymount-test"
 version = "0.1.0"
 dependencies = [
  "anymount",
+ "async-trait",
 ]
 
 [[package]]

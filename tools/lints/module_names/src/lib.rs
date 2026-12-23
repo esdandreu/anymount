@@ -100,7 +100,13 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
 
         let expected = expected_file_names(&file, &public_items);
         let actual_file_name = file.file_name().unwrap_or_default().to_string_lossy();
-        if !expected.iter().any(|name| name == &actual_file_name) {
+        let platform_base = actual_file_name
+            .strip_suffix("_unix.rs")
+            .or_else(|| actual_file_name.strip_suffix("_windows.rs"));
+        if !expected.iter().any(|name| {
+            name == &actual_file_name
+                || platform_base.is_some_and(|base| name.strip_suffix(".rs") == Some(base))
+        }) {
             let exports = public_items.join("`, `");
             let expected = expected.join("` or `");
             let display_path = file.strip_prefix(source_dir).unwrap_or(&file);
@@ -345,9 +351,13 @@ fn reports_module_name_that_does_not_match_public_item() {
     let issues = validate_module_names(temp_dir.path())
         .expect("validate module names");
 
+    let path = Path::new("domain").join("driver.rs");
     assert_eq!(
         issues,
-        ["module `domain/driver.rs` exports `MockDriver`; rename it to `mock_driver.rs`"]
+        [format!(
+            "module `{}` exports `MockDriver`; rename it to `mock_driver.rs`",
+            path.display()
+        )]
     );
 }
 
@@ -457,8 +467,9 @@ fn rejects_filename_when_parent_is_not_a_type_name_prefix() {
     let issues = validate_module_names(temp_dir.path())
         .expect("validate module names");
 
+    let path = Path::new("storage").join("path.rs");
     assert_eq!(issues.len(), 1);
-    assert!(issues[0].contains("storage/path.rs"));
+    assert!(issues[0].contains(path.to_string_lossy().as_ref()));
 }
 
 #[test]
@@ -474,6 +485,25 @@ fn accepts_module_name_that_matches_public_function() {
         .expect("validate module names");
 
     assert!(issues.is_empty());
+}
+
+#[test]
+fn platform_suffix_still_requires_a_matching_export() {
+    let temp_dir = tempfile::tempdir().expect("temporary directory");
+    for name in [
+        "open_config_file_unix.rs",
+        "open_config_file_windows.rs",
+        "unrelated_windows.rs",
+    ] {
+        fs::write(temp_dir.path().join(name), "pub fn open_config_file() {}")
+            .expect("write module");
+    }
+
+    let issues = validate_module_names(temp_dir.path())
+        .expect("validate module names");
+
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].contains("unrelated_windows.rs"));
 }
 
 #[test]

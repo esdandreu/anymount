@@ -9,9 +9,10 @@ pub mod storages;
 pub mod test_utils;
 
 pub use domain::{
-    Config, ConfigLookupError, ConfigRepository, DirEntry, DirStream,
+    Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
+    ConfigUpdateError, DirEntry, DirStream, DriverUpdate, MountConfigUpdate,
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StoragePath,
-    WriteFileError, WriteFileSession,
+    StorageUpdate, WriteFileError, WriteFileSession,
 };
 pub use mount::{MountError, mount};
 pub use read_dir::read_dir;
