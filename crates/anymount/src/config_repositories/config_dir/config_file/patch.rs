@@ -49,15 +49,26 @@ impl ConfigFile {
         source
             .read_to_string(&mut contents)
             .map_err(|_| ConfigUpdateError::Failed)?;
+        #[cfg(windows)]
+        let source_security = {
+            let security = WindowsFileSecurity::read(&source)
+                .map_err(|_| ConfigUpdateError::Failed)?;
+            // Another writer may need to replace the file while we prepare the patch.
+            drop(source);
+            security
+        };
         let replacement = patch_document(self.format, &contents, update)?;
         validate_replacement(self.format, &contents, &replacement)?;
         #[cfg(unix)]
-        let mut temporary = secure_unix_temp(&source, directory)
-            .map_err(|_| ConfigUpdateError::Failed)?;
+        let mut temporary = {
+            let temporary = secure_unix_temp(&source, directory)
+                .map_err(|_| ConfigUpdateError::Failed)?;
+            drop(source);
+            temporary
+        };
         #[cfg(windows)]
-        let mut temporary = secure_windows_temp(&source, directory)
+        let mut temporary = secure_windows_temp(&source_security, directory)
             .map_err(|_| ConfigUpdateError::Failed)?;
-        drop(source);
         temporary
             .write_all(replacement.as_bytes())
             .map_err(|_| ConfigUpdateError::Failed)?;
@@ -286,7 +297,7 @@ impl Drop for WindowsFileSecurity {
 
 #[cfg(windows)]
 fn secure_windows_temp(
-    source: &std::fs::File,
+    security: &WindowsFileSecurity,
     directory: &std::path::Path,
 ) -> std::io::Result<tempfile::NamedTempFile> {
     use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
@@ -297,7 +308,6 @@ fn secure_windows_temp(
     };
     use windows::core::PCWSTR;
 
-    let security = WindowsFileSecurity::read(source)?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: security.descriptor.0,
@@ -1060,10 +1070,10 @@ storage = { type = 'onedrive', binding = { legacy = 'old', keep = { "$__toml_pri
         set_protected_windows_dacl(&path, w!("D:P(A;;FA;;;OW)"));
         let expected = windows_dacl(&path);
         assert!(expected.0);
-        let source = std::fs::File::open(&path).expect("open source");
-        let temporary = secure_windows_temp(&source, directory.path())
+        let source_security =
+            WindowsFileSecurity::open(&path).expect("read source security");
+        let temporary = secure_windows_temp(&source_security, directory.path())
             .expect("secure temp");
-        drop(source);
         assert_eq!(windows_dacl(temporary.path()), expected);
         assert!(std::fs::read(temporary.path()).is_err());
 
