@@ -14,9 +14,8 @@ use futures::{
 use crate::{
     config_repositories::CredentialBinding,
     domain::{
-        Authorization, AuthorizationError, ConfigUpdateError,
-        ConnectorObservation, ConnectorObserver, CredentialUpdate,
-        StorageConnector,
+        ConfigUpdateError, ConnectorObservation, ConnectorObserver,
+        CredentialUpdate, RetryRenewalOutcome, StorageConnector,
     },
 };
 
@@ -31,7 +30,6 @@ pub enum SaveError {
 #[derive(Default)]
 struct Status {
     pending: bool,
-    authorization_error: Option<AuthorizationError>,
     unconfirmed: bool,
     conflict: bool,
 }
@@ -44,11 +42,6 @@ enum Started {
     NoAuth,
     Watching,
 }
-enum Request {
-    Renewal(oneshot::Sender<bool>),
-    Status(oneshot::Sender<Option<AuthorizationError>>),
-}
-
 pub struct CredentialSaves {
     binding: Arc<dyn CredentialBinding>,
     started: Option<oneshot::Receiver<Started>>,
@@ -57,7 +50,7 @@ pub struct CredentialSaves {
     saving: Option<SaveFuture>,
     final_received: bool,
     observer_lost: bool,
-    requests: mpsc::UnboundedSender<Request>,
+    requests: mpsc::UnboundedSender<oneshot::Sender<RetryRenewalOutcome>>,
     status: Arc<Mutex<Status>>,
 }
 
@@ -132,26 +125,12 @@ impl CredentialSaves {
             || self.saving.is_some()
     }
 
-    pub fn authorization_error(&self) -> Option<AuthorizationError> {
-        self.status.lock().expect("status lock").authorization_error
-    }
-
-    pub async fn refresh_status(&self) -> Option<AuthorizationError> {
+    pub async fn retry_renewal(&self) -> RetryRenewalOutcome {
         let (reply, result) = oneshot::channel();
-        if self.requests.unbounded_send(Request::Status(reply)).is_ok() {
-            if let Ok(error) = result.await {
-                return error;
-            }
+        if self.requests.unbounded_send(reply).is_err() {
+            return RetryRenewalOutcome::NothingToRetry;
         }
-        self.authorization_error()
-    }
-
-    pub async fn retry_renewal(&self) -> bool {
-        let (reply, result) = oneshot::channel();
-        self.requests
-            .unbounded_send(Request::Renewal(reply))
-            .is_ok()
-            && result.await.unwrap_or(false)
+        result.await.unwrap_or(RetryRenewalOutcome::NothingToRetry)
     }
 
     async fn receive_final(&mut self) -> Result<(), SaveError> {
@@ -234,7 +213,7 @@ struct Observer {
     binding: Arc<dyn CredentialBinding>,
     started: oneshot::Sender<Started>,
     final_snapshot: oneshot::Sender<Option<CredentialUpdate>>,
-    requests: mpsc::UnboundedReceiver<Request>,
+    requests: mpsc::UnboundedReceiver<oneshot::Sender<RetryRenewalOutcome>>,
     guard: ObserverGuard,
 }
 
@@ -247,23 +226,6 @@ impl Drop for ObserverGuard {
     fn drop(&mut self) {
         if !self.finalized {
             self.status.lock().expect("status lock").unconfirmed = true;
-        }
-    }
-}
-
-fn handle_request(
-    request: Request,
-    auth: &dyn Authorization,
-    status: &Mutex<Status>,
-) {
-    match request {
-        Request::Renewal(reply) => {
-            let _ = reply.send(auth.retry_renewal());
-        }
-        Request::Status(reply) => {
-            let error = auth.authorization_error();
-            status.lock().expect("status lock").authorization_error = error;
-            let _ = reply.send(error);
         }
     }
 }
@@ -318,7 +280,6 @@ impl ConnectorObserver for Observer {
         loop {
             {
                 let mut state = status.lock().expect("status lock");
-                state.authorization_error = auth.authorization_error();
                 state.pending = auth.credential_snapshot(saved).is_some();
             }
             if !retry {
@@ -329,7 +290,7 @@ impl ConnectorObserver for Observer {
                         select_biased! {
                             result = save => break result,
                             request = requests.next() => match request {
-                                Some(request) => handle_request(request, auth, &status),
+                                Some(reply) => { let _ = reply.send(auth.retry_renewal()); },
                                 None => return,
                             },
                         }
@@ -375,7 +336,7 @@ impl ConnectorObserver for Observer {
                     return;
                 },
                 request = requests.next() => {
-                    if let Some(request) = request { handle_request(request, auth, &status); }
+                    if let Some(reply) = request { let _ = reply.send(auth.retry_renewal()); }
                     else { return; }
                 },
                 () = wait => {
@@ -404,7 +365,10 @@ mod tests {
             let observation = observer.observe(&connector, stopped);
             let host = async {
                 saves.check_started().await.expect("observer started");
-                assert!(!saves.retry_renewal().await);
+                assert_eq!(
+                    saves.retry_renewal().await,
+                    RetryRenewalOutcome::NothingToRetry
+                );
                 stop.send(()).expect("drain");
                 saves.finish().await.expect("no credentials");
                 assert!(!saves.pending());
@@ -420,6 +384,10 @@ mod tests {
                 FakeCredentialBinding::default(),
             ));
             drop(observer);
+            assert_eq!(
+                saves.retry_renewal().await,
+                RetryRenewalOutcome::NothingToRetry
+            );
             assert!(saves.pending());
             assert!(matches!(
                 saves.check_started().await,
@@ -435,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_reports_error_without_credential_update() {
+    fn retry_routes_worker_outcomes_without_credential_update() {
         futures::executor::block_on(async {
             let (mut saves, observer) = CredentialSaves::attach(Arc::new(
                 FakeCredentialBinding::default(),
@@ -445,16 +413,15 @@ mod tests {
             let observation = observer.observe(&connector, stopped);
             let host = async {
                 saves.check_started().await.expect("observer started");
-                assert_eq!(saves.refresh_status().await, None);
-                connector.authorization_failed.store(true, Ordering::SeqCst);
-                assert_eq!(
-                    saves.refresh_status().await,
-                    Some(AuthorizationError::Temporary)
-                );
-                assert_eq!(
-                    saves.authorization_error(),
-                    Some(AuthorizationError::Temporary)
-                );
+                for outcome in [
+                    RetryRenewalOutcome::Armed,
+                    RetryRenewalOutcome::SignInRequired,
+                    RetryRenewalOutcome::NothingToRetry,
+                ] {
+                    *connector.retry_outcome.lock().expect("retry lock") =
+                        outcome;
+                    assert_eq!(saves.retry_renewal().await, outcome);
+                }
                 stop.send(()).expect("drain");
                 saves.finish().await.expect("save final credentials");
             };

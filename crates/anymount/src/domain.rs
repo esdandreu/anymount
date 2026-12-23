@@ -10,7 +10,7 @@ mod storage;
 pub use authorization::{
     Authorization, AuthorizationAttempt, AuthorizationError, CredentialEdit,
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
-    RedirectAuthorization, RedirectAuthorizationFlow,
+    RedirectAuthorization, RedirectAuthorizationFlow, RetryRenewalOutcome,
 };
 pub use config::{Config, MountConfig, StorageConfig};
 pub use config_repository::{

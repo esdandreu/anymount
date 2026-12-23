@@ -6,6 +6,7 @@ use std::{
 use super::event::{AppEvent, Event, EventHandler};
 use super::mount_service::MountService;
 
+use anymount::domain::RetryRenewalOutcome;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Terminal,
@@ -28,7 +29,6 @@ pub struct MountConfig {
     pub is_connected: bool,
     pub save_pending: bool,
     pub is_owned: bool,
-    pub authorization_error: Option<String>,
 }
 
 /// Application.
@@ -52,7 +52,7 @@ where
     S: MountService,
 {
     /// Constructs a new instance of [`App`].
-    pub async fn new(mut service: S) -> color_eyre::Result<Self> {
+    pub async fn new(service: S) -> color_eyre::Result<Self> {
         let mounts = service.list().await?;
         Ok(Self {
             running: true,
@@ -127,13 +127,11 @@ where
                         self.confirm_abandon = None;
                         if let Some(name) = self.selected_mount_name() {
                             self.message = Some(
-                                if self.service.retry_renewal(&name).await {
-                                    "Authorization renewal retry requested"
-                                        .to_owned()
-                                } else {
-                                    "Authorization renewal cannot be retried"
-                                        .to_owned()
-                                },
+                                match self.service.retry_renewal(&name).await {
+                                    RetryRenewalOutcome::Armed => "Next storage request may retry authorization renewal",
+                                    RetryRenewalOutcome::SignInRequired => "Sign in again to restore authorization",
+                                    RetryRenewalOutcome::NothingToRetry => "No authorization renewal to retry",
+                                }.to_owned(),
                             );
                         }
                         Ok(())
@@ -301,10 +299,10 @@ impl<S> Widget for &mut App<S> {
         let message = self.message.as_deref().or_else(|| {
             self.mounts_list.selected()
                 .and_then(|index| self.mounts.get(index))
-                .and_then(|mount| mount.authorization_error.as_deref().or_else(|| {
+                .and_then(|mount| {
                     (mount.is_owned && !mount.is_connected && mount.save_pending)
                         .then_some("Pending credential save: left to retry, a twice to discard")
-                }))
+                })
         });
         if let Some(message) = message {
             let [list, notice] = ratatui::layout::Layout::vertical([
@@ -340,7 +338,6 @@ mod tests {
             is_connected: false,
             save_pending: false,
             is_owned: false,
-            authorization_error: None,
         }
     }
 
@@ -448,6 +445,44 @@ mod tests {
 
         assert_eq!(app.service.connected, ["First"]);
         assert!(app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn retry_renewal_shows_next_steps() {
+        let mut app = App::new(MockMountService::new([mount("First")]))
+            .await
+            .expect("app");
+        app.select_next();
+        app.events = crate::event::EventHandler::for_test();
+        for (outcome, message) in [
+            (
+                anymount::domain::RetryRenewalOutcome::Armed,
+                "Next storage request may retry authorization renewal",
+            ),
+            (
+                anymount::domain::RetryRenewalOutcome::SignInRequired,
+                "Sign in again to restore authorization",
+            ),
+            (
+                anymount::domain::RetryRenewalOutcome::NothingToRetry,
+                "No authorization renewal to retry",
+            ),
+        ] {
+            app.service.retry_outcome = outcome;
+            app.handle_key_event(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('r'),
+                crossterm::event::KeyModifiers::NONE,
+            ))
+            .expect("retry key");
+            app.handle_events().await.expect("retry action");
+            assert_eq!(app.message.as_deref(), Some(message));
+            let mut terminal =
+                Terminal::new(TestBackend::new(100, 10)).expect("terminal");
+            terminal
+                .draw(|frame| frame.render_widget(&mut app, frame.area()))
+                .expect("render");
+            assert!(terminal.backend().to_string().contains(message));
+        }
     }
 
     #[tokio::test]

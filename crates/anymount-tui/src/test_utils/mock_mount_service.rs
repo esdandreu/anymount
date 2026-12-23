@@ -1,4 +1,5 @@
 use crate::{app::MountConfig, mount_service::MountService};
+use anymount::domain::RetryRenewalOutcome;
 use async_trait::async_trait;
 
 pub struct MockMountService {
@@ -9,6 +10,7 @@ pub struct MockMountService {
     pub shutdown_attempts: usize,
     pub abandoned: Vec<String>,
     pub stopped: Vec<String>,
+    pub retry_outcome: RetryRenewalOutcome,
 }
 
 impl MockMountService {
@@ -21,13 +23,14 @@ impl MockMountService {
             shutdown_attempts: 0,
             abandoned: Vec::new(),
             stopped: Vec::new(),
+            retry_outcome: RetryRenewalOutcome::NothingToRetry,
         }
     }
 }
 
 #[async_trait(?Send)]
 impl MountService for MockMountService {
-    async fn list(&mut self) -> color_eyre::Result<Vec<MountConfig>> {
+    async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
         Ok(self.mounts.clone())
     }
 
@@ -64,8 +67,8 @@ impl MountService for MockMountService {
         Ok(())
     }
 
-    async fn retry_renewal(&self, _name: &str) -> bool {
-        false
+    async fn retry_renewal(&self, _name: &str) -> RetryRenewalOutcome {
+        self.retry_outcome
     }
 
     async fn shutdown(&mut self) -> color_eyre::Result<()> {

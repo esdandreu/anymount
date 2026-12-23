@@ -53,6 +53,24 @@ async fn mounted() -> (
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inactive_mount_has_nothing_to_retry() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (mut mounts, id, _, _) = mounted().await;
+            mounts.entries[0].connected = false;
+            assert_eq!(
+                mounts.retry_renewal(id).await,
+                RetryRenewalOutcome::NothingToRetry
+            );
+            assert_eq!(
+                mounts.retry_renewal(MountId(99)).await,
+                RetryRenewalOutcome::NothingToRetry
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn failed_open_does_not_leave_an_owned_entry() {
     let mut mounts = ConfiguredMounts::new(EmptyRepository);
     assert!(matches!(

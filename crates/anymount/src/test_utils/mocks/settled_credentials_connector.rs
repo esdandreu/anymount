@@ -1,27 +1,32 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
 use async_trait::async_trait;
 
 use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialEdit, CredentialUpdate, Storage,
-    StorageConnector,
+    Authorization, AuthorizationAttempt, ConnectStorageError, CredentialEdit,
+    CredentialUpdate, RetryRenewalOutcome, Storage, StorageConnector,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SettledCredentialsConnector {
     settled: Arc<AtomicBool>,
-    pub authorization_failed: AtomicBool,
+    pub retry_outcome: Mutex<RetryRenewalOutcome>,
+}
+
+impl Default for SettledCredentialsConnector {
+    fn default() -> Self {
+        Self::new(Arc::new(AtomicBool::new(false)))
+    }
 }
 
 impl SettledCredentialsConnector {
     pub fn new(settled: Arc<AtomicBool>) -> Self {
         Self {
             settled,
-            authorization_failed: AtomicBool::new(false),
+            retry_outcome: Mutex::new(RetryRenewalOutcome::NothingToRetry),
         }
     }
 }
@@ -39,16 +44,10 @@ impl StorageConnector for SettledCredentialsConnector {
 
 #[async_trait(?Send)]
 impl Authorization for SettledCredentialsConnector {
-    fn authorization_error(&self) -> Option<AuthorizationError> {
-        self.authorization_failed
-            .load(Ordering::Relaxed)
-            .then_some(AuthorizationError::Temporary)
-    }
-
     fn cancel(&self, _attempt: AuthorizationAttempt) {}
 
-    fn retry_renewal(&self) -> bool {
-        false
+    fn retry_renewal(&self) -> RetryRenewalOutcome {
+        *self.retry_outcome.lock().expect("retry lock")
     }
 
     async fn settle_renewal(&self) {

@@ -5,11 +5,6 @@ use std::fmt;
 /// Interactive sign-in and credential updates for a live connector.
 #[async_trait(?Send)]
 pub trait Authorization {
-    /// Returns the latest actionable authorization error, if available.
-    fn authorization_error(&self) -> Option<AuthorizationError> {
-        None
-    }
-
     fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
         None
     }
@@ -23,9 +18,9 @@ pub trait Authorization {
 
     /// Allows the next operation to retry a completed temporary renewal failure.
     ///
-    /// Returns false for active exchanges and unusable grants. The host must
-    /// choose this explicitly: a lost response may have rotated the grant.
-    fn retry_renewal(&self) -> bool;
+    /// The host must choose this explicitly: a lost response may have rotated
+    /// the grant. An armed retry runs only on a future storage operation.
+    fn retry_renewal(&self) -> RetryRenewalOutcome;
 
     /// Waits for earlier renewals to publish any changed credentials.
     ///
@@ -48,6 +43,17 @@ pub trait Authorization {
     /// Dropping the wait does not consume any update. Compare cursors only
     /// within the same owned record.
     async fn wait_for_update(&self, after_generation: u64) -> u64;
+}
+
+/// Result of requesting an authorization renewal retry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetryRenewalOutcome {
+    /// A future storage operation may retry renewal.
+    Armed,
+    /// The grant is unusable and requires signing in again.
+    SignInRequired,
+    /// No completed renewal failure is eligible for retry.
+    NothingToRetry,
 }
 
 /// OAuth device sign-in, when supported by the provider.

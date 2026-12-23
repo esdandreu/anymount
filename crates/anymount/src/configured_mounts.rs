@@ -6,8 +6,8 @@ use crate::{
     MountError,
     config_repositories::{ManagedConfigRepository, OpenConfigError},
     domain::{
-        AuthorizationError, Config, ConnectMountError, DisconnectMountError,
-        Mount, UnregisterMountError,
+        Config, ConnectMountError, DisconnectMountError, Mount,
+        RetryRenewalOutcome, UnregisterMountError,
     },
     drivers::init_driver,
 };
@@ -29,7 +29,6 @@ pub struct MountStatus {
     pub is_connected: bool,
     pub is_registered: bool,
     pub save_pending: bool,
-    pub authorization_error: Option<AuthorizationError>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -159,7 +158,6 @@ impl ConfiguredMounts {
                     is_connected: false,
                     is_registered: false,
                     save_pending: false,
-                    authorization_error: None,
                 });
             if row.path.as_os_str().is_empty() {
                 row.path = config.mount.path;
@@ -192,28 +190,6 @@ impl ConfiguredMounts {
             .rev()
             .find(|entry| entry.name == name)
             .map(|entry| entry.id)
-    }
-
-    /// Refreshes the authorization status of an owned mount.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the mount does not exist.
-    pub async fn refresh_status(
-        &self,
-        id: MountId,
-    ) -> Result<MountStatus, ManagedMountError> {
-        let entry = self
-            .entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .ok_or(ManagedMountError::NotFound)?;
-        if entry.connected {
-            if let Some(saves) = &entry.saves {
-                saves.refresh_status().await;
-            }
-        }
-        Ok(entry.status())
     }
 
     pub async fn connect(
@@ -424,7 +400,7 @@ impl ConfiguredMounts {
         Ok(())
     }
 
-    pub async fn retry_renewal(&self, id: MountId) -> bool {
+    pub async fn retry_renewal(&self, id: MountId) -> RetryRenewalOutcome {
         if let Some(entry) = self
             .entries
             .iter()
@@ -434,7 +410,7 @@ impl ConfiguredMounts {
                 return saves.retry_renewal().await;
             }
         }
-        false
+        RetryRenewalOutcome::NothingToRetry
     }
 
     pub async fn abandon_save(
@@ -484,10 +460,6 @@ impl Entry {
                 .saves
                 .as_ref()
                 .is_some_and(CredentialSaves::pending),
-            authorization_error: self
-                .saves
-                .as_ref()
-                .and_then(CredentialSaves::authorization_error),
         }
     }
 

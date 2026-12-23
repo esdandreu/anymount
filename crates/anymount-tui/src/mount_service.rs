@@ -1,17 +1,17 @@
 use crate::app::MountConfig;
 use anymount::{
     config_repositories::ManagedConfigRepository,
-    configured_mounts::ConfiguredMounts,
+    configured_mounts::ConfiguredMounts, domain::RetryRenewalOutcome,
 };
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
 pub trait MountService {
-    async fn list(&mut self) -> color_eyre::Result<Vec<MountConfig>>;
+    async fn list(&self) -> color_eyre::Result<Vec<MountConfig>>;
     async fn connect(&mut self, name: &str) -> color_eyre::Result<()>;
     async fn disconnect(&mut self, name: &str) -> color_eyre::Result<()>;
     async fn abandon_save(&mut self, name: &str) -> color_eyre::Result<()>;
-    async fn retry_renewal(&self, name: &str) -> bool;
+    async fn retry_renewal(&self, name: &str) -> RetryRenewalOutcome;
     async fn shutdown(&mut self) -> color_eyre::Result<()>;
 }
 
@@ -29,28 +29,20 @@ impl AnymountMountService {
 
 #[async_trait(?Send)]
 impl MountService for AnymountMountService {
-    async fn list(&mut self) -> color_eyre::Result<Vec<MountConfig>> {
-        let mounts = self.mounts.list();
-        let mut rows = Vec::with_capacity(mounts.len());
-        for mount in mounts {
-            let mount = if let Some(id) = mount.id {
-                self.mounts.refresh_status(id).await?
-            } else {
-                mount
-            };
-            rows.push(MountConfig {
+    async fn list(&self) -> color_eyre::Result<Vec<MountConfig>> {
+        Ok(self
+            .mounts
+            .list()
+            .into_iter()
+            .map(|mount| MountConfig {
                 name: mount.name,
                 path: mount.path,
                 storage_type: mount.storage_type,
                 is_connected: mount.is_connected,
                 save_pending: mount.save_pending,
                 is_owned: mount.id.is_some(),
-                authorization_error: mount
-                    .authorization_error
-                    .map(|error| error.to_string()),
-            });
-        }
-        Ok(rows)
+            })
+            .collect())
     }
 
     async fn connect(&mut self, name: &str) -> color_eyre::Result<()> {
@@ -86,9 +78,9 @@ impl MountService for AnymountMountService {
         Ok(())
     }
 
-    async fn retry_renewal(&self, name: &str) -> bool {
+    async fn retry_renewal(&self, name: &str) -> RetryRenewalOutcome {
         let Some(id) = self.mounts.id_for_name(name) else {
-            return false;
+            return RetryRenewalOutcome::NothingToRetry;
         };
         self.mounts.retry_renewal(id).await
     }
@@ -126,7 +118,7 @@ mod tests {
     #[tokio::test]
     async fn listing_reflects_repository_changes() {
         let catalog = TestCatalog::new(vec![("first", "/first")]);
-        let mut service = AnymountMountService::new(catalog.clone());
+        let service = AnymountMountService::new(catalog.clone());
         assert_eq!(
             service.list().await.expect("list")[0].path,
             std::path::Path::new("/first")
