@@ -17,7 +17,7 @@ use windows::Win32::{
     },
 };
 
-use super::{ConfigFile, ConfigFormat};
+use super::{ConfigFile, ConfigFileContent, ConfigFormat, open_config_file};
 use crate::domain::{
     ConfigUpdate, ConfigUpdateError, CredentialEdit, CredentialUpdate,
     DriverUpdate, StorageUpdate,
@@ -43,7 +43,7 @@ impl ConfigFile {
         } else {
             &[repository, directory]
         };
-        let mut source = super::open_config_file(&self.target, owners, true)
+        let mut source = open_config_file(&self.target, owners, true)
             .map_err(|_| ConfigUpdateError::Failed)?;
         let mut contents = String::new();
         source
@@ -374,11 +374,9 @@ fn validate_replacement(
     original: &str,
     replacement: &str,
 ) -> Result<(), ConfigUpdateError> {
-    if format
-        .deserialize::<super::ConfigFileContent>(original)
-        .is_ok()
+    if format.deserialize::<ConfigFileContent>(original).is_ok()
         && format
-            .deserialize::<super::ConfigFileContent>(replacement)
+            .deserialize::<ConfigFileContent>(replacement)
             .is_err()
     {
         return Err(ConfigUpdateError::Failed);
@@ -614,42 +612,28 @@ impl<'json> ConfigNode<'_, 'json> {
             }
             return Ok(());
         }
+        if let Some(value) = value {
+            if let Self::Json(node) = self {
+                node.object_mut()?
+                    .0
+                    .insert(Cow::Borrowed(key), JsonNode::Edited(value));
+                return Ok(());
+            }
+            return self.replace(key, value);
+        }
         match self {
             Self::Json(node) => {
-                let map = &mut node.object_mut()?.0;
-                if let Some(value) = value {
-                    map.insert(Cow::Borrowed(key), JsonNode::Edited(value));
-                } else {
-                    map.remove(key);
-                }
+                node.object_mut()?.0.remove(key);
             }
             Self::Toml(node) => {
-                let map = node
-                    .as_table_like_mut()
-                    .ok_or(ConfigUpdateError::Failed)?;
-                if let Some(value) = value {
-                    let value = serde::Serialize::serialize(
-                        &value,
-                        toml_edit::ser::ValueSerializer::new(),
-                    )
-                    .map_err(|_| ConfigUpdateError::Failed)?;
-                    map.insert(key, toml_edit::Item::Value(value));
-                } else {
-                    map.remove(key);
-                }
+                node.as_table_like_mut()
+                    .ok_or(ConfigUpdateError::Failed)?
+                    .remove(key);
             }
             Self::Yaml(node) => {
-                let map =
-                    node.as_mapping_mut().ok_or(ConfigUpdateError::Failed)?;
-                if let Some(value) = value {
-                    map.insert(
-                        key.into(),
-                        serde_yaml::to_value(value)
-                            .map_err(|_| ConfigUpdateError::Failed)?,
-                    );
-                } else {
-                    map.remove(key);
-                }
+                node.as_mapping_mut()
+                    .ok_or(ConfigUpdateError::Failed)?
+                    .remove(key);
             }
         }
         Ok(())
