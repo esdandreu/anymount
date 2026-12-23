@@ -313,18 +313,21 @@ mod tests {
         let security =
             WindowsFileSecurity::open(path).expect("read descriptor");
         assert!(!security.labels.is_null(), "missing mandatory label ACL");
-        let mut ace = std::ptr::null_mut();
+        let mut raw_ace = std::ptr::null_mut();
         // SAFETY: The descriptor owns the ACL and any ACE returned by GetAce.
         // We check the ACE type before accessing its policy mask and SID.
         unsafe {
-            GetAce(security.labels, 0, &mut ace).expect("read mandatory label");
+            GetAce(security.labels, 0, &mut raw_ace)
+                .expect("read mandatory label");
+            let ace = std::ptr::NonNull::new(raw_ace)
+                .expect("GetAce returned a null ACE");
             assert_eq!(
-                (*ace.cast::<ACE_HEADER>()).AceType,
+                ace.cast::<ACE_HEADER>().as_ref().AceType,
                 SYSTEM_MANDATORY_LABEL_ACE_TYPE
             );
             let ace = ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
-            let policy = (*ace).Mask;
-            let sid = PSID((&raw mut (*ace).SidStart).cast());
+            let policy = ace.as_ref().Mask;
+            let sid = PSID((&raw mut (*ace.as_ptr()).SidStart).cast());
             assert!(
                 IsWellKnownSid(sid, WinLowLabelSid).as_bool(),
                 "not the low-integrity SID"
