@@ -14,6 +14,12 @@ use config_file::ConfigFile;
 use config_format::ConfigFormat;
 
 /// Stores named configurations in a directory.
+///
+/// [`ConfigRepository::update`] requires a Tokio runtime. Without one, it returns
+/// [`ConfigUpdateError::Failed`] without changing the configuration. Reading
+/// configurations does not require a runtime.
+///
+/// Updates reject YAML numbers that cannot be round-tripped safely.
 #[derive(Debug, Clone)]
 pub struct ConfigDir {
     path: PathBuf,
@@ -46,17 +52,23 @@ impl ConfigRepository for ConfigDir {
         name: &str,
         update: ConfigUpdate,
     ) -> Result<(), ConfigUpdateError> {
+        if update.is_empty() {
+            return Err(ConfigUpdateError::Failed);
+        }
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| ConfigUpdateError::Failed)?;
         let repository = self.clone();
         let name = name.to_owned();
-        tokio::task::spawn_blocking(move || {
-            repository
-                .named_path(&name)
-                .and_then(Self::resolve)
-                .map_err(|_| ConfigUpdateError)?
-                .patch(update)
-        })
-        .await
-        .map_err(|_| ConfigUpdateError)?
+        handle
+            .spawn_blocking(move || {
+                repository
+                    .named_path(&name)
+                    .and_then(Self::resolve)
+                    .map_err(|_| ConfigUpdateError::Failed)?
+                    .patch(update)
+            })
+            .await
+            .map_err(|_| ConfigUpdateError::Failed)?
     }
 }
 
@@ -116,9 +128,8 @@ impl ConfigDir {
     }
 
     fn read(path: PathBuf) -> Result<Config, ConfigLookupError> {
-        let file = Self::resolve(path)?;
-        file.read()
-            .inspect_err(|error| error.warn(&file.entry))
+        ConfigFile::read(&path)
+            .inspect_err(|error| error.warn(&path))
             .map_err(|_| ConfigLookupError::Invalid)
     }
 }
@@ -171,6 +182,29 @@ mod tests {
             listed.mount.storage.create_connector(listed.mount.name).connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
         ));
+    }
+
+    #[test]
+    fn update_without_tokio_leaves_configuration_unchanged() {
+        let directory = TempDir::new().expect("temporary directory");
+        let file = directory.path().join("drive.json");
+        let original = r#"{
+            "path":"/mnt/drive",
+            "storage":{"type":"cannot-connect","error_message":"test settings"}
+        }"#;
+        std::fs::write(&file, original).expect("write configuration");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let mut update = ConfigUpdate::default();
+        update.mount.path = Some(PathBuf::from("/mnt/updated"));
+
+        assert_eq!(
+            futures::executor::block_on(repository.update("drive", update)),
+            Err(ConfigUpdateError::Failed)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read configuration"),
+            original
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -375,11 +409,7 @@ storage:
 
         for (name, _) in cases {
             let path = dir.path().join(name);
-            let error = ConfigFile::resolve(path)
-                .expect("config file")
-                .read()
-                .err()
-                .expect("invalid config");
+            let error = ConfigFile::read(&path).err().expect("invalid config");
             match error {
                 ReadConfigError::CannotDeserializeAtOffset { offset } => {
                     assert!(offset > 0);

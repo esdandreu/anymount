@@ -33,16 +33,19 @@ impl ConfigFile {
         })
     }
 
-    pub fn read(&self) -> Result<Config, ReadConfigError> {
-        let name = self
-            .entry
+    pub fn read(entry: &Path) -> Result<Config, ReadConfigError> {
+        let format = ConfigFormat::from_path(entry)
+            .ok_or(ReadConfigError::NotAConfigFile)?;
+        let name = entry
             .file_stem()
             .and_then(|stem| stem.to_str())
             .ok_or(ReadConfigError::NotAConfigFile)?;
         let directory =
-            self.entry.parent().ok_or(ReadConfigError::NotAConfigFile)?;
-        let contents = self.contents(&[directory], false)?;
-        let content: ConfigFileContent = self.format.deserialize(&contents)?;
+            entry.parent().ok_or(ReadConfigError::NotAConfigFile)?;
+        let mut contents = String::new();
+        open_config_file(entry, &[directory], false)?
+            .read_to_string(&mut contents)?;
+        let content: ConfigFileContent = format.deserialize(&contents)?;
         Ok(Config {
             mount: MountConfig {
                 name: name.to_owned(),
@@ -51,17 +54,6 @@ impl ConfigFile {
             },
             driver: content.driver,
         })
-    }
-
-    fn contents(
-        &self,
-        owners: &[&Path],
-        single_link: bool,
-    ) -> Result<String, ReadConfigError> {
-        let mut contents = String::new();
-        open_config_file(&self.target, owners, single_link)?
-            .read_to_string(&mut contents)?;
-        Ok(contents)
     }
 }
 
@@ -205,8 +197,8 @@ mod tests {
         std::fs::write(&path, "not a config").expect("write config");
 
         assert!(matches!(
-            ConfigFile::resolve(path),
-            Err((_, ReadConfigError::NotAConfigFile))
+            ConfigFile::read(&path),
+            Err(ReadConfigError::NotAConfigFile)
         ));
     }
 
@@ -225,9 +217,8 @@ key = "value"
         )
         .expect("write config");
 
-        let file = ConfigFile::resolve(path).expect("resolve config");
         assert!(matches!(
-            file.read(),
+            ConfigFile::read(&path),
             Err(ReadConfigError::CannotDeserialize
                 | ReadConfigError::CannotDeserializeAtOffset { .. })
         ));
@@ -249,9 +240,8 @@ key = "value"
         );
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let file = ConfigFile::resolve(path).expect("resolve fifo");
             let _ = sender.send(matches!(
-                file.read(),
+                ConfigFile::read(&path),
                 Err(ReadConfigError::NotAConfigFile)
             ));
         });
@@ -339,8 +329,7 @@ error_message = "writable"
         let path = directory.path().join("drive.toml");
         std::fs::write(&path, "access_token = sentinel-secret")
             .expect("write invalid configuration");
-        let file = ConfigFile::resolve(path).expect("resolve config");
-        let error = file.read().err().expect("parse failure");
+        let error = ConfigFile::read(&path).err().expect("parse failure");
         assert!(matches!(
             error,
             ReadConfigError::CannotDeserializeAtOffset { .. }

@@ -28,6 +28,6 @@ where
         _name: &str,
         _update: ConfigUpdate,
     ) -> Result<(), ConfigUpdateError> {
-        Err(ConfigUpdateError)
+        Err(ConfigUpdateError::Failed)
     }
 }

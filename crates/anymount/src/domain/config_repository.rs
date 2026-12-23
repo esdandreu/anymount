@@ -22,9 +22,15 @@ pub trait ConfigRepository {
     /// together. The name is resolved at update time; concurrent updates
     /// need not apply in order.
     ///
+    /// Dropping the future after polling it does not guarantee cancellation;
+    /// the update may still be applied.
+    ///
     /// # Errors
     ///
-    /// Returns an error for an empty update or if the record cannot be updated.
+    /// Returns [`ConfigUpdateError::Failed`] for an empty update or if the
+    /// record cannot be updated. Returns
+    /// [`ConfigUpdateError::DurabilityUnconfirmed`] if the update was applied
+    /// but its durability could not be confirmed.
     async fn update(
         &self,
         name: &str,
@@ -90,6 +96,21 @@ impl fmt::Debug for StorageUpdate {
     }
 }
 
+impl ConfigUpdate {
+    /// Returns whether the update specifies no changes.
+    pub fn is_empty(&self) -> bool {
+        self.driver.is_none()
+            && self.mount.path.is_none()
+            && match &self.mount.storage {
+                None => true,
+                Some(StorageUpdate::Replace(_)) => false,
+                Some(StorageUpdate::Credentials(update)) => {
+                    update.fields.is_empty()
+                }
+            }
+    }
+}
+
 impl From<CredentialUpdate> for ConfigUpdate {
     fn from(update: CredentialUpdate) -> Self {
         Self {
@@ -110,7 +131,16 @@ pub enum ConfigLookupError {
     Invalid,
 }
 
-/// The configuration could not be updated.
+/// An error applying a configuration update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("could not update configuration")]
-pub struct ConfigUpdateError;
+#[non_exhaustive]
+pub enum ConfigUpdateError {
+    /// The update was not applied.
+    #[error("could not update configuration")]
+    Failed,
+    /// The replacement is visible, but its crash durability is unconfirmed.
+    #[error(
+        "configuration was updated, but crash durability could not be confirmed"
+    )]
+    DurabilityUnconfirmed,
+}
