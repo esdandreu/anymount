@@ -1,7 +1,8 @@
 use async_trait::async_trait;
+use futures::channel::oneshot;
 use std::path::PathBuf;
 
-use super::{ConnectStorageError, Mount, MountConfig};
+use super::{ConnectStorageError, Mount, MountConfig, StorageConnector};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -11,12 +12,69 @@ pub trait Driver {
         &self,
         config: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError>;
+
+    /// Registers a mount with an optional observer on the connector's executor.
+    ///
+    /// Drivers without observation support drop the observer and mount normally.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Driver::mount`].
+    async fn mount_with_observer(
+        &self,
+        config: &MountConfig,
+        observer: ConnectorObservation,
+    ) -> Result<Box<dyn Mount>, MountError> {
+        drop(observer);
+        self.mount(config).await
+    }
+
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
 
     fn kind(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
+}
+
+/// Carries an observer to the executor that opens the connector.
+pub struct ConnectorObservation(Box<dyn ConnectorObserver + Send>);
+
+impl ConnectorObservation {
+    /// Prepares an observer to move to the connector's executor.
+    pub fn new(observer: impl ConnectorObserver + Send + 'static) -> Self {
+        Self(Box::new(observer))
+    }
+
+    /// Observes the connector until its storage has drained.
+    pub async fn observe(
+        self,
+        connector: &dyn StorageConnector,
+        stopped: oneshot::Receiver<()>,
+    ) {
+        self.0.observe(connector, stopped).await;
+    }
+}
+
+impl std::fmt::Debug for ConnectorObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorObservation")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Observes the live connector on its owning executor.
+#[async_trait(?Send)]
+pub trait ConnectorObserver {
+    /// Runs alongside connection and requests, then finishes after storage drains.
+    ///
+    /// The stop signal is sent once the driver has dropped the live storage.
+    /// The observer can finish asynchronously after that signal.
+    async fn observe(
+        self: Box<Self>,
+        connector: &dyn StorageConnector,
+        stopped: oneshot::Receiver<()>,
+    );
 }
 
 #[typetag::serde(tag = "type")]

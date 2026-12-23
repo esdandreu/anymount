@@ -1,46 +1,56 @@
 use crate::domain::{
-    ConnectStorageError, DirEntry, MountConfig, MountError, ReadDirError,
-    ReadFileAtError, Storage, StorageConnector, StoragePath,
+    ConnectStorageError, ConnectorObservation, DirEntry, DirStream,
+    MountConfig, MountError, ReadDirError, ReadFileAtError, Storage,
+    StorageConnector, StoragePath,
 };
 use futures::{
-    Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
+    Sink, SinkExt, StreamExt, channel::oneshot, io::AsyncWrite,
     stream::FuturesUnordered,
 };
 use std::{
+    future::Future,
     io::{self, Write},
     ops::Range,
     pin::Pin,
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     task::{Context, Poll},
     thread::JoinHandle,
 };
 
 pub struct BlockingStorage {
     requests: tokio::sync::mpsc::Sender<Request>,
-    // Close the request channel before joining its worker.
+    // Close the request channel before waiting for its worker.
     _worker: StorageWorker,
 }
 
-struct StorageWorker(Option<JoinHandle<()>>);
+enum StorageWorker {
+    Join(Option<JoinHandle<()>>),
+    Drain(Mutex<mpsc::Receiver<()>>),
+}
 
 impl Drop for StorageWorker {
     fn drop(&mut self) {
-        if let Some(worker) = self.0.take() {
-            let _ = worker.join();
+        match self {
+            Self::Join(worker) => {
+                if let Some(worker) = worker.take() {
+                    let _ = worker.join();
+                }
+            }
+            Self::Drain(drained) => {
+                let _ = drained.get_mut().expect("drain lock").recv();
+            }
         }
     }
 }
+
+type DirRequest = mpsc::Sender<Option<Result<Box<dyn DirEntry>, ReadDirError>>>;
 
 enum Request {
     ReadDir(
         StoragePath,
         mpsc::Sender<
             Result<
-                tokio::sync::mpsc::UnboundedSender<
-                    mpsc::Sender<
-                        Option<Result<Box<dyn DirEntry>, ReadDirError>>,
-                    >,
-                >,
+                tokio::sync::mpsc::UnboundedSender<DirRequest>,
                 ReadDirError,
             >,
         >,
@@ -53,35 +63,16 @@ enum Request {
     ),
 }
 
-async fn handle_request(storage: &dyn Storage, request: Request) {
+async fn handle_request(
+    storage: &dyn Storage,
+    request: Request,
+) -> Option<(DirStream, tokio::sync::mpsc::UnboundedReceiver<DirRequest>)> {
     match request {
         Request::ReadDir(path, reply) => match storage.read_dir(path).await {
-            Ok(mut entries) => {
-                let (next, mut requests) = tokio::sync::mpsc::unbounded_channel::<
-                    mpsc::Sender<
-                        Option<Result<Box<dyn DirEntry>, ReadDirError>>,
-                    >,
-                >();
+            Ok(entries) => {
+                let (next, requests) = tokio::sync::mpsc::unbounded_channel();
                 if reply.send(Ok(next)).is_ok() {
-                    tokio::task::spawn_local(async move {
-                        while let Some(reply) = requests.recv().await {
-                            let item = entries.next().await.map(|result| {
-                                result.and_then(|entry| {
-                                    if entry.size().is_none()
-                                        || entry.accessed().is_none()
-                                    {
-                                        Err(ReadDirError::NotSupported)
-                                    } else {
-                                        Ok(entry)
-                                    }
-                                })
-                            });
-                            let done = !matches!(item, Some(Ok(_)));
-                            if reply.send(item).is_err() || done {
-                                break;
-                            }
-                        }
-                    });
+                    return Some((entries, requests));
                 }
             }
             Err(error) => {
@@ -96,7 +87,7 @@ async fn handle_request(storage: &dyn Storage, request: Request) {
             };
             let result = tokio::select! {
                 biased;
-                _ = cancelled => return,
+                _ = cancelled => return None,
                 result = storage.read_file_at(path, &mut writer, range) => result,
             };
             let result = result.and_then(|count| {
@@ -111,6 +102,68 @@ async fn handle_request(storage: &dyn Storage, request: Request) {
             let _ = writer.sender.send(RangeResponse::Done(result)).await;
         }
     }
+    None
+}
+
+async fn serve_directory(
+    mut entries: DirStream,
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<DirRequest>,
+) {
+    while let Some(reply) = requests.recv().await {
+        let item = entries.next().await.map(|result| {
+            result.and_then(|entry| {
+                if entry.size().is_none() || entry.accessed().is_none() {
+                    Err(ReadDirError::NotSupported)
+                } else {
+                    Ok(entry)
+                }
+            })
+        });
+        let done = !matches!(item, Some(Ok(_)));
+        if reply.send(item).is_err() || done {
+            break;
+        }
+    }
+}
+
+async fn serve_connection(
+    connect: impl Future<Output = Result<Box<dyn Storage>, ConnectStorageError>>,
+    mut receiver: tokio::sync::mpsc::Receiver<Request>,
+    started: mpsc::SyncSender<Result<(), ConnectStorageError>>,
+) {
+    let storage = match connect.await {
+        Ok(storage) => {
+            if started.send(Ok(())).is_err() {
+                return;
+            }
+            storage
+        }
+        Err(error) => {
+            let _ = started.send(Err(error));
+            return;
+        }
+    };
+    const MAX_ACTIVE_REQUESTS: usize = 4;
+    let mut accepting = true;
+    let mut active = FuturesUnordered::new();
+    let mut directories = FuturesUnordered::new();
+    while accepting || !active.is_empty() {
+        tokio::select! {
+            Some(directory) = active.next(), if !active.is_empty() => {
+                if let Some((entries, requests)) = directory {
+                    directories.push(serve_directory(entries, requests));
+                }
+            }
+            _ = directories.next(), if !directories.is_empty() => {}
+            request = receiver.recv(), if accepting && active.len() < MAX_ACTIVE_REQUESTS => {
+                if let Some(request) = request {
+                    active.push(handle_request(storage.as_ref(), request));
+                } else {
+                    accepting = false;
+                }
+            }
+        }
+    }
 }
 
 enum RangeResponse {
@@ -118,9 +171,7 @@ enum RangeResponse {
     Done(Result<u64, ReadFileAtError>),
 }
 struct NativeDir {
-    requests: tokio::sync::mpsc::UnboundedSender<
-        mpsc::Sender<Option<Result<Box<dyn DirEntry>, ReadDirError>>>,
-    >,
+    requests: tokio::sync::mpsc::UnboundedSender<DirRequest>,
     done: bool,
 }
 
@@ -223,11 +274,14 @@ impl AsyncWrite for ChunkWriter {
 }
 
 impl BlockingStorage {
-    pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
+    pub async fn open_mount(
+        config: &MountConfig,
+        observer: Option<ConnectorObservation>,
+    ) -> Result<Self, MountError> {
         let identity = config.name.clone();
         let storage = config.storage.clone();
         tokio::task::spawn_blocking(move || {
-            Self::open(move || storage.create_connector(identity))
+            Self::open(move || storage.create_connector(identity), observer)
         })
         .await
         .map_err(|error| MountError::CannotMountAtPath {
@@ -239,32 +293,11 @@ impl BlockingStorage {
 
     fn open(
         open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
+        observer: Option<ConnectorObservation>,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open().connect().await }))
-    }
-
-    #[cfg(test)]
-    pub fn from_factory<
-        T: crate::domain::Storage + 'static,
-        F: FnOnce() -> T + Send + 'static,
-    >(
-        factory: F,
-    ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || {
-            Box::pin(async move { Ok(Box::new(factory()) as Box<dyn Storage>) })
-        })
-    }
-
-    fn start<F>(factory: F) -> Result<Self, ConnectStorageError>
-    where
-        F: FnOnce() -> LocalBoxFuture<
-                'static,
-                Result<Box<dyn Storage>, ConnectStorageError>,
-            > + Send
-            + 'static,
-    {
-        let (requests, mut receiver) = tokio::sync::mpsc::channel(16);
+        let (requests, receiver) = tokio::sync::mpsc::channel(16);
         let (started, ready) = mpsc::sync_channel(1);
+        let (drained, drain) = observer.is_some().then(mpsc::channel).unzip();
         let worker = std::thread::Builder::new()
             .name("anymount-storage".to_owned())
             .spawn(move || {
@@ -286,28 +319,29 @@ impl BlockingStorage {
                     };
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&runtime, async move {
-                    let storage = match factory().await {
-                        Ok(storage) => {
-                            let _ = started.send(Ok(()));
-                            storage
-                        }
-                        Err(error) => {
-                            let _ = started.send(Err(error));
-                            return;
-                        }
+                    let Some(observer) = observer else {
+                        serve_connection(
+                            async move { open().connect().await },
+                            receiver,
+                            started,
+                        )
+                        .await;
+                        return;
                     };
-                    const MAX_ACTIVE_REQUESTS: usize = 4;
-                    let mut active = FuturesUnordered::new();
-                    loop {
-                        tokio::select! {
-                            _ = active.next(), if !active.is_empty() => {}
-                            request = receiver.recv(), if active.len() < MAX_ACTIVE_REQUESTS => {
-                                let Some(request) = request else { break };
-                                active.push(handle_request(storage.as_ref(), request));
-                            }
-                        }
-                    }
-                    while active.next().await.is_some() {}
+
+                    let connector = open();
+                    let connector = connector.as_ref();
+                    let (stop, stopped) = oneshot::channel();
+                    tokio::join!(
+                        biased;
+                        observer.observe(connector, stopped),
+                        async move {
+                            serve_connection(connector.connect(), receiver, started).await;
+                            let _ = stop.send(());
+                            // The observer may keep the worker alive for retries.
+                            drop(drained);
+                        },
+                    );
                 });
             })
             .map_err(|error| ConnectStorageError::Failed {
@@ -320,9 +354,26 @@ impl BlockingStorage {
         })??;
         Ok(Self {
             requests,
-            _worker: StorageWorker(Some(worker)),
+            _worker: if let Some(drain) = drain {
+                StorageWorker::Drain(Mutex::new(drain))
+            } else {
+                StorageWorker::Join(Some(worker))
+            },
         })
     }
+
+    #[cfg(test)]
+    pub fn from_factory<T: Storage + 'static>(
+        factory: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Self, ConnectStorageError> {
+        use crate::test_utils::mocks::LocalTaskStorageConnector;
+
+        Self::open(
+            move || Box::new(LocalTaskStorageConnector::new(factory())),
+            None,
+        )
+    }
+
     pub fn read_dir(
         &self,
         path: StoragePath,
@@ -422,7 +473,7 @@ mod tests {
     use super::*;
     use crate::test_utils::mocks::{
         GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
-        MockStorage, TestDirEntry,
+        MockStorage, ObserveConnector, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -432,16 +483,35 @@ mod tests {
     use std::time::SystemTime;
 
     #[test]
-    fn drop_waits_for_worker_storage_destructor() {
+    fn drop_drains_storage_without_waiting_for_the_observer() {
         let (entered, entered_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let dropped = Arc::new(AtomicBool::new(false));
-        let worker_dropped = dropped.clone();
-        let storage = BlockingStorage::from_factory(move || GatedDropStorage {
-            entered,
-            release: release_rx,
-            dropped: worker_dropped,
-        })
+        let worker_dropped = Arc::clone(&dropped);
+        let observer_dropped = Arc::clone(&dropped);
+        let (report, stopped) = mpsc::channel();
+        let (resume, pending) = oneshot::channel();
+        let (observer_done, completed) = mpsc::channel();
+        let observer = ConnectorObservation::new(ObserveConnector::new(
+            move |stop: oneshot::Receiver<()>| async move {
+                stop.await.expect("stop observer");
+                report
+                    .send(observer_dropped.load(Ordering::SeqCst))
+                    .expect("report stop");
+                pending.await.expect("resume observer");
+                observer_done.send(()).expect("report completion");
+            },
+        ));
+        let storage = BlockingStorage::open(
+            move || {
+                Box::new(LocalTaskStorageConnector::new(GatedDropStorage {
+                    entered,
+                    release: release_rx,
+                    dropped: worker_dropped,
+                }))
+            },
+            Some(observer),
+        )
         .expect("create worker");
 
         let (finished, finished_rx) = mpsc::channel();
@@ -456,11 +526,22 @@ mod tests {
         let early = finished_rx.recv_timeout(Duration::from_millis(100));
         release.send(()).expect("release storage destructor");
         assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        let drained = finished_rx.recv_timeout(Duration::from_secs(5));
         assert!(
-            finished_rx
+            stopped
                 .recv_timeout(Duration::from_secs(5))
-                .expect("native storage drop finishes after worker cleanup")
+                .expect("observer sees stop after storage drop")
         );
+        resume
+            .send(())
+            .expect("observer still pending after storage drop");
+        assert!(
+            drained
+                .expect("storage drop finishes without joining the observer")
+        );
+        completed
+            .recv_timeout(Duration::from_secs(5))
+            .expect("observer finishes on its worker");
         drop_thread.join().expect("join drop thread");
     }
 
@@ -525,7 +606,7 @@ mod tests {
         });
         let storage = BlockingStorage {
             requests,
-            _worker: StorageWorker(None),
+            _worker: StorageWorker::Join(None),
         };
         let mut writer = Vec::new();
         assert!(matches!(
@@ -561,7 +642,7 @@ mod tests {
             });
             let storage = BlockingStorage {
                 requests,
-                _worker: StorageWorker(None),
+                _worker: StorageWorker::Join(None),
             };
             let mut writer = Vec::new();
             let result =
@@ -597,7 +678,7 @@ mod tests {
         });
         let storage = BlockingStorage {
             requests,
-            _worker: StorageWorker(None),
+            _worker: StorageWorker::Join(None),
         };
         let mut writer = io::Cursor::new(vec![9, 9]);
         writer.set_position(1);
@@ -772,18 +853,21 @@ mod tests {
 
     #[test]
     fn worker_serves_requests_from_a_local_connector() {
-        let worker = BlockingStorage::open(|| {
-            let mut storage = MockStorage::new();
-            storage.expect_read_dir().returning(|_| {
-                Ok(vec![Box::new(TestDirEntry {
-                    name: "worker-local".into(),
-                    is_directory: false,
-                    size: Some(0),
-                    accessed: Some(SystemTime::UNIX_EPOCH),
-                })])
-            });
-            Box::new(LocalTaskStorageConnector::new(storage))
-        })
+        let worker = BlockingStorage::open(
+            || {
+                let mut storage = MockStorage::new();
+                storage.expect_read_dir().returning(|_| {
+                    Ok(vec![Box::new(TestDirEntry {
+                        name: "worker-local".into(),
+                        is_directory: false,
+                        size: Some(0),
+                        accessed: Some(SystemTime::UNIX_EPOCH),
+                    })])
+                });
+                Box::new(LocalTaskStorageConnector::new(storage))
+            },
+            None,
+        )
         .expect("open worker-local storage");
         let mut entries =
             worker.read_dir(StoragePath::root()).expect("list root");
@@ -803,10 +887,21 @@ mod tests {
             path: "/tmp/test".into(),
             storage,
         };
-        let result = BlockingStorage::open_mount(&mount).await;
+        let (report, stopped) = oneshot::channel();
+        let observer = ConnectorObservation::new(ObserveConnector::new(
+            move |stop: oneshot::Receiver<()>| async move {
+                stop.await.expect("stop observer");
+                report.send(()).expect("report stop");
+            },
+        ));
+        let result = BlockingStorage::open_mount(&mount, Some(observer)).await;
         assert!(matches!(
             result,
             Err(MountError::CannotConnectStorage(ConnectStorageError::Failed { message, .. })) if message == "unavailable"
         ));
+        tokio::time::timeout(Duration::from_secs(5), stopped)
+            .await
+            .expect("observer stops after connection failure")
+            .expect("observer reports stop");
     }
 }

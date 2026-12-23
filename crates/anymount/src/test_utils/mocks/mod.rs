@@ -12,6 +12,8 @@ mod no_op_driver;
 mod no_op_driver_config;
 mod no_op_mount;
 mod no_op_storage;
+mod observe_connector;
+mod settled_credentials_connector;
 mod short_storage;
 mod test_dir_entry;
 
@@ -31,5 +33,7 @@ pub use no_op_driver::NoOpDriver;
 pub use no_op_driver_config::NoOpDriverConfig;
 pub use no_op_mount::NoOpMount;
 pub use no_op_storage::NoOpStorage;
+pub use observe_connector::ObserveConnector;
+pub use settled_credentials_connector::SettledCredentialsConnector;
 pub use short_storage::ShortStorage;
 pub use test_dir_entry::TestDirEntry;

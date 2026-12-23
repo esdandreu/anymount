@@ -1,5 +1,7 @@
 use super::windows_mount::WindowsMount;
-use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
+use crate::domain::{
+    ConnectorObservation, Driver, DriverConfig, Mount, MountConfig, MountError,
+};
 use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -30,21 +32,36 @@ impl Driver for WindowsDriver {
     async fn mount(
         &self,
         mount: &MountConfig,
-    ) -> std::result::Result<Box<dyn Mount>, MountError> {
-        let name = &mount.name;
-        let path = &mount.path;
-        let storage = BlockingStorage::open_mount(mount).await?;
-        WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
-            .map(|mount| Box::new(mount) as Box<dyn Mount>)
-            .map_err(|source| MountError::CannotMountAtPath {
-                path: path.to_path_buf(),
-                message: source.to_string(),
-            })
+    ) -> Result<Box<dyn Mount>, MountError> {
+        mount_storage(mount, None).await
+    }
+
+    async fn mount_with_observer(
+        &self,
+        mount: &MountConfig,
+        observer: ConnectorObservation,
+    ) -> Result<Box<dyn Mount>, MountError> {
+        mount_storage(mount, Some(observer)).await
     }
 
     async fn unmount(&self, _name: &str) -> Result<(), MountError> {
         Ok(())
     }
+}
+
+async fn mount_storage(
+    mount: &MountConfig,
+    observer: Option<ConnectorObservation>,
+) -> Result<Box<dyn Mount>, MountError> {
+    let name = &mount.name;
+    let path = &mount.path;
+    let storage = BlockingStorage::open_mount(mount, observer).await?;
+    WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
+        .map(|mount| Box::new(mount) as Box<dyn Mount>)
+        .map_err(|source| MountError::CannotMountAtPath {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        })
 }
 
 #[cfg(test)]

@@ -18,7 +18,10 @@ pub use config_repository::{
     DriverUpdate, MountConfigUpdate, StorageUpdate,
 };
 pub use dir_entry::DirEntry;
-pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
+pub use driver::{
+    ConnectorObservation, ConnectorObserver, DefaultDriverConfig, Driver,
+    DriverConfig, MountError,
+};
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
