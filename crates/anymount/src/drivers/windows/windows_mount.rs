@@ -32,6 +32,7 @@ pub struct WindowsMount {
     path: PathBuf,
     id: SyncRootId,
     connection: Mutex<Option<Connection<Callbacks>>>,
+    connection_error: Option<String>,
 }
 
 impl WindowsMount {
@@ -82,18 +83,18 @@ impl WindowsMount {
         }
 
         let callbacks = Callbacks::new(path.clone(), storage);
-        let connection = CloudSession::new()
-            .connect(&path, callbacks)
-            .map_err(|source| Error::CloudFilterOperation {
-                operation: "connect to sync root",
-                source,
-            })?;
+        let (connection, connection_error) =
+            match CloudSession::new().connect(&path, callbacks) {
+                Ok(connection) => (Some(connection), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
 
         Ok(Self {
             name,
             path,
             id,
-            connection: Mutex::new(Some(connection)),
+            connection: Mutex::new(connection),
+            connection_error,
         })
     }
 }
@@ -121,9 +122,10 @@ impl Mount for WindowsMount {
         } else {
             Err(ConnectMountError {
                 path: self.path.clone(),
-                message:
+                message: self.connection_error.clone().unwrap_or_else(|| {
                     "a disconnected CloudFilter mount cannot be reconnected"
-                        .to_owned(),
+                        .to_owned()
+                }),
             })
         }
     }

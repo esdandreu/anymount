@@ -4,10 +4,12 @@ use std::io::{Read, Write};
 
 use serde_json::value::RawValue;
 
+use super::super::binding::{self, FileId};
 use super::{
-    ConfigFile, ConfigFileContent, ConfigFormat,
+    ConfigFile, ConfigFileContent, ConfigFormat, file_identity,
     open_config_file::{
-        ConfigFileSecurity, open_config_file, replace_config_file,
+        ConfigFileSecurity, confirm_durability, open_config_file,
+        replace_config_file,
     },
 };
 use crate::domain::{
@@ -17,6 +19,14 @@ use crate::domain::{
 
 impl ConfigFile {
     pub fn patch(&self, update: ConfigUpdate) -> Result<(), ConfigUpdateError> {
+        let mut guard = binding::transaction(&self.target)
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        self.patch_guarded(&mut guard, |_, _| Ok(update), |_, _| {})
+    }
+
+    pub fn document(
+        &self,
+    ) -> Result<(std::fs::File, String), ConfigUpdateError> {
         // Do not follow an alias that changed after resolution.
         if self
             .entry
@@ -41,6 +51,63 @@ impl ConfigFile {
         source
             .read_to_string(&mut contents)
             .map_err(|_| ConfigUpdateError::Failed)?;
+        Ok((source, contents))
+    }
+
+    pub fn storage_revision(
+        &self,
+        contents: &str,
+    ) -> Result<serde_json::Value, ConfigUpdateError> {
+        let document: serde_json::Value = self
+            .format
+            .deserialize(contents)
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        document
+            .get("storage")
+            .cloned()
+            .ok_or(ConfigUpdateError::Failed)
+    }
+
+    pub fn config(
+        &self,
+        contents: &str,
+    ) -> Result<crate::domain::Config, ConfigUpdateError> {
+        let content: ConfigFileContent = self
+            .format
+            .deserialize(contents)
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        let name = self
+            .entry
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .ok_or(ConfigUpdateError::Failed)?;
+        Ok(crate::domain::Config {
+            mount: crate::domain::MountConfig {
+                name: name.to_owned(),
+                path: content.path,
+                storage: content.storage,
+            },
+            driver: content.driver,
+        })
+    }
+
+    pub fn patch_guarded(
+        &self,
+        guard: &mut std::fs::File,
+        prepare: impl FnOnce(
+            &str,
+            FileId,
+        ) -> Result<ConfigUpdate, ConfigUpdateError>,
+        applied: impl FnOnce(&str, FileId),
+    ) -> Result<(), ConfigUpdateError> {
+        let (source, contents) = self.document()?;
+        let identity =
+            file_identity(&source).map_err(|_| ConfigUpdateError::Failed)?;
+        let anchor = binding::anchor(guard, identity)
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        let update = prepare(&contents, anchor)?;
+        let directory =
+            self.target.parent().ok_or(ConfigUpdateError::Failed)?;
         let security = ConfigFileSecurity::from_open_file(source)
             .map_err(|_| ConfigUpdateError::Failed)?;
         let replacement = patch_document(self.format, &contents, update)?;
@@ -55,7 +122,29 @@ impl ConfigFile {
             .as_file()
             .sync_all()
             .map_err(|_| ConfigUpdateError::Failed)?;
-        replace_config_file(temporary, &self.target, directory)
+        let latest = file_identity(temporary.as_file())
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        let result = replace_config_file(temporary, &self.target, directory);
+        if matches!(
+            result,
+            Ok(()) | Err(ConfigUpdateError::DurabilityUnconfirmed)
+        ) {
+            applied(&replacement, latest);
+            if binding::record(guard, anchor, latest).is_err() {
+                return Err(ConfigUpdateError::DurabilityUnconfirmed);
+            }
+        }
+        if result == Err(ConfigUpdateError::DurabilityUnconfirmed)
+            && self.document().is_ok_and(|(current_file, current)| {
+                file_identity(&current_file).ok() == Some(latest)
+                    && current == replacement
+            })
+            && confirm_durability(&self.target, directory).is_ok()
+        {
+            Ok(())
+        } else {
+            result
+        }
     }
 }
 
@@ -431,6 +520,36 @@ mod tests {
     use super::*;
     use crate::{ConfigRepository, config_repositories::ConfigDir};
     use tempfile::TempDir;
+
+    #[test]
+    fn journal_failure_reports_applied_replacement() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("demo.json");
+        std::fs::write(
+            &path,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","access_token":"old"}}"#,
+        )
+        .expect("write config");
+        let file = ConfigFile::resolve(path.clone()).expect("resolve");
+        let journal = directory.path().join("read-only-journal");
+        std::fs::write(&journal, b"").expect("create journal");
+        let mut guard =
+            std::fs::File::open(journal).expect("open read-only journal");
+        let applied = std::cell::Cell::new(false);
+
+        let result = file.patch_guarded(
+            &mut guard,
+            |_, _| Ok(renewed_config("new")),
+            |_, _| applied.set(true),
+        );
+
+        assert_eq!(result, Err(ConfigUpdateError::DurabilityUnconfirmed));
+        assert!(applied.get());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("read"))
+                .expect("json");
+        assert_eq!(saved["storage"]["access_token"], "new");
+    }
 
     #[test]
     fn json_null_is_distinct_from_explicit_removal() {

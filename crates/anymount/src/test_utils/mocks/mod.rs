@@ -1,10 +1,12 @@
 mod bytes_writer;
 mod cannot_connect_storage_config;
 mod counting_writer;
+mod credential_binding;
 mod empty_storage_config;
 mod fake_writer;
 mod gated_drop_storage;
 mod gated_read_storage;
+mod lifecycle;
 mod local_task_storage_connector;
 mod memory_write_storage;
 mod mock_storage;
@@ -20,10 +22,12 @@ mod test_dir_entry;
 pub use bytes_writer::BytesWriter;
 pub use cannot_connect_storage_config::CannotConnectStorageConfig;
 pub use counting_writer::CountingWriter;
+pub use credential_binding::FakeCredentialBinding;
 pub use empty_storage_config::EmptyStorageConfig;
 pub use fake_writer::FakeWriter;
 pub use gated_drop_storage::GatedDropStorage;
 pub use gated_read_storage::GatedReadStorage;
+pub use lifecycle::{EmptyRepository, LifecycleMount, LifecycleRepository};
 pub use local_task_storage_connector::LocalTaskStorageConnector;
 pub use memory_write_storage::{
     MemoryWriteStorage, TrailerWriteSession, WriteSessionState,

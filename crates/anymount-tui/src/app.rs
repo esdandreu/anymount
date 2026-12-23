@@ -26,6 +26,9 @@ pub struct MountConfig {
     pub storage_type: String,
     /// Whether the mount is currently connected.
     pub is_connected: bool,
+    pub save_pending: bool,
+    pub is_owned: bool,
+    pub authorization_error: Option<String>,
 }
 
 /// Application.
@@ -40,6 +43,8 @@ pub struct App<S> {
     pub mounts_list: MountsListState,
     service: S,
     last_refresh: Instant,
+    message: Option<String>,
+    confirm_abandon: Option<String>,
 }
 
 impl<S> App<S>
@@ -47,7 +52,7 @@ where
     S: MountService,
 {
     /// Constructs a new instance of [`App`].
-    pub async fn new(service: S) -> color_eyre::Result<Self> {
+    pub async fn new(mut service: S) -> color_eyre::Result<Self> {
         let mounts = service.list().await?;
         Ok(Self {
             running: true,
@@ -56,6 +61,8 @@ where
             mounts_list: MountsListState::default(),
             service,
             last_refresh: Instant::now(),
+            message: None,
+            confirm_abandon: None,
         })
     }
 
@@ -77,14 +84,15 @@ where
             Ok(())
         }
         .await;
-        drop(self.events);
-        let cleanup = self.service.shutdown().await;
-        match (result, cleanup) {
-            (Ok(()), result) | (result, Ok(())) => result,
-            (Err(error), Err(cleanup)) => Err(color_eyre::eyre::eyre!(
-                "{error:#}; cleanup also failed: {cleanup:#}"
-            )),
+        if let Err(error) = result {
+            return match self.service.shutdown().await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(color_eyre::eyre::eyre!(
+                    "{error:#}; cleanup also failed: {cleanup:#}"
+                )),
+            };
         }
+        Ok(())
     }
 
     async fn handle_events(&mut self) -> color_eyre::Result<()> {
@@ -99,14 +107,44 @@ where
                 }
                 _ => {}
             },
-            Event::App(app_event) => match app_event {
-                AppEvent::SelectPrevious => self.select_previous(),
-                AppEvent::SelectNext => self.select_next(),
-                AppEvent::Quit => self.quit(),
-                AppEvent::Connect => self.connect_selected().await?,
-                AppEvent::Disconnect => self.disconnect_selected().await?,
-                AppEvent::Edit => {}
-            },
+            Event::App(app_event) => {
+                let result = match app_event {
+                    AppEvent::SelectPrevious => {
+                        self.confirm_abandon = None;
+                        self.select_previous();
+                        Ok(())
+                    }
+                    AppEvent::SelectNext => {
+                        self.confirm_abandon = None;
+                        self.select_next();
+                        Ok(())
+                    }
+                    AppEvent::Quit => self.quit().await,
+                    AppEvent::Connect => self.connect_selected().await,
+                    AppEvent::Disconnect => self.disconnect_selected().await,
+                    AppEvent::AbandonSave => self.abandon_selected().await,
+                    AppEvent::RetryRenewal => {
+                        self.confirm_abandon = None;
+                        if let Some(name) = self.selected_mount_name() {
+                            self.message = Some(
+                                if self.service.retry_renewal(&name).await {
+                                    "Authorization renewal retry requested"
+                                        .to_owned()
+                                } else {
+                                    "Authorization renewal cannot be retried"
+                                        .to_owned()
+                                },
+                            );
+                        }
+                        Ok(())
+                    }
+                    AppEvent::Edit => Ok(()),
+                };
+                if let Err(error) = result {
+                    self.message = Some(format!("{error:#}"));
+                    self.refresh().await?;
+                }
+            }
         }
         Ok(())
     }
@@ -133,6 +171,8 @@ where
             }
             KeyCode::Right => self.events.send(AppEvent::Connect),
             KeyCode::Left => self.events.send(AppEvent::Disconnect),
+            KeyCode::Char('a') => self.events.send(AppEvent::AbandonSave),
+            KeyCode::Char('r') => self.events.send(AppEvent::RetryRenewal),
             _ => {}
         }
         Ok(())
@@ -146,6 +186,7 @@ where
     }
 
     async fn connect_selected(&mut self) -> color_eyre::Result<()> {
+        self.confirm_abandon = None;
         let Some(mount) = self
             .mounts_list
             .selected()
@@ -157,14 +198,17 @@ where
             return Ok(());
         }
         self.service.connect(&mount.name).await?;
+        self.message = None;
         self.refresh().await
     }
 
     async fn disconnect_selected(&mut self) -> color_eyre::Result<()> {
+        self.confirm_abandon = None;
         let Some(name) = self.selected_mount_name() else {
             return Ok(());
         };
         self.service.disconnect(&name).await?;
+        self.message = None;
         self.refresh().await
     }
 
@@ -194,9 +238,37 @@ where
         Ok(())
     }
 
-    /// Set running to false to quit the application.
-    fn quit(&mut self) {
+    async fn quit(&mut self) -> color_eyre::Result<()> {
+        self.confirm_abandon = None;
+        self.service.shutdown().await?;
         self.running = false;
+        Ok(())
+    }
+
+    async fn abandon_selected(&mut self) -> color_eyre::Result<()> {
+        let Some(mount) = self
+            .mounts_list
+            .selected()
+            .and_then(|index| self.mounts.get(index))
+        else {
+            return Ok(());
+        };
+        if mount.is_connected || !mount.is_owned || !mount.save_pending {
+            self.confirm_abandon = None;
+            return Ok(());
+        }
+        let name = mount.name.clone();
+        if self.confirm_abandon.as_deref() != Some(&name) {
+            self.message = Some(format!(
+                "Press a again to discard pending credentials for {name}"
+            ));
+            self.confirm_abandon = Some(name);
+            return Ok(());
+        }
+        self.confirm_abandon = None;
+        self.service.abandon_save(&name).await?;
+        self.message = None;
+        self.refresh().await
     }
 
     /// Selects the next mount row.
@@ -226,7 +298,29 @@ impl<S> Widget for &mut App<S> {
         let widget = MountsList {
             mounts: mounts.as_slice(),
         };
-        StatefulWidget::render(&widget, area, buf, &mut self.mounts_list);
+        let message = self.message.as_deref().or_else(|| {
+            self.mounts_list.selected()
+                .and_then(|index| self.mounts.get(index))
+                .and_then(|mount| mount.authorization_error.as_deref().or_else(|| {
+                    (mount.is_owned && !mount.is_connected && mount.save_pending)
+                        .then_some("Pending credential save: left to retry, a twice to discard")
+                }))
+        });
+        if let Some(message) = message {
+            let [list, notice] = ratatui::layout::Layout::vertical([
+                ratatui::layout::Constraint::Min(0),
+                ratatui::layout::Constraint::Length(2),
+            ])
+            .areas(area);
+            StatefulWidget::render(&widget, list, buf, &mut self.mounts_list);
+            Widget::render(
+                ratatui::widgets::Paragraph::new(message),
+                notice,
+                buf,
+            );
+        } else {
+            StatefulWidget::render(&widget, area, buf, &mut self.mounts_list);
+        }
     }
 }
 
@@ -244,6 +338,9 @@ mod tests {
             path: PathBuf::from("/tmp/mnt"),
             storage_type: "local".to_owned(),
             is_connected: false,
+            save_pending: false,
+            is_owned: false,
+            authorization_error: None,
         }
     }
 
@@ -333,6 +430,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconnects_stopped_owned_mount() {
+        let mut stopped = mount("First");
+        stopped.is_owned = true;
+        let mut app = App::new(MockMountService::new([stopped]))
+            .await
+            .expect("application should be created");
+        app.select_next();
+        app.events = crate::event::EventHandler::for_test();
+
+        app.handle_key_event(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Right,
+            crossterm::event::KeyModifiers::NONE,
+        ))
+        .expect("right arrow");
+        app.handle_events().await.expect("reconnect");
+
+        assert_eq!(app.service.connected, ["First"]);
+        assert!(app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
     async fn disconnects_selected_mount() {
         let mut connected_mount = mount("First");
         connected_mount.is_connected = true;
@@ -347,6 +465,64 @@ mod tests {
 
         assert_eq!(app.service.disconnected, ["First"]);
         assert!(!app.mounts[0].is_connected);
+    }
+
+    #[tokio::test]
+    async fn quit_failure_keeps_ui_open_and_retry_finishes_cleanup() {
+        let mut first = mount("First");
+        first.is_connected = true;
+        first.is_owned = true;
+        let mut second = mount("Second");
+        second.is_connected = true;
+        second.is_owned = true;
+        let mut service = MockMountService::new([first, second]);
+        service.fail_shutdown_once = true;
+        let mut app = App::new(service).await.expect("app");
+        app.events = crate::event::EventHandler::for_test();
+        app.events.send(crate::event::AppEvent::Quit);
+        app.handle_events()
+            .await
+            .expect("failed quit remains interactive");
+        assert!(app.running);
+        assert!(
+            app.message
+                .as_deref()
+                .expect("error")
+                .contains("credential save failed")
+        );
+        assert!(app.mounts[0].save_pending);
+        assert!(!app.mounts[0].is_connected);
+        assert!(!app.mounts[1].is_owned);
+        assert_eq!(app.service.stopped, ["First", "Second"]);
+
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 20)).expect("terminal");
+        terminal
+            .draw(|frame| frame.render_widget(&mut app, frame.area()))
+            .expect("render error");
+        app.events.send(crate::event::AppEvent::SelectNext);
+        app.handle_events().await.expect("still accepts input");
+        app.events.send(crate::event::AppEvent::Quit);
+        app.handle_events().await.expect("retry quit");
+        assert!(!app.running);
+        assert_eq!(app.service.shutdown_attempts, 2);
+        assert_eq!(app.service.stopped, ["First", "Second"]);
+        assert!(!app.service.mounts[0].save_pending);
+    }
+
+    #[tokio::test]
+    async fn abandoning_requires_two_actions_on_a_stopped_pending_save() {
+        let mut row = mount("First");
+        row.is_owned = true;
+        row.save_pending = true;
+        let mut app =
+            App::new(MockMountService::new([row])).await.expect("app");
+        app.select_next();
+        app.abandon_selected().await.expect("confirmation");
+        assert!(app.service.abandoned.is_empty());
+        app.abandon_selected().await.expect("abandon");
+        assert_eq!(app.service.abandoned, ["First"]);
+        assert!(!app.mounts[0].save_pending);
     }
 
     #[tokio::test]

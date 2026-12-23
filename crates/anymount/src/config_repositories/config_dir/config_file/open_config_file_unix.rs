@@ -19,6 +19,32 @@ pub fn has_single_link(_: &File, metadata: &Metadata) -> io::Result<bool> {
     Ok(metadata.nlink() == 1)
 }
 
+pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+pub fn open_lock(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    validate_lock(&file)?;
+    Ok(file)
+}
+
+pub fn validate_lock(file: &File) -> io::Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !has_single_link(file, &metadata)? {
+        return Err(io::Error::other("invalid transaction lock"));
+    }
+    Ok(())
+}
+
 pub fn owner_mismatch(
     metadata: &Metadata,
     owner_directories: &[&Path],
@@ -75,6 +101,11 @@ pub fn replace_config_file(
     let parent =
         File::open(directory).map_err(|_| ConfigUpdateError::Failed)?;
     replace_and_sync(temporary, target, || sync_directory(&parent))
+}
+
+pub fn confirm_durability(target: &Path, directory: &Path) -> io::Result<()> {
+    File::open(target)?.sync_all()?;
+    sync_directory(&File::open(directory)?)
 }
 
 fn sync_directory(directory: &File) -> io::Result<()> {

@@ -41,6 +41,10 @@ pub enum AppEvent {
     Connect,
     /// Disconnect the selected mount.
     Disconnect,
+    /// Discard a stopped mount's pending credential save.
+    AbandonSave,
+    /// Retry a temporary authorization renewal failure.
+    RetryRenewal,
     /// Edit the selected mount.
     Edit,
     /// Quit the application.
@@ -57,6 +61,12 @@ pub struct EventHandler {
 }
 
 impl EventHandler {
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self { sender, receiver }
+    }
+
     /// Constructs a new instance of [`EventHandler`] and spawns a new thread to handle events.
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::channel();

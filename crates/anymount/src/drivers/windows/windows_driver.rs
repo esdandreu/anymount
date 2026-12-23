@@ -55,13 +55,23 @@ async fn mount_storage(
 ) -> Result<Box<dyn Mount>, MountError> {
     let name = &mount.name;
     let path = &mount.path;
+    let managed = observer.is_some();
     let storage = BlockingStorage::open_mount(mount, observer).await?;
-    WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
-        .map(|mount| Box::new(mount) as Box<dyn Mount>)
-        .map_err(|source| MountError::CannotMountAtPath {
-            path: path.to_path_buf(),
-            message: source.to_string(),
-        })
+    let mounted =
+        WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
+            .map_err(|source| MountError::CannotMountAtPath {
+                path: path.to_path_buf(),
+                message: source.to_string(),
+            })?;
+    if !managed && !mounted.is_connected() {
+        mounted.connect().await.map_err(|source| {
+            MountError::CannotMountAtPath {
+                path: path.to_path_buf(),
+                message: source.message,
+            }
+        })?;
+    }
+    Ok(Box::new(mounted))
 }
 
 #[cfg(test)]

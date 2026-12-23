@@ -130,9 +130,11 @@ flowchart TD
     mounting --> result["Mount"]
 ```
 
-The native TUI saves renewed credentials through `ConfigRepository::update`.
-On disconnect, it drains the storage requests before saving the last changes.
-If the final save fails, the TUI retains the mount session so it can retry.
+The native TUI uses the shared configured-mount manager to drain requests and
+save renewed credentials. If disconnect or quit cannot finish cleanup, the TUI
+stays open for retry. For a stopped mount with a pending save, press `a` twice
+to explicitly discard the unsaved credentials. Forced termination can still
+lose credentials held only in memory.
 
 Storage implementations return directory entries through the domain `DirEntry`
 trait. Each storage implementation defines its own entry type.

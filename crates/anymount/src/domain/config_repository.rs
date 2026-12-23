@@ -138,6 +138,9 @@ pub enum ConfigUpdateError {
     /// The update was not applied.
     #[error("could not update configuration")]
     Failed,
+    /// The bound record or credential revision has been superseded.
+    #[error("configuration credentials have changed")]
+    Conflict,
     /// The replacement is visible, but its crash durability is unconfirmed.
     #[error(
         "configuration was updated, but crash durability could not be confirmed"

@@ -26,6 +26,52 @@ pub fn open_config_file(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The file handle is live and the output points to writable storage.
+    unsafe {
+        GetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            &mut information,
+        )
+    }
+    .map_err(io::Error::other)?;
+    Ok((
+        u64::from(information.dwVolumeSerialNumber),
+        (u64::from(information.nFileIndexHigh) << 32)
+            | u64::from(information.nFileIndexLow),
+    ))
+}
+
+pub fn open_lock(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    validate_lock(&file)?;
+    Ok(file)
+}
+
+pub fn validate_lock(file: &File) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || !has_single_link(file, &metadata)?
+    {
+        return Err(io::Error::other("invalid transaction lock"));
+    }
+    Ok(())
+}
+
 pub fn has_single_link(file: &File, _: &Metadata) -> io::Result<bool> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: The file handle is live and the output points to writable storage.
@@ -117,15 +163,64 @@ pub fn replace_config_file(
     replace_and_sync(temporary, target, || Ok(()))
 }
 
+pub fn confirm_durability(target: &Path, _: &Path) -> io::Result<()> {
+    File::open(target)?.sync_all()
+}
+
 pub fn rename_staged_file(
     temporary: tempfile::NamedTempFile,
     target: &Path,
 ) -> io::Result<()> {
-    // Windows persistence must reopen the staging path to set attributes.
-    temporary
-        .into_temp_path()
-        .persist(target)
-        .map_err(|error| error.error)
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FILE_RENAME_INFO_0, FileRenameInfoEx,
+        SetFileInformationByHandle,
+    };
+
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    const REPLACE_OPEN_TARGET: u32 = 0x1 | 0x2;
+
+    let identity = file_identity(temporary.as_file())?;
+    let path = match temporary.into_temp_path().persist(target) {
+        Ok(()) => return Ok(()),
+        Err(error) => error.path,
+    };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(DELETE_ACCESS)
+        .open(&path)?;
+    if file_identity(&file)? != identity
+        || !has_single_link(&file, &file.metadata()?)?
+    {
+        return Err(io::Error::other("staging file changed"));
+    }
+    let name: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let name_len = u32::try_from(name.len() * 2)
+        .map_err(|_| io::Error::other("target path too long"))?;
+    let size =
+        std::mem::offset_of!(FILE_RENAME_INFO, FileName) + name_len as usize;
+    let size_u32 = u32::try_from(size)
+        .map_err(|_| io::Error::other("target path too long"))?;
+    let mut buffer = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: The aligned buffer fits the header and the full UTF-16 name.
+    unsafe {
+        (*info).Anonymous = FILE_RENAME_INFO_0 {
+            Flags: REPLACE_OPEN_TARGET,
+        };
+        (*info).FileNameLength = name_len;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*info).FileName).cast(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileRenameInfoEx,
+            info.cast(),
+            size_u32,
+        )
+    }
+    .map_err(io::Error::other)
 }
 
 #[derive(Default)]

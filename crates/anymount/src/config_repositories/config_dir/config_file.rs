@@ -8,6 +8,7 @@ use crate::domain::{Config, DriverConfig, MountConfig, StorageConfig};
 
 use super::config_format::ConfigFormat;
 use open_config_file::open_config_file;
+pub use open_config_file::{file_identity, open_lock, validate_lock};
 
 #[derive(Debug)]
 pub struct ConfigFile {

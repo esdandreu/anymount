@@ -330,7 +330,9 @@ impl BlockingStorage {
                     let (stop, stopped) = oneshot::channel();
                     tokio::join!(
                         biased;
-                        observer.observe(connector, stopped),
+                        observer.observe_with_timer(connector, stopped, |duration| {
+                            Box::pin(tokio::time::sleep(duration))
+                        }),
                         async move {
                             serve_connection(connector, receiver, started).await;
                             let _ = stop.send(());

@@ -14,7 +14,10 @@ use tempfile::NamedTempFile;
 use super::ReadConfigError;
 use crate::domain::ConfigUpdateError;
 
-pub use implementation::{ConfigFileSecurity, replace_config_file};
+pub use implementation::{
+    ConfigFileSecurity, confirm_durability, file_identity, open_lock,
+    replace_config_file, validate_lock,
+};
 
 pub fn open_config_file(
     path: &Path,

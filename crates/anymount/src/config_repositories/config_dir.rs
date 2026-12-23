@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 
@@ -7,11 +11,204 @@ use crate::domain::{
     ConfigUpdateError,
 };
 
+mod binding;
 mod config_file;
 mod config_format;
 
+use super::{CredentialBinding, ManagedConfigRepository, OpenConfigError};
+use crate::domain::{CredentialEdit, CredentialUpdate};
 use config_file::ConfigFile;
 use config_format::ConfigFormat;
+
+struct NativeBinding {
+    inner: Arc<NativeBindingInner>,
+}
+
+struct NativeBindingInner {
+    repository: ConfigDir,
+    name: String,
+    source: PathBuf,
+    entry: PathBuf,
+    revision: Mutex<NativeRevision>,
+    anchor: binding::FileId,
+    _source_file: std::fs::File,
+    _owner: std::fs::File,
+}
+
+struct NativeRevision {
+    storage: serde_json::Value,
+    generation: Option<u64>,
+    pending: Option<std::fs::File>,
+}
+
+#[async_trait(?Send)]
+impl ManagedConfigRepository for ConfigDir {
+    async fn open_credentials(
+        &self,
+        name: &str,
+    ) -> Result<(Config, Arc<dyn CredentialBinding>), OpenConfigError> {
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| OpenConfigError::Failed)?;
+        let repository = self.clone();
+        let name = name.to_owned();
+        handle
+            .spawn_blocking(move || {
+                let file = ConfigDir::resolve(repository.named_path(&name)?)?;
+                let owner = binding::owner(&file.target).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::WouldBlock {
+                        OpenConfigError::InUse
+                    } else {
+                        OpenConfigError::Failed
+                    }
+                })?;
+                let mut guard = binding::transaction(&file.target)
+                    .map_err(|_| OpenConfigError::Failed)?;
+                if repository.named_path(&name)? != file.entry {
+                    return Err(OpenConfigError::Failed);
+                }
+                let (source_file, contents) =
+                    file.document().map_err(|_| OpenConfigError::Failed)?;
+                let identity = config_file::file_identity(&source_file)
+                    .map_err(|_| OpenConfigError::Failed)?;
+                let anchor = identity;
+                binding::record(&mut guard, anchor, identity)
+                    .map_err(|_| OpenConfigError::Failed)?;
+                let config = file
+                    .config(&contents)
+                    .map_err(|_| OpenConfigError::Failed)?;
+                let revision = file
+                    .storage_revision(&contents)
+                    .map_err(|_| OpenConfigError::Failed)?;
+                let binding = NativeBinding {
+                    inner: Arc::new(NativeBindingInner {
+                        repository,
+                        name,
+                        source: file.target,
+                        entry: file.entry,
+                        revision: Mutex::new(NativeRevision {
+                            storage: revision,
+                            generation: None,
+                            pending: None,
+                        }),
+                        anchor,
+                        _source_file: source_file,
+                        _owner: owner,
+                    }),
+                };
+                Ok((config, Arc::new(binding) as Arc<dyn CredentialBinding>))
+            })
+            .await
+            .map_err(|_| OpenConfigError::Failed)?
+    }
+}
+
+#[async_trait(?Send)]
+impl CredentialBinding for NativeBinding {
+    async fn save(
+        &self,
+        update: &CredentialUpdate,
+    ) -> Result<(), ConfigUpdateError> {
+        let handle = tokio::runtime::Handle::try_current()
+            .map_err(|_| ConfigUpdateError::Failed)?;
+        let inner = Arc::clone(&self.inner);
+        let update = CredentialUpdate {
+            generation: update.generation,
+            storage_type: update.storage_type,
+            fields: update
+                .fields
+                .iter()
+                .map(|field| CredentialEdit {
+                    path: field.path,
+                    value: field.value.clone(),
+                })
+                .collect(),
+        };
+        handle
+            .spawn_blocking(move || {
+                let mut revision = inner
+                    .revision
+                    .lock()
+                    .map_err(|_| ConfigUpdateError::Failed)?;
+                if revision
+                    .generation
+                    .is_some_and(|generation| update.generation < generation)
+                {
+                    return Err(ConfigUpdateError::Conflict);
+                }
+                let generation = update.generation;
+                let mut guard = binding::transaction(&inner.source)
+                    .map_err(|_| ConfigUpdateError::Failed)?;
+                let entry = inner
+                    .repository
+                    .named_path(&inner.name)
+                    .map_err(|_| ConfigUpdateError::Conflict)?;
+                if entry != inner.entry {
+                    return Err(ConfigUpdateError::Conflict);
+                }
+                let file = ConfigDir::resolve(entry)
+                    .map_err(|_| ConfigUpdateError::Conflict)?;
+                if file.target != inner.source {
+                    return Err(ConfigUpdateError::Conflict);
+                }
+                if let Some(pending) = &revision.pending {
+                    let (current, contents) = file.document()?;
+                    let current_id = config_file::file_identity(&current)
+                        .map_err(|_| ConfigUpdateError::Failed)?;
+                    let pending_id = config_file::file_identity(pending)
+                        .map_err(|_| ConfigUpdateError::Failed)?;
+                    if current_id != pending_id
+                        || file.storage_revision(&contents)? != revision.storage
+                        || binding::stamp(&mut guard)
+                            .map_err(|_| ConfigUpdateError::Failed)?
+                            .is_some_and(|(anchor, latest)| {
+                                latest == current_id && anchor != inner.anchor
+                            })
+                    {
+                        return Err(ConfigUpdateError::Conflict);
+                    }
+                    binding::record(&mut guard, inner.anchor, current_id)
+                        .map_err(|_| {
+                            ConfigUpdateError::DurabilityUnconfirmed
+                        })?;
+                    revision.pending = None;
+                }
+                let next_revision = std::cell::RefCell::new(None);
+                let result = file.patch_guarded(
+                    &mut guard,
+                    |contents, anchor| {
+                        if anchor != inner.anchor
+                            || file.storage_revision(contents)?
+                                != revision.storage
+                        {
+                            return Err(ConfigUpdateError::Conflict);
+                        }
+                        Ok(update.into())
+                    },
+                    |replacement, latest| {
+                        *next_revision.borrow_mut() = file
+                            .storage_revision(replacement)
+                            .ok()
+                            .map(|storage| (storage, latest));
+                    },
+                );
+                if let Some((next, latest)) = next_revision.into_inner() {
+                    revision.storage = next;
+                    revision.generation = Some(generation);
+                    if result == Err(ConfigUpdateError::DurabilityUnconfirmed) {
+                        revision.pending =
+                            file.document().ok().and_then(|(source, _)| {
+                                (config_file::file_identity(&source).ok()
+                                    == Some(latest))
+                                .then_some(source)
+                            });
+                    }
+                }
+                result
+            })
+            .await
+            .map_err(|_| ConfigUpdateError::Failed)?
+    }
+}
 
 /// Stores named configurations in a directory.
 ///
@@ -153,6 +350,177 @@ mod tests {
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
+
+    fn managed_update(value: &str) -> CredentialUpdate {
+        CredentialUpdate {
+            generation: 1,
+            storage_type: "cannot-connect",
+            fields: vec![CredentialEdit {
+                path: &["error_message"],
+                value: Some(serde_json::Value::String(value.to_owned())),
+            }],
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn managed_save_detects_changed_credentials_and_recreated_record() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.json");
+        let original = r#"{"path":"/old","storage":{"type":"cannot-connect","error_message":"old"}}"#;
+        std::fs::write(&path, original).expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let (_, binding) =
+            repository.open_credentials("drive").await.expect("open");
+        std::fs::write(&path, original.replace("\"old\"}}", "\"other\"}}"))
+            .expect("change credentials");
+        assert_eq!(
+            binding.save(&managed_update("new")).await,
+            Err(ConfigUpdateError::Conflict)
+        );
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::write(&path, original.replace("\"old\"}}", "\"recreated\"}}"))
+            .expect("recreate");
+        assert_eq!(
+            binding.save(&managed_update("new")).await,
+            Err(ConfigUpdateError::Conflict)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn managed_save_rejects_identical_replacement() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.json");
+        let original = r#"{"path":"/old","storage":{"type":"cannot-connect","error_message":"old"}}"#;
+        std::fs::write(&path, original).expect("write config");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let (_, binding) =
+            repository.open_credentials("drive").await.expect("open");
+        std::fs::rename(&path, directory.path().join("original"))
+            .expect("rename");
+        std::fs::write(&path, original).expect("replace");
+        assert_eq!(
+            binding.save(&managed_update("new")).await,
+            Err(ConfigUpdateError::Conflict)
+        );
+        assert_eq!(std::fs::read_to_string(path).expect("read"), original);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn uncertain_retry_rejects_newer_grant() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.json");
+        std::fs::write(&path, r#"{"path":"/old","storage":{"type":"cannot-connect","error_message":"old"}}"#).expect("write");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let file = ConfigDir::resolve(path.clone()).expect("resolve");
+        let owner = binding::owner(&path).expect("owner");
+        let mut guard = binding::transaction(&path).expect("transaction");
+        let (source, contents) = file.document().expect("document");
+        let anchor = config_file::file_identity(&source).expect("identity");
+        binding::record(&mut guard, anchor, anchor).expect("stamp");
+        let revision = file.storage_revision(&contents).expect("revision");
+        drop(guard);
+        let managed = NativeBinding {
+            inner: Arc::new(NativeBindingInner {
+                repository: repository.clone(),
+                name: "drive".into(),
+                source: file.target.clone(),
+                entry: file.entry.clone(),
+                revision: Mutex::new(NativeRevision {
+                    storage: revision,
+                    generation: None,
+                    pending: None,
+                }),
+                anchor,
+                _source_file: source,
+                _owner: owner,
+            }),
+        };
+        managed
+            .save(&managed_update("applied"))
+            .await
+            .expect("save");
+        {
+            let mut revision = managed.inner.revision.lock().expect("revision");
+            revision.pending =
+                Some(std::fs::File::open(&path).expect("pin applied"));
+        }
+        let mut guard =
+            binding::transaction(&file.target).expect("transaction");
+        use std::io::Write;
+        guard.set_len(0).expect("invalidate stamp");
+        guard.flush().expect("flush");
+        drop(guard);
+        managed
+            .save(&managed_update("applied"))
+            .await
+            .expect("recover uncertain save");
+        {
+            let mut revision = managed.inner.revision.lock().expect("revision");
+            revision.pending =
+                Some(std::fs::File::open(&path).expect("pin applied"));
+        }
+        repository
+            .update("drive", managed_update("newer").into())
+            .await
+            .expect("newer grant");
+        assert_eq!(
+            managed.save(&managed_update("applied")).await,
+            Err(ConfigUpdateError::Conflict)
+        );
+        let document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("read"))
+                .expect("json");
+        assert_eq!(document["storage"]["error_message"], "newer");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn managed_save_preserves_unrelated_changes() {
+        let directory = TempDir::new().expect("temporary directory");
+        let path = directory.path().join("drive.json");
+        std::fs::write(&path, r#"{"path":"/old","storage":{"type":"cannot-connect","error_message":"old"}}"#).expect("write");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let (_, binding) =
+            repository.open_credentials("drive").await.expect("open");
+        let mut update = ConfigUpdate::default();
+        update.mount.path = Some(PathBuf::from("/new"));
+        repository
+            .update("drive", update)
+            .await
+            .expect("update path");
+        binding.save(&managed_update("new")).await.expect("save");
+        let document: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("read"))
+                .expect("json");
+        assert_eq!(document["path"], "/new");
+        assert_eq!(document["storage"]["error_message"], "new");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn managed_alias_ownership_and_retarget() {
+        let directory = TempDir::new().expect("temporary directory");
+        let first = directory.path().join("first.json");
+        let second = directory.path().join("second.json");
+        let alias = directory.path().join("alias.json");
+        let contents = r#"{"path":"/old","storage":{"type":"cannot-connect","error_message":"old"}}"#;
+        std::fs::write(&first, contents).expect("first");
+        std::fs::write(&second, contents).expect("second");
+        std::os::unix::fs::symlink(&first, &alias).expect("alias");
+        let repository = ConfigDir::new(directory.path().to_path_buf());
+        let (_, binding) =
+            repository.open_credentials("alias").await.expect("open");
+        assert!(matches!(
+            repository.open_credentials("first").await,
+            Err(OpenConfigError::InUse)
+        ));
+        std::fs::remove_file(&alias).expect("remove alias");
+        std::os::unix::fs::symlink(&second, &alias).expect("retarget");
+        assert_eq!(
+            binding.save(&managed_update("new")).await,
+            Err(ConfigUpdateError::Conflict)
+        );
+        assert_eq!(std::fs::read_to_string(second).expect("read"), contents);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn listing_returns_full_config() {

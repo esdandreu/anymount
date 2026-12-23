@@ -13,20 +13,17 @@ pub trait Driver {
         config: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError>;
 
-    /// Registers a mount with an optional observer on the connector's executor.
-    ///
-    /// Drivers without observation support drop the observer and mount normally.
+    /// Registers a mount with an observer on the connector's executor.
     ///
     /// # Errors
     ///
-    /// Returns the same errors as [`Driver::mount`].
+    /// Returns an error if observation is unsupported or mounting fails.
     async fn mount_with_observer(
         &self,
-        config: &MountConfig,
-        observer: ConnectorObservation,
+        _config: &MountConfig,
+        _observer: ConnectorObservation,
     ) -> Result<Box<dyn Mount>, MountError> {
-        drop(observer);
-        self.mount(config).await
+        Err(MountError::ObservationUnsupported)
     }
 
     /// Unregisters a mount. No-op if the mount is not registered.
@@ -54,6 +51,18 @@ impl ConnectorObservation {
     ) {
         self.0.observe(connector, stopped).await;
     }
+
+    /// Observes the connector using the driver's timer.
+    pub async fn observe_with_timer(
+        self,
+        connector: &dyn StorageConnector,
+        stopped: oneshot::Receiver<()>,
+        timer: fn(
+            std::time::Duration,
+        ) -> futures::future::LocalBoxFuture<'static, ()>,
+    ) {
+        self.0.observe_with_timer(connector, stopped, timer).await;
+    }
 }
 
 impl std::fmt::Debug for ConnectorObservation {
@@ -75,6 +84,18 @@ pub trait ConnectorObserver {
         connector: &dyn StorageConnector,
         stopped: oneshot::Receiver<()>,
     );
+
+    /// Runs observation with a timer supplied by the connector executor.
+    async fn observe_with_timer(
+        self: Box<Self>,
+        connector: &dyn StorageConnector,
+        stopped: oneshot::Receiver<()>,
+        _timer: fn(
+            std::time::Duration,
+        ) -> futures::future::LocalBoxFuture<'static, ()>,
+    ) {
+        self.observe(connector, stopped).await;
+    }
 }
 
 #[typetag::serde(tag = "type")]
@@ -99,6 +120,10 @@ inventory::collect!(DefaultDriverConfig);
 
 #[derive(Debug, thiserror::Error)]
 pub enum MountError {
+    /// The driver cannot observe the connector serving the mount.
+    #[error("driver does not support connector observation")]
+    ObservationUnsupported,
+
     /// The storage configuration could not be connected.
     #[error(transparent)]
     CannotConnectStorage(#[from] ConnectStorageError),

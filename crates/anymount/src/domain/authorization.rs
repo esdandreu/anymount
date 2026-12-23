@@ -5,6 +5,11 @@ use std::fmt;
 /// Interactive sign-in and credential updates for a live connector.
 #[async_trait(?Send)]
 pub trait Authorization {
+    /// Returns the latest actionable authorization error, if available.
+    fn authorization_error(&self) -> Option<AuthorizationError> {
+        None
+    }
+
     fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
         None
     }
