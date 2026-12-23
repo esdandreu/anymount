@@ -8,7 +8,6 @@ use futures::{
     stream::FuturesUnordered,
 };
 use std::{
-    future::Future,
     io::{self, Write},
     ops::Range,
     pin::Pin,
@@ -127,11 +126,11 @@ async fn serve_directory(
 }
 
 async fn serve_connection(
-    connect: impl Future<Output = Result<Box<dyn Storage>, ConnectStorageError>>,
+    connector: &dyn StorageConnector,
     mut receiver: tokio::sync::mpsc::Receiver<Request>,
     started: mpsc::SyncSender<Result<(), ConnectStorageError>>,
 ) {
-    let storage = match connect.await {
+    let storage = match connector.connect().await {
         Ok(storage) => {
             if started.send(Ok(())).is_err() {
                 return;
@@ -319,24 +318,21 @@ impl BlockingStorage {
                     };
                 let local = tokio::task::LocalSet::new();
                 local.block_on(&runtime, async move {
-                    let Some(observer) = observer else {
-                        serve_connection(
-                            async move { open().connect().await },
-                            receiver,
-                            started,
-                        )
-                        .await;
-                        return;
-                    };
-
                     let connector = open();
                     let connector = connector.as_ref();
+                    let Some(observer) = observer else {
+                        serve_connection(connector, receiver, started).await;
+                        if let Some(auth) = connector.authorization() {
+                            auth.settle_renewal().await;
+                        }
+                        return;
+                    };
                     let (stop, stopped) = oneshot::channel();
                     tokio::join!(
                         biased;
                         observer.observe(connector, stopped),
                         async move {
-                            serve_connection(connector.connect(), receiver, started).await;
+                            serve_connection(connector, receiver, started).await;
                             let _ = stop.send(());
                             // The observer may keep the worker alive for retries.
                             drop(drained);
@@ -473,7 +469,8 @@ mod tests {
     use super::*;
     use crate::test_utils::mocks::{
         GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
-        MockStorage, ObserveConnector, TestDirEntry,
+        MockStorage, ObserveConnector, SettledCredentialsConnector,
+        TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -481,6 +478,21 @@ mod tests {
     };
     use std::time::Duration;
     use std::time::SystemTime;
+
+    #[test]
+    fn dropping_an_unobserved_worker_settles_renewal() {
+        let settled = Arc::new(AtomicBool::new(false));
+        let worker_state = Arc::clone(&settled);
+        let storage = BlockingStorage::open(
+            move || Box::new(SettledCredentialsConnector::new(worker_state)),
+            None,
+        )
+        .expect("start worker");
+
+        assert!(!settled.load(Ordering::Relaxed));
+        drop(storage);
+        assert!(settled.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn drop_drains_storage_without_waiting_for_the_observer() {

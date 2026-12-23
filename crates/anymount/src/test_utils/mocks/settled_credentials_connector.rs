@@ -1,4 +1,7 @@
-use std::cell::Cell;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use async_trait::async_trait;
 
@@ -8,7 +11,13 @@ use crate::domain::{
 };
 
 #[derive(Debug, Default)]
-pub struct SettledCredentialsConnector(Cell<bool>);
+pub struct SettledCredentialsConnector(Arc<AtomicBool>);
+
+impl SettledCredentialsConnector {
+    pub fn new(settled: Arc<AtomicBool>) -> Self {
+        Self(settled)
+    }
+}
 
 #[async_trait(?Send)]
 impl StorageConnector for SettledCredentialsConnector {
@@ -30,25 +39,27 @@ impl Authorization for SettledCredentialsConnector {
     }
 
     async fn settle_renewal(&self) {
-        self.0.set(true);
+        self.0.store(true, Ordering::Relaxed);
     }
 
     fn credential_snapshot(
         &self,
         after_generation: u64,
     ) -> Option<CredentialUpdate> {
-        (self.0.get() && after_generation == 0).then(|| CredentialUpdate {
-            generation: 1,
-            storage_type: "onedrive",
-            fields: vec![CredentialEdit {
-                path: &["refresh_token"],
-                value: Some("rotated".into()),
-            }],
+        (self.0.load(Ordering::Relaxed) && after_generation == 0).then(|| {
+            CredentialUpdate {
+                generation: 1,
+                storage_type: "onedrive",
+                fields: vec![CredentialEdit {
+                    path: &["refresh_token"],
+                    value: Some("rotated".into()),
+                }],
+            }
         })
     }
 
     async fn wait_for_update(&self, after_generation: u64) -> u64 {
-        if self.0.get() && after_generation == 0 {
+        if self.0.load(Ordering::Relaxed) && after_generation == 0 {
             return 1;
         }
         futures::future::pending().await
