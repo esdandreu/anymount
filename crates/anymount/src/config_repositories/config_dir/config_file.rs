@@ -1,14 +1,13 @@
 mod patch;
+mod platform;
 
-use std::fs::{File, OpenOptions};
 use std::io::Read;
-#[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::domain::{Config, DriverConfig, MountConfig, StorageConfig};
 
 use super::config_format::ConfigFormat;
+use platform::open_config_file;
 
 #[derive(Debug)]
 pub struct ConfigFile {
@@ -57,73 +56,6 @@ impl ConfigFile {
     }
 }
 
-fn open_config_file(
-    path: &Path,
-    _owner_directories: &[&Path],
-    single_link: bool,
-) -> Result<File, ReadConfigError> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NONBLOCK);
-    let file = options.open(path)?;
-
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(ReadConfigError::NotAConfigFile);
-    }
-
-    if single_link && !has_single_link(&file, &metadata)? {
-        return Err(ReadConfigError::MultipleLinks);
-    }
-
-    #[cfg(unix)]
-    for directory in _owner_directories {
-        let directory_owner = directory.metadata()?.uid();
-        if metadata.uid() != directory_owner {
-            return Err(ReadConfigError::OwnerMismatch {
-                file_owner: metadata.uid(),
-                directory_owner,
-            });
-        }
-    }
-
-    Ok(file)
-}
-
-#[cfg(unix)]
-fn has_single_link(
-    _: &File,
-    metadata: &std::fs::Metadata,
-) -> std::io::Result<bool> {
-    Ok(metadata.nlink() == 1)
-}
-
-#[cfg(windows)]
-fn has_single_link(
-    file: &File,
-    _: &std::fs::Metadata,
-) -> std::io::Result<bool> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        },
-    };
-
-    let mut information = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: The file handle is live and the output points to writable storage.
-    unsafe {
-        GetFileInformationByHandle(
-            HANDLE(file.as_raw_handle()),
-            &mut information,
-        )
-    }
-    .map_err(std::io::Error::other)?;
-    Ok(information.nNumberOfLinks == 1)
-}
-
 #[derive(serde::Deserialize)]
 struct ConfigFileContent {
     path: PathBuf,
@@ -145,7 +77,6 @@ pub enum ReadConfigError {
         source: std::io::Error,
     },
 
-    #[cfg(unix)]
     #[error(
         "configuration file owner {file_owner} differs from directory owner \
          {directory_owner}"
@@ -184,11 +115,36 @@ mod tests {
     use crate::{
         ConfigRepository,
         config_repositories::ConfigDir,
-        domain::{CredentialEdit, CredentialUpdate},
+        domain::{ConfigUpdate, CredentialEdit, CredentialUpdate},
     };
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
+
+    pub fn renewed_config(access_token: &str) -> ConfigUpdate {
+        let fields = vec![
+            CredentialEdit {
+                path: &["access_token"],
+                value: Some(access_token.into()),
+            },
+            CredentialEdit {
+                path: &["refresh_token"],
+                value: Some("replacement-refresh".into()),
+            },
+            CredentialEdit {
+                path: &["client_id"],
+                value: None,
+            },
+            CredentialEdit {
+                path: &["binding", "legacy"],
+                value: None,
+            },
+        ];
+        CredentialUpdate {
+            generation: 1,
+            storage_type: "onedrive",
+            fields,
+        }
+        .into()
+    }
 
     #[test]
     fn read_config_not_a_config_file() {
@@ -222,55 +178,6 @@ key = "value"
             Err(ReadConfigError::CannotDeserialize
                 | ReadConfigError::CannotDeserializeAtOffset { .. })
         ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_fifo_without_blocking() {
-        use std::{process::Command, sync::mpsc, time::Duration};
-
-        let dir = TempDir::new().expect("create temp dir");
-        let path = dir.path().join("pipe.toml");
-        assert!(
-            Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .expect("run mkfifo")
-                .success()
-        );
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(matches!(
-                ConfigFile::read(&path),
-                Err(ReadConfigError::NotAConfigFile)
-            ));
-        });
-        assert!(
-            receiver
-                .recv_timeout(Duration::from_secs(2))
-                .expect("FIFO read must not block")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn reads_config_with_writable_permissions() {
-        let dir = TempDir::new().expect("create temp dir");
-        let path = dir.path().join("demo.toml");
-        std::fs::write(
-            &path,
-            r#"
-path = "/mnt/test"
-[storage]
-type = "cannot-connect"
-error_message = "writable"
-"#,
-        )
-        .expect("write config");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666))
-            .expect("set writable permissions");
-
-        assert!(ConfigDir::new(dir.path().into()).find("demo").is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -335,40 +242,5 @@ error_message = "writable"
             ReadConfigError::CannotDeserializeAtOffset { .. }
         ));
         assert!(!format!("{error:?} {error}").contains("sentinel-secret"));
-    }
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn saved_credentials_have_owner_only_permissions() {
-        let directory = TempDir::new().expect("temporary directory");
-        let path = directory.path().join("demo.json");
-        std::fs::write(
-            &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
-        )
-        .expect("write config");
-        let repository = ConfigDir::new(directory.path().to_path_buf());
-        repository
-            .update(
-                "demo",
-                CredentialUpdate {
-                    generation: 1,
-                    storage_type: "onedrive",
-                    fields: vec![CredentialEdit {
-                        path: &["access_token"],
-                        value: Some("replacement-access".into()),
-                    }],
-                }
-                .into(),
-            )
-            .await
-            .expect("save credentials");
-        assert_eq!(
-            std::fs::metadata(path)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
     }
 }
