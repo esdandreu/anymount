@@ -157,7 +157,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             }
             "crates/anymount/src/storages/local.rs"
             | "crates/anymount/src/config_repositories/config_dir.rs"
-            | "crates/anymount/src/config_repositories/config_dir/config_file/platform/mod.rs" => {
+            | "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
             }
             _ => false,
@@ -289,7 +289,7 @@ fn accepts_only_explicit_exceptions() {
     }
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/config_repositories/config_dir/config_file/platform/mod.rs"),
+            Path::new("crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs"),
             "#[cfg(unix)] mod unix; #[cfg(windows)] mod windows;",
         )
         .unwrap(),

@@ -6,7 +6,9 @@ use serde_json::value::RawValue;
 
 use super::{
     ConfigFile, ConfigFileContent, ConfigFormat,
-    platform::{ReplacementSource, open_config_file, persist},
+    open_config_file::{
+        ConfigFileSecurity, open_config_file, replace_config_file,
+    },
 };
 use crate::domain::{
     ConfigUpdate, ConfigUpdateError, CredentialEdit, CredentialUpdate,
@@ -39,12 +41,12 @@ impl ConfigFile {
         source
             .read_to_string(&mut contents)
             .map_err(|_| ConfigUpdateError::Failed)?;
-        let source = ReplacementSource::capture(source)
+        let security = ConfigFileSecurity::from_open_file(source)
             .map_err(|_| ConfigUpdateError::Failed)?;
         let replacement = patch_document(self.format, &contents, update)?;
         validate_replacement(self.format, &contents, &replacement)?;
-        let mut temporary = source
-            .stage(directory)
+        let mut temporary = security
+            .create_staging_file(directory)
             .map_err(|_| ConfigUpdateError::Failed)?;
         temporary
             .write_all(replacement.as_bytes())
@@ -53,7 +55,7 @@ impl ConfigFile {
             .as_file()
             .sync_all()
             .map_err(|_| ConfigUpdateError::Failed)?;
-        persist(temporary, &self.target, directory)
+        replace_config_file(temporary, &self.target, directory)
     }
 }
 

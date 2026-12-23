@@ -19,10 +19,10 @@ use windows::Win32::{
     },
 };
 
-use super::persist_update;
+use super::replace_and_sync;
 use crate::domain::ConfigUpdateError;
 
-pub fn open(path: &Path) -> io::Result<File> {
+pub fn open_config_file(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
@@ -46,17 +46,17 @@ pub fn owner_mismatch(
     Ok(None)
 }
 
-pub struct ReplacementSource(WindowsFileSecurity);
+pub struct ConfigFileSecurity(WindowsFileSecurity);
 
-impl ReplacementSource {
-    pub fn capture(file: File) -> io::Result<Self> {
+impl ConfigFileSecurity {
+    pub fn from_open_file(file: File) -> io::Result<Self> {
         let security = WindowsFileSecurity::read(&file)?;
         // Another writer may need to replace the file during patch preparation.
         drop(file);
         Ok(Self(security))
     }
 
-    pub fn stage(
+    pub fn create_staging_file(
         self,
         directory: &Path,
     ) -> io::Result<tempfile::NamedTempFile> {
@@ -109,15 +109,15 @@ impl ReplacementSource {
     }
 }
 
-pub fn persist(
+pub fn replace_config_file(
     temporary: tempfile::NamedTempFile,
     target: &Path,
     _directory: &Path,
 ) -> Result<(), ConfigUpdateError> {
-    persist_update(temporary, target, || Ok(()))
+    replace_and_sync(temporary, target, || Ok(()))
 }
 
-pub fn publish_replacement(
+pub fn rename_staged_file(
     temporary: tempfile::NamedTempFile,
     target: &Path,
 ) -> io::Result<()> {
@@ -264,10 +264,10 @@ mod tests {
 
     use super::super::super::tests::renewed_config;
     use super::{
-        BOOL, ConfigUpdateError, DACL_SECURITY_INFORMATION,
+        BOOL, ConfigFileSecurity, ConfigUpdateError, DACL_SECURITY_INFORMATION,
         GetSecurityDescriptorSacl, HLOCAL, LABEL_SECURITY_INFORMATION,
-        LocalFree, PSID, ReplacementSource, SE_FILE_OBJECT,
-        WindowsFileSecurity, publish_replacement,
+        LocalFree, PSID, SE_FILE_OBJECT, WindowsFileSecurity,
+        rename_staged_file,
     };
     use crate::{ConfigRepository, config_repositories::ConfigDir};
 
@@ -428,8 +428,8 @@ mod tests {
         assert!(expected.0);
         let source_security =
             WindowsFileSecurity::open(&path).expect("read source security");
-        let temporary = ReplacementSource(source_security)
-            .stage(directory.path())
+        let temporary = ConfigFileSecurity(source_security)
+            .create_staging_file(directory.path())
             .expect("secure temp");
         assert_eq!(windows_dacl(temporary.path()), expected);
         assert!(std::fs::read(temporary.path()).is_err());
@@ -539,7 +539,7 @@ mod tests {
             .expect("stage replacement with exclusive handle");
         temporary.write_all(b"new").expect("write replacement");
 
-        publish_replacement(temporary, &target).expect("publish replacement");
+        rename_staged_file(temporary, &target).expect("publish replacement");
 
         assert_eq!(std::fs::read(&target).expect("read replacement"), b"new");
     }

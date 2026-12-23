@@ -6,9 +6,9 @@ use std::path::Path;
 
 use crate::domain::ConfigUpdateError;
 
-use super::persist_update;
+use super::replace_and_sync;
 
-pub fn open(path: &Path) -> io::Result<File> {
+pub fn open_config_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -33,14 +33,14 @@ pub fn owner_mismatch(
     Ok(None)
 }
 
-pub struct ReplacementSource(File);
+pub struct ConfigFileSecurity(File);
 
-impl ReplacementSource {
-    pub fn capture(file: File) -> io::Result<Self> {
+impl ConfigFileSecurity {
+    pub fn from_open_file(file: File) -> io::Result<Self> {
         Ok(Self(file))
     }
 
-    pub fn stage(
+    pub fn create_staging_file(
         self,
         directory: &Path,
     ) -> io::Result<tempfile::NamedTempFile> {
@@ -67,14 +67,14 @@ fn require_matching_owner(
     Ok(())
 }
 
-pub fn persist(
+pub fn replace_config_file(
     temporary: tempfile::NamedTempFile,
     target: &Path,
     directory: &Path,
 ) -> Result<(), ConfigUpdateError> {
     let parent =
         File::open(directory).map_err(|_| ConfigUpdateError::Failed)?;
-    persist_update(temporary, target, || sync_directory(&parent))
+    replace_and_sync(temporary, target, || sync_directory(&parent))
 }
 
 fn sync_directory(directory: &File) -> io::Result<()> {
@@ -91,7 +91,7 @@ fn sync_directory(directory: &File) -> io::Result<()> {
     }
 }
 
-pub fn publish_replacement(
+pub fn rename_staged_file(
     temporary: tempfile::NamedTempFile,
     target: &Path,
 ) -> io::Result<()> {

@@ -1,5 +1,5 @@
+mod open_config_file;
 mod patch;
-mod platform;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::{Config, DriverConfig, MountConfig, StorageConfig};
 
 use super::config_format::ConfigFormat;
-use platform::open_config_file;
+use open_config_file::open_config_file;
 
 #[derive(Debug)]
 pub struct ConfigFile {

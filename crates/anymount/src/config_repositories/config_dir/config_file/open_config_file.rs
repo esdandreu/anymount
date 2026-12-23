@@ -1,8 +1,8 @@
 #[cfg(unix)]
-#[path = "unix/mod.rs"]
+#[path = "open_config_file_unix.rs"]
 mod implementation;
 #[cfg(windows)]
-#[path = "windows/mod.rs"]
+#[path = "open_config_file_windows.rs"]
 mod implementation;
 
 use std::fs::File;
@@ -14,14 +14,14 @@ use tempfile::NamedTempFile;
 use super::ReadConfigError;
 use crate::domain::ConfigUpdateError;
 
-pub use implementation::{ReplacementSource, persist};
+pub use implementation::{ConfigFileSecurity, replace_config_file};
 
 pub fn open_config_file(
     path: &Path,
     owner_directories: &[&Path],
     single_link: bool,
 ) -> Result<File, ReadConfigError> {
-    let file = implementation::open(path)?;
+    let file = implementation::open_config_file(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(ReadConfigError::NotAConfigFile);
@@ -40,12 +40,12 @@ pub fn open_config_file(
     Ok(file)
 }
 
-fn persist_update(
+fn replace_and_sync(
     temporary: NamedTempFile,
     target: &Path,
     sync: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), ConfigUpdateError> {
-    implementation::publish_replacement(temporary, target)
+    implementation::rename_staged_file(temporary, target)
         .map_err(|_| ConfigUpdateError::Failed)?;
     sync().map_err(|_| ConfigUpdateError::DurabilityUnconfirmed)
 }
@@ -67,7 +67,7 @@ mod tests {
             NamedTempFile::new_in(directory.path()).expect("stage replacement");
         temporary.write_all(b"new").expect("write replacement");
 
-        let result = persist_update(temporary, &target, || {
+        let result = replace_and_sync(temporary, &target, || {
             Err(io::Error::other("directory sync failed"))
         });
 
