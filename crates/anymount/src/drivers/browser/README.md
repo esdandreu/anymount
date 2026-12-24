@@ -15,3 +15,22 @@ denials disconnect the workspace.
 
 File writes use streaming sessions. Call `finish` to commit or await `abort`
 to discard staged changes. Dropping a session does not guarantee cleanup.
+
+`OneDriveBrowserApi` is a separate Wasm export for direct OneDrive reads.
+Create it with OneDrive configuration JSON (including `client_id`) and a stable
+configuration identity. Navigate to the URL returned by
+`await api.beginRedirect(redirectUri)`. On the callback page, recreate the API
+with the same configuration and identity and call `await api.completeRedirect()`.
+The continuation is kept in this tab's `sessionStorage` only until completion
+or replacement. The grant remains in memory; reloading after completion can
+require sign-in again. Start a fresh API instance before signing in again
+after this instance's credentials change.
+
+`readDir(path)` returns JSON entries with `name`, `is_dir`, and `size`.
+`readFile(path, offset, length)` returns a `Uint8Array`; pass `offset` as a
+JavaScript `bigint` and request at most 65,536 bytes. Paths are storage-relative.
+
+Register the exact same-origin redirect URI as a Microsoft single-page
+application (SPA) redirect. The token, Graph, and download endpoints must
+allow the browser requests under CORS. Partial downloads must expose
+`Content-Range`.
