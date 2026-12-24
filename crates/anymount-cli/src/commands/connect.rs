@@ -1,112 +1,119 @@
-use clap::{Args, Subcommand};
-use color_eyre::eyre::eyre;
-use std::path::PathBuf;
+use std::{future::ready, io, path::PathBuf};
 
-/// Connect command ensures configured driver processes are running.
-#[derive(Args, Debug, Clone)]
+use anymount::{
+    ConfigRepository, MountError, config_repositories::config_dir::ConfigDir,
+    domain::Mount, mount,
+};
+use clap::Args;
+use color_eyre::eyre::WrapErr;
+
+#[derive(Args, Debug)]
 pub struct ConnectCommand {
-    /// Connect all configured drivers.
-    #[arg(long)]
-    pub all: bool,
-
-    /// Config directory override.
-    #[arg(long)]
-    pub config_dir: Option<PathBuf>,
-
-    #[command(subcommand)]
-    pub action: Option<ConnectSubcommand>,
-}
-
-#[derive(Subcommand, Debug, Clone)]
-pub enum ConnectSubcommand {
-    /// Connect a configured driver by name (single token).
-    #[command(external_subcommand)]
-    Named(Vec<String>),
+    /// Name of the saved mount configuration.
+    pub name: String,
 }
 
 impl ConnectCommand {
-    pub fn execute(&self) -> color_eyre::Result<()> {
-        self.validate_arguments()?;
-        if self.all {
-            return Ok(());
-        }
-
-        match &self.action {
-            None => Err(eyre!("missing connect target")),
-            Some(ConnectSubcommand::Named(tokens)) => {
-                let _name = single_external_subcommand_name(tokens)?;
-                Ok(())
-            }
-        }
-    }
-
-    fn validate_arguments(&self) -> color_eyre::Result<()> {
-        if self.all && self.action.is_some() {
-            return Err(eyre!("--all cannot be combined with a subcommand"));
-        }
-
-        Ok(())
+    pub async fn execute(
+        self,
+        config_dir: Option<PathBuf>,
+    ) -> color_eyre::Result<()> {
+        let repository =
+            config_dir.map_or_else(ConfigDir::default, ConfigDir::new);
+        let config = repository.find(&self.name)?;
+        run_foreground(mount(&config), tokio::signal::ctrl_c()).await
     }
 }
 
-fn single_external_subcommand_name(
-    tokens: &[String],
-) -> color_eyre::Result<&str> {
-    match tokens {
-        [name] => Ok(name),
-        [] => Err(eyre!("missing connect target")),
-        _ => Err(eyre!("connect target must be a single name")),
+async fn run_foreground(
+    open: impl Future<Output = Result<Box<dyn Mount>, MountError>>,
+    interrupt: impl Future<Output = io::Result<()>>,
+) -> color_eyre::Result<()> {
+    tokio::pin!(interrupt);
+    // Register the Ctrl+C handler before polling native mount startup.
+    tokio::select! {
+        biased;
+        result = &mut interrupt => return result.wrap_err("listen for Ctrl+C"),
+        () = ready(()) => {}
     }
+
+    // Let startup return its handle even if Ctrl+C arrives first.
+    let mount = open.await?;
+    eprintln!(
+        "Connected {} at {}. Press Ctrl+C to disconnect.",
+        mount.name(),
+        mount.root().display(),
+    );
+
+    let stopped = interrupt.await.wrap_err("wait for Ctrl+C");
+    mount.disconnect().await?;
+    stopped
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, time::Duration};
+
+    use anymount::domain::DisconnectMountError;
+    use anymount_test::MockMount;
+    use tokio::{sync::oneshot, time::timeout};
+
     use super::*;
 
-    #[test]
-    fn connect_without_args_returns_error() {
-        let cmd = ConnectCommand {
-            all: false,
-            config_dir: None,
-            action: None,
-        };
+    #[tokio::test]
+    async fn finishes_open_and_disconnects_when_interrupted_during_startup() {
+        let (mount, state) = MockMount::new("demo", "demo");
+        state.connected.set(true);
+        let (opening, started) = oneshot::channel();
+        let (opened, finish_open) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel();
+        let listening = Cell::new(false);
+        let run = run_foreground(
+            async {
+                assert!(listening.get(), "interrupt registered before startup");
+                opening.send(()).expect("wait for mount startup");
+                finish_open.await.expect("release mount startup");
+                Ok(Box::new(mount) as Box<dyn Mount>)
+            },
+            async {
+                listening.set(true);
+                stopped.await.expect("interrupt during startup");
+                Ok(())
+            },
+        );
 
-        assert!(cmd.execute().is_err());
+        let interrupt_then_finish = async {
+            started.await.expect("mount started");
+            stop.send(()).expect("signal the mount");
+            tokio::task::yield_now().await;
+            opened.send(()).expect("startup was not canceled");
+            state.allow_disconnect();
+        };
+        let (result, ()) = timeout(Duration::from_secs(2), async {
+            tokio::join!(run, interrupt_then_finish)
+        })
+        .await
+        .expect("mount finished after interrupt");
+        result.expect("disconnect succeeded");
+        assert_eq!(state.disconnects.get(), 1);
+        assert!(!state.connected.get());
     }
 
-    #[test]
-    fn all_with_subcommand_returns_error() {
-        let cmd = ConnectCommand {
-            all: true,
-            config_dir: None,
-            action: Some(ConnectSubcommand::Named(vec!["demo".to_owned()])),
-        };
-
-        assert!(cmd.execute().is_err());
-    }
-
-    #[test]
-    fn named_connect_accepts_single_name() {
-        let cmd = ConnectCommand {
-            all: false,
-            config_dir: None,
-            action: Some(ConnectSubcommand::Named(vec!["demo".to_owned()])),
-        };
-
-        assert!(cmd.execute().is_ok());
-    }
-
-    #[test]
-    fn named_connect_rejects_multiple_tokens() {
-        let cmd = ConnectCommand {
-            all: false,
-            config_dir: None,
-            action: Some(ConnectSubcommand::Named(vec![
-                "a".to_owned(),
-                "b".to_owned(),
-            ])),
-        };
-
-        assert!(cmd.execute().is_err());
+    #[tokio::test]
+    async fn reports_disconnect_failure_after_interrupt() {
+        let (mount, state) = MockMount::new("demo", "demo");
+        state.failure.set(Some("test disconnect failure"));
+        state.allow_disconnect();
+        let result = run_foreground(
+            ready(Ok(Box::new(mount) as Box<dyn Mount>)),
+            async {
+                tokio::task::yield_now().await;
+                Ok(())
+            },
+        )
+        .await;
+        let error = result.expect_err("disconnect failed");
+        assert!(error.downcast_ref::<DisconnectMountError>().is_some());
+        assert_eq!(state.disconnects.get(), 1);
     }
 }
