@@ -13,9 +13,9 @@ pub use browser_driver_api::BrowserDriverApi;
 use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
 
 use crate::domain::{
-    ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
-    ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
+    ConnectMountError, ConnectStorageError, ConnectorObserver, DirEntry,
+    DisconnectMountError, Driver, DriverConfig, Mount, MountConfig, MountError,
+    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
     StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
     WriteFileSession,
 };
@@ -232,7 +232,11 @@ impl Driver for BrowserDriver {
     async fn mount(
         &self,
         mount: &MountConfig,
+        observer: Option<ConnectorObserver>,
     ) -> Result<Box<dyn Mount>, MountError> {
+        if observer.is_some() {
+            return Err(MountError::ObservationUnsupported);
+        }
         let connector = mount.storage.create_connector(mount.name.clone());
         let storage = connector.connect().await.map_err(|error| {
             MountError::CannotMountAtPath {
@@ -814,13 +818,22 @@ mod tests {
         .expect("install picker");
         let driver =
             init_driver(Some(&BrowserDriverConfig)).expect("configured driver");
-        let result = driver
-            .mount(&MountConfig {
-                name: "workspace".into(),
-                path: "workspace".into(),
-                storage: rejecting,
-            })
+        let config = MountConfig {
+            name: "workspace".into(),
+            path: "workspace".into(),
+            storage: rejecting,
+        };
+        let observed = driver
+            .mount(
+                &config,
+                Some(Box::new(|_, _, _| panic!("unsupported observer ran"))),
+            )
             .await;
+        assert!(matches!(
+            observed,
+            Err(super::MountError::ObservationUnsupported)
+        ));
+        let result = driver.mount(&config, None).await;
         assert!(
             matches!(result, Err(error) if error.to_string().contains("connector rejected"))
         );
@@ -843,11 +856,14 @@ mod tests {
 
         let driver = init_driver(Some(&BrowserDriverConfig)).expect("driver");
         let mount = driver
-            .mount(&MountConfig {
-                name: "other".into(),
-                path: "other".into(),
-                storage: Box::new(EmptyStorageConfig),
-            })
+            .mount(
+                &MountConfig {
+                    name: "other".into(),
+                    path: "other".into(),
+                    storage: Box::new(EmptyStorageConfig),
+                },
+                None,
+            )
             .await
             .expect("mount");
         assert!(mount.is_connected());
@@ -856,11 +872,14 @@ mod tests {
         mount.connect().await.expect("reconnect");
         assert!(mount.is_connected());
         let second = driver
-            .mount(&MountConfig {
-                name: "second".into(),
-                path: "second".into(),
-                storage: Box::new(EmptyStorageConfig),
-            })
+            .mount(
+                &MountConfig {
+                    name: "second".into(),
+                    path: "second".into(),
+                    storage: Box::new(EmptyStorageConfig),
+                },
+                None,
+            )
             .await
             .expect("reuse initialized driver for a second mount");
         driver.unmount("other").await.expect("unmount");

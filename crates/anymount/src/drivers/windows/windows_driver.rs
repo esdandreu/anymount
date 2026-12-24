@@ -1,6 +1,6 @@
 use super::windows_mount::WindowsMount;
 use crate::domain::{
-    ConnectorObservation, Driver, DriverConfig, Mount, MountConfig, MountError,
+    ConnectorObserver, Driver, DriverConfig, Mount, MountConfig, MountError,
 };
 use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use async_trait::async_trait;
@@ -32,46 +32,32 @@ impl Driver for WindowsDriver {
     async fn mount(
         &self,
         mount: &MountConfig,
+        observer: Option<ConnectorObserver>,
     ) -> Result<Box<dyn Mount>, MountError> {
-        mount_storage(mount, None).await
-    }
-
-    async fn mount_with_observer(
-        &self,
-        mount: &MountConfig,
-        observer: ConnectorObservation,
-    ) -> Result<Box<dyn Mount>, MountError> {
-        mount_storage(mount, Some(observer)).await
+        let name = &mount.name;
+        let path = &mount.path;
+        let managed = observer.is_some();
+        let storage = BlockingStorage::open_mount(mount, observer).await?;
+        let mounted =
+            WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
+                .map_err(|source| MountError::CannotMountAtPath {
+                    path: path.to_path_buf(),
+                    message: source.to_string(),
+                })?;
+        if !managed && !mounted.is_connected() {
+            mounted.connect().await.map_err(|source| {
+                MountError::CannotMountAtPath {
+                    path: path.to_path_buf(),
+                    message: source.message,
+                }
+            })?;
+        }
+        Ok(Box::new(mounted))
     }
 
     async fn unmount(&self, _name: &str) -> Result<(), MountError> {
         Ok(())
     }
-}
-
-async fn mount_storage(
-    mount: &MountConfig,
-    observer: Option<ConnectorObservation>,
-) -> Result<Box<dyn Mount>, MountError> {
-    let name = &mount.name;
-    let path = &mount.path;
-    let managed = observer.is_some();
-    let storage = BlockingStorage::open_mount(mount, observer).await?;
-    let mounted =
-        WindowsMount::new(name.to_owned(), path.to_path_buf(), storage)
-            .map_err(|source| MountError::CannotMountAtPath {
-                path: path.to_path_buf(),
-                message: source.to_string(),
-            })?;
-    if !managed && !mounted.is_connected() {
-        mounted.connect().await.map_err(|source| {
-            MountError::CannotMountAtPath {
-                path: path.to_path_buf(),
-                message: source.message,
-            }
-        })?;
-    }
-    Ok(Box::new(mounted))
 }
 
 #[cfg(test)]

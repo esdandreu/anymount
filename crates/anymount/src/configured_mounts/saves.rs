@@ -3,7 +3,6 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use futures::{
     StreamExt,
     channel::{mpsc, oneshot},
@@ -14,8 +13,8 @@ use futures::{
 use crate::{
     config_repositories::CredentialBinding,
     domain::{
-        ConfigUpdateError, ConnectorObservation, ConnectorObserver,
-        CredentialUpdate, RetryRenewalOutcome, StorageConnector,
+        ConfigUpdateError, ConnectorObserver, ConnectorTimer, CredentialUpdate,
+        RetryRenewalOutcome, StorageConnector,
     },
 };
 
@@ -36,7 +35,6 @@ struct Status {
 
 type SaveFuture =
     LocalBoxFuture<'static, (CredentialUpdate, Result<(), ConfigUpdateError>)>;
-type Timer = fn(Duration) -> LocalBoxFuture<'static, ()>;
 
 enum Started {
     NoAuth,
@@ -57,7 +55,7 @@ pub struct CredentialSaves {
 impl CredentialSaves {
     pub fn attach(
         binding: Arc<dyn CredentialBinding>,
-    ) -> (Self, ConnectorObservation) {
+    ) -> (Self, ConnectorObserver) {
         let (start_tx, start_rx) = oneshot::channel();
         let (final_tx, final_rx) = oneshot::channel();
         let (requests, receiver) = mpsc::unbounded();
@@ -84,7 +82,9 @@ impl CredentialSaves {
                 requests,
                 status,
             },
-            ConnectorObservation::new(observer),
+            Box::new(move |connector, stopped, timer| {
+                Box::pin(observer.run(connector, stopped, timer))
+            }),
         )
     }
 
@@ -230,24 +230,12 @@ impl Drop for ObserverGuard {
     }
 }
 
-#[async_trait(?Send)]
-impl ConnectorObserver for Observer {
-    async fn observe(
-        self: Box<Self>,
+impl Observer {
+    async fn run(
+        self,
         connector: &dyn StorageConnector,
         stopped: oneshot::Receiver<()>,
-    ) {
-        self.observe_with_timer(connector, stopped, |_| {
-            Box::pin(futures::future::pending())
-        })
-        .await;
-    }
-
-    async fn observe_with_timer(
-        self: Box<Self>,
-        connector: &dyn StorageConnector,
-        stopped: oneshot::Receiver<()>,
-        timer: Timer,
+        timer: ConnectorTimer,
     ) {
         let Self {
             binding,
@@ -255,7 +243,7 @@ impl ConnectorObserver for Observer {
             final_snapshot,
             mut requests,
             mut guard,
-        } = *self;
+        } = self;
         let status = Arc::clone(&guard.status);
         let auth = connector.authorization();
         let _ = started.send(if auth.is_some() {
@@ -353,7 +341,11 @@ mod tests {
     use crate::test_utils::mocks::{
         EmptyStorageConfig, FakeCredentialBinding, SettledCredentialsConnector,
     };
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn yield_timer(_: Duration) -> LocalBoxFuture<'static, ()> {
+        Box::pin(tokio::task::yield_now())
+    }
 
     #[test]
     fn no_auth_acknowledges_start_and_drain() {
@@ -362,7 +354,7 @@ mod tests {
             let (mut saves, observer) = CredentialSaves::attach(binding);
             let (stop, stopped) = oneshot::channel();
             let connector = EmptyStorageConfig;
-            let observation = observer.observe(&connector, stopped);
+            let observation = observer(&connector, stopped, yield_timer);
             let host = async {
                 saves.check_started().await.expect("observer started");
                 assert_eq!(
@@ -410,7 +402,7 @@ mod tests {
             ));
             let (stop, stopped) = oneshot::channel();
             let connector = SettledCredentialsConnector::default();
-            let observation = observer.observe(&connector, stopped);
+            let observation = observer(&connector, stopped, yield_timer);
             let host = async {
                 saves.check_started().await.expect("observer started");
                 for outcome in [
@@ -430,6 +422,36 @@ mod tests {
     }
 
     #[test]
+    fn transient_save_failure_retries_before_drain() {
+        futures::executor::block_on(async {
+            let binding = Arc::new(FakeCredentialBinding::default());
+            binding.fail.store(true, Ordering::SeqCst);
+            let (mut saves, observer) =
+                CredentialSaves::attach(binding.clone());
+            let (stop, stopped) = oneshot::channel();
+            let connector = SettledCredentialsConnector::new(Arc::new(
+                AtomicBool::new(true),
+            ));
+            let observation = observer(&connector, stopped, yield_timer);
+            futures::pin_mut!(observation);
+
+            assert!(futures::poll!(&mut observation).is_pending());
+            assert!(saves.pending());
+            binding.fail.store(false, Ordering::SeqCst);
+            assert!(futures::poll!(&mut observation).is_pending());
+            assert_eq!(
+                *binding.generations.lock().expect("generations lock"),
+                vec![1]
+            );
+
+            stop.send(()).expect("drain");
+            observation.await;
+            saves.finish().await.expect("finish saves");
+            assert!(!saves.pending());
+        });
+    }
+
+    #[test]
     fn conflict_is_not_retried_during_finalization() {
         futures::executor::block_on(async {
             let binding = Arc::new(FakeCredentialBinding::default());
@@ -440,7 +462,7 @@ mod tests {
             let connector = SettledCredentialsConnector::new(Arc::new(
                 std::sync::atomic::AtomicBool::new(true),
             ));
-            let observation = observer.observe(&connector, stopped);
+            let observation = observer(&connector, stopped, yield_timer);
             let host = async {
                 saves.check_started().await.expect("observer started");
                 stop.send(()).expect("drain");
@@ -469,7 +491,7 @@ mod tests {
                 CredentialSaves::attach(binding.clone());
             let (stop, stopped) = oneshot::channel();
             let connector = SettledCredentialsConnector::default();
-            let observation = observer.observe(&connector, stopped);
+            let observation = observer(&connector, stopped, yield_timer);
             let host = async {
                 saves.check_started().await.expect("observer started");
                 stop.send(()).expect("drain");

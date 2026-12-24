@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use futures::channel::oneshot;
-use std::path::PathBuf;
+use futures::{channel::oneshot, future::LocalBoxFuture};
+use std::{path::PathBuf, time::Duration};
 
 use super::{ConnectStorageError, Mount, MountConfig, StorageConnector};
 
@@ -8,23 +8,18 @@ use super::{ConnectStorageError, Mount, MountConfig, StorageConnector};
 #[async_trait(?Send)]
 pub trait Driver {
     /// Registers a mount using the configured storage.
-    async fn mount(
-        &self,
-        config: &MountConfig,
-    ) -> Result<Box<dyn Mount>, MountError>;
-
-    /// Registers a mount with an observer on the connector's executor.
+    ///
+    /// If supplied, run the observer on the live connector's executor.
     ///
     /// # Errors
     ///
-    /// Returns an error if observation is unsupported or mounting fails.
-    async fn mount_with_observer(
+    /// Returns an error if mounting fails or the driver does not support a
+    /// supplied observer. Reject unsupported observation before opening storage.
+    async fn mount(
         &self,
-        _config: &MountConfig,
-        _observer: ConnectorObservation,
-    ) -> Result<Box<dyn Mount>, MountError> {
-        Err(MountError::ObservationUnsupported)
-    }
+        config: &MountConfig,
+        observer: Option<ConnectorObserver>,
+    ) -> Result<Box<dyn Mount>, MountError>;
 
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
@@ -34,69 +29,21 @@ pub trait Driver {
     }
 }
 
-/// Carries an observer to the executor that opens the connector.
-pub struct ConnectorObservation(Box<dyn ConnectorObserver + Send>);
+/// Runs once on the connector's executor, alongside connection and requests.
+///
+/// The driver signals drain after dropping the live storage, or when opening
+/// storage fails. The callback may finish asynchronously after that signal.
+pub type ConnectorObserver = Box<
+    dyn for<'a> FnOnce(
+            &'a dyn StorageConnector,
+            oneshot::Receiver<()>,
+            ConnectorTimer,
+        ) -> LocalBoxFuture<'a, ()>
+        + Send,
+>;
 
-impl ConnectorObservation {
-    /// Prepares an observer to move to the connector's executor.
-    pub fn new(observer: impl ConnectorObserver + Send + 'static) -> Self {
-        Self(Box::new(observer))
-    }
-
-    /// Observes the connector until its storage has drained.
-    pub async fn observe(
-        self,
-        connector: &dyn StorageConnector,
-        stopped: oneshot::Receiver<()>,
-    ) {
-        self.0.observe(connector, stopped).await;
-    }
-
-    /// Observes the connector using the driver's timer.
-    pub async fn observe_with_timer(
-        self,
-        connector: &dyn StorageConnector,
-        stopped: oneshot::Receiver<()>,
-        timer: fn(
-            std::time::Duration,
-        ) -> futures::future::LocalBoxFuture<'static, ()>,
-    ) {
-        self.0.observe_with_timer(connector, stopped, timer).await;
-    }
-}
-
-impl std::fmt::Debug for ConnectorObservation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnectorObservation")
-            .finish_non_exhaustive()
-    }
-}
-
-/// Observes the live connector on its owning executor.
-#[async_trait(?Send)]
-pub trait ConnectorObserver {
-    /// Runs alongside connection and requests, then finishes after storage drains.
-    ///
-    /// The stop signal is sent once the driver has dropped the live storage.
-    /// The observer can finish asynchronously after that signal.
-    async fn observe(
-        self: Box<Self>,
-        connector: &dyn StorageConnector,
-        stopped: oneshot::Receiver<()>,
-    );
-
-    /// Runs observation with a timer supplied by the connector executor.
-    async fn observe_with_timer(
-        self: Box<Self>,
-        connector: &dyn StorageConnector,
-        stopped: oneshot::Receiver<()>,
-        _timer: fn(
-            std::time::Duration,
-        ) -> futures::future::LocalBoxFuture<'static, ()>,
-    ) {
-        self.observe(connector, stopped).await;
-    }
-}
+/// Waits for a duration using the connector executor's timer.
+pub type ConnectorTimer = fn(Duration) -> LocalBoxFuture<'static, ()>;
 
 #[typetag::serde(tag = "type")]
 pub trait DriverConfig: Send + Sync {
@@ -144,12 +91,13 @@ mod tests {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|config| {
-                config.name == "test"
+            .withf(|config, observer| {
+                observer.is_none()
+                    && config.name == "test"
                     && config.path == std::path::Path::new("/tmp/test")
             })
             .times(1)
-            .returning(|_| {
+            .returning(|_, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -160,11 +108,14 @@ mod tests {
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
         let mount = driver
-            .mount(&MountConfig {
-                name: "test".into(),
-                path: "/tmp/test".into(),
-                storage: Box::new(EmptyStorageConfig),
-            })
+            .mount(
+                &MountConfig {
+                    name: "test".into(),
+                    path: "/tmp/test".into(),
+                    storage: Box::new(EmptyStorageConfig),
+                },
+                None,
+            )
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

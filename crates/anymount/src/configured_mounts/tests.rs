@@ -21,14 +21,15 @@ async fn mounted() -> (
     Arc<FakeCredentialBinding>,
 ) {
     let binding = Arc::new(FakeCredentialBinding::default());
-    let (mut saves, observation) = CredentialSaves::attach(binding.clone());
+    let (mut saves, observer) = CredentialSaves::attach(binding.clone());
     let (stop, stopped) = oneshot::channel();
     let mount = Rc::new(LifecycleMount::default());
     *mount.stopped.borrow_mut() = Some(stop);
     tokio::task::spawn_local(async move {
         let connector =
             SettledCredentialsConnector::new(Arc::new(AtomicBool::new(false)));
-        observation.observe(&connector, stopped).await;
+        observer(&connector, stopped, |_| Box::pin(tokio::task::yield_now()))
+            .await;
     });
     saves.check_started().await.expect("observer started");
     let id = MountId(0);

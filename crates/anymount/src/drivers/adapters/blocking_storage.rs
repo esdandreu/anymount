@@ -1,7 +1,7 @@
 use crate::domain::{
-    ConnectStorageError, ConnectorObservation, DirEntry, DirStream,
-    MountConfig, MountError, ReadDirError, ReadFileAtError, Storage,
-    StorageConnector, StoragePath,
+    ConnectStorageError, ConnectorObserver, DirEntry, DirStream, MountConfig,
+    MountError, ReadDirError, ReadFileAtError, Storage, StorageConnector,
+    StoragePath,
 };
 use futures::{
     Sink, SinkExt, StreamExt, channel::oneshot, io::AsyncWrite,
@@ -275,7 +275,7 @@ impl AsyncWrite for ChunkWriter {
 impl BlockingStorage {
     pub async fn open_mount(
         config: &MountConfig,
-        observer: Option<ConnectorObservation>,
+        observer: Option<ConnectorObserver>,
     ) -> Result<Self, MountError> {
         let identity = config.name.clone();
         let storage = config.storage.clone();
@@ -292,7 +292,7 @@ impl BlockingStorage {
 
     fn open(
         open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
-        observer: Option<ConnectorObservation>,
+        observer: Option<ConnectorObserver>,
     ) -> Result<Self, ConnectStorageError> {
         let (requests, receiver) = tokio::sync::mpsc::channel(16);
         let (started, ready) = mpsc::sync_channel(1);
@@ -330,7 +330,7 @@ impl BlockingStorage {
                     let (stop, stopped) = oneshot::channel();
                     tokio::join!(
                         biased;
-                        observer.observe_with_timer(connector, stopped, |duration| {
+                        observer(connector, stopped, |duration| {
                             Box::pin(tokio::time::sleep(duration))
                         }),
                         async move {
@@ -471,8 +471,7 @@ mod tests {
     use super::*;
     use crate::test_utils::mocks::{
         GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
-        MockStorage, ObserveConnector, SettledCredentialsConnector,
-        TestDirEntry,
+        MockStorage, SettledCredentialsConnector, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -506,16 +505,16 @@ mod tests {
         let (report, stopped) = mpsc::channel();
         let (resume, pending) = oneshot::channel();
         let (observer_done, completed) = mpsc::channel();
-        let observer = ConnectorObservation::new(ObserveConnector::new(
-            move |stop: oneshot::Receiver<()>| async move {
+        let observer: ConnectorObserver = Box::new(move |_, stop, _| {
+            Box::pin(async move {
                 stop.await.expect("stop observer");
                 report
                     .send(observer_dropped.load(Ordering::SeqCst))
                     .expect("report stop");
                 pending.await.expect("resume observer");
                 observer_done.send(()).expect("report completion");
-            },
-        ));
+            })
+        });
         let storage = BlockingStorage::open(
             move || {
                 Box::new(LocalTaskStorageConnector::new(GatedDropStorage {
@@ -902,12 +901,12 @@ mod tests {
             storage,
         };
         let (report, stopped) = oneshot::channel();
-        let observer = ConnectorObservation::new(ObserveConnector::new(
-            move |stop: oneshot::Receiver<()>| async move {
+        let observer: ConnectorObserver = Box::new(move |_, stop, _| {
+            Box::pin(async move {
                 stop.await.expect("stop observer");
                 report.send(()).expect("report stop");
-            },
-        ));
+            })
+        });
         let result = BlockingStorage::open_mount(&mount, Some(observer)).await;
         assert!(matches!(
             result,

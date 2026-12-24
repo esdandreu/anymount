@@ -17,7 +17,7 @@ use crate::{
     },
     domain::{
         Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
-        ConfigUpdateError, ConnectMountError, ConnectorObservation,
+        ConfigUpdateError, ConnectMountError, ConnectorObserver,
         DisconnectMountError, Driver, DriverConfig, Mount, MountConfig,
         MountError, UnregisterMountError,
     },
@@ -127,15 +127,9 @@ impl Driver for LifecycleDriver {
     async fn mount(
         &self,
         _config: &MountConfig,
+        observer: Option<ConnectorObserver>,
     ) -> Result<Box<dyn Mount>, MountError> {
-        unreachable!("observation is required")
-    }
-
-    async fn mount_with_observer(
-        &self,
-        _config: &MountConfig,
-        observer: ConnectorObservation,
-    ) -> Result<Box<dyn Mount>, MountError> {
+        let observer = observer.expect("observation is required");
         let mount = Rc::new(LifecycleMount {
             total_unregisters: Some(Arc::clone(&self.0)),
             ..LifecycleMount::default()
@@ -143,7 +137,10 @@ impl Driver for LifecycleDriver {
         let (stop, stopped) = oneshot::channel();
         *mount.stopped.borrow_mut() = Some(stop);
         tokio::task::spawn_local(async move {
-            observer.observe(&super::EmptyStorageConfig, stopped).await;
+            observer(&super::EmptyStorageConfig, stopped, |_| {
+                Box::pin(tokio::task::yield_now())
+            })
+            .await;
         });
         Ok(Box::new(mount))
     }

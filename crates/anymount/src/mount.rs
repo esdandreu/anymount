@@ -8,7 +8,7 @@ use crate::drivers::{NoDefaultDriver, init_driver};
 /// Propagates driver selection and mount errors.
 pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
     init_driver(config.driver.as_deref())?
-        .mount(&config.mount)
+        .mount(&config.mount, None)
         .await
         .map_err(MountError::from)
 }

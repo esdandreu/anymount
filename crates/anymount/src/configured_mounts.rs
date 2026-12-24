@@ -283,11 +283,11 @@ impl ConfiguredMounts {
                     return Err(MountError::from(error).into());
                 }
             };
-            let (saves, observation) = CredentialSaves::attach(binding);
+            let (saves, observer) = CredentialSaves::attach(binding);
             entry.saves = Some(saves);
             entry.opening = Opening::Driver(Box::pin(async move {
                 driver
-                    .mount_with_observer(&config.mount, observation)
+                    .mount(&config.mount, Some(observer))
                     .await
                     .map_err(MountError::from)
             }));

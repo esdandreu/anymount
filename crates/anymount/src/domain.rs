@@ -19,7 +19,7 @@ pub use config_repository::{
 };
 pub use dir_entry::DirEntry;
 pub use driver::{
-    ConnectorObservation, ConnectorObserver, DefaultDriverConfig, Driver,
+    ConnectorObserver, ConnectorTimer, DefaultDriverConfig, Driver,
     DriverConfig, MountError,
 };
 pub use mount::{
