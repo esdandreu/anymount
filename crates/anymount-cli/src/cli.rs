@@ -22,14 +22,14 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Connect a mount
+    /// Connect a saved mount in the foreground
     Connect(ConnectCommand),
 }
 
 impl Cli {
     pub async fn run(self) -> color_eyre::Result<()> {
         match self.command {
-            Some(Command::Connect(cmd)) => cmd.execute(),
+            Some(Command::Connect(cmd)) => cmd.execute(self.config_dir).await,
             None => anymount_tui::Tui::new(self.config_dir).run().await,
         }
     }
@@ -38,7 +38,6 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::connect::ConnectSubcommand;
 
     #[test]
     fn parses_config_directory() {
@@ -53,17 +52,31 @@ mod tests {
     }
 
     #[test]
-    fn parse_connect_sync_name_command() {
-        let cli = Cli::try_parse_from(["anymount", "connect", "demo"])
-            .expect("parse should succeed");
+    fn connect_accepts_one_name_and_global_config_directory() {
+        let cli = Cli::try_parse_from([
+            "anymount",
+            "connect",
+            "demo",
+            "--config-dir",
+            "/tmp/config",
+        ])
+        .expect("parse should succeed");
 
-        match cli.command.expect("command should exist") {
-            Command::Connect(cmd) => match &cmd.action {
-                Some(ConnectSubcommand::Named(tokens)) => {
-                    assert_eq!(tokens, &vec!["demo".to_owned()]);
-                }
-                other => panic!("unexpected connect-sync action: {other:?}"),
-            },
+        let Some(Command::Connect(command)) = cli.command else {
+            panic!("expected connect command");
+        };
+        assert_eq!(command.name, "demo");
+        assert_eq!(cli.config_dir, Some(PathBuf::from("/tmp/config")));
+    }
+
+    #[test]
+    fn connect_rejects_missing_names_multiple_names_and_all() {
+        for args in [
+            &["anymount", "connect"][..],
+            &["anymount", "connect", "demo", "other"],
+            &["anymount", "connect", "--all"],
+        ] {
+            assert!(Cli::try_parse_from(args.iter().copied()).is_err());
         }
     }
 }

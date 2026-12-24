@@ -30,28 +30,12 @@ dev tools, environments and tasks.
 
 ### Commands
 
-`connect` ensures configured named drivers are running in the background.
-It is non-blocking.
-
-`connect-sync` runs one provider process and blocks for its lifetime. It
-supports either a configured named driver or a temporary `temp` driver.
-
-Build and run the application:
+`connect NAME` opens one saved mount and keeps it connected in the foreground.
+Press Ctrl+C to disconnect. Use `--config-dir` to select a different configuration
+directory.
 
 ```bash
-mise run anymount -- connect --all
-```
-
-Run one configured driver in the foreground:
-
-```bash
-mise run anymount -- connect-sync demo
-```
-
-Ephemeral driver (mount path is the first argument after `temp`):
-
-```bash
-mise run anymount -- connect-sync temp /mnt/demo local /path/to/data
+mise run anymount -- connect demo
 ```
 
 Build the release binary (`target/release/anymount-cli`):
@@ -95,9 +79,8 @@ stateDiagram-v2
 - `domain` models driver concepts and invariants. It owns driver,
   storage, and telemetry specifications without filesystem, UI, or platform
   code.
-- `application` implements use cases such as `connect`, `connect-sync`, `auth`,
-  `status`, and config updates. It orchestrates work over domain types and
-  internal ports.
+- Application code orchestrates use cases such as connecting a saved mount or
+  updating its configuration using the domain interfaces.
 - Adapters live at the edges. CLI and TUI handle input and output, `config`
   persists named drivers, `telemetry` builds observability, `auth`
   handles external authorization flows, `service` hosts long-running
