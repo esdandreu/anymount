@@ -1,4 +1,4 @@
-use super::OneDriveBrowserApi;
+use super::BrowserStorageApi;
 use js_sys::{Array, Function, Reflect};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
@@ -6,13 +6,16 @@ use wasm_bindgen_test::wasm_bindgen_test;
 
 const REDIRECT: &str = "https://host.example/callback";
 
-fn install_browser_globals() -> (Function, Array) {
+fn install_browser_globals() -> (Function, Array, Array) {
     let fixture: Array = Function::new_no_args(
         r#"
-        const names = ['Window', 'location', 'history', 'sessionStorage', 'fetch'];
+        const names = [
+            'Window', 'location', 'history', 'sessionStorage', 'fetch', 'showDirectoryPicker'
+        ];
         const saved = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
         const entries = new Map();
         const requests = [];
+        const picks = [];
         const location = { href: 'https://host.example/' };
         const storage = {
             getItem(key) { return entries.get(key) ?? null; },
@@ -48,16 +51,24 @@ fn install_browser_globals() -> (Function, Array) {
             Window: { configurable: true, value: Object },
             location: { configurable: true, value: location },
             history: { configurable: true, value: {
-                state: {}, replaceState(_state, _title, url) { location.href = url; }
+                state: {},
+                replaceState(_state, _title, url) {
+                    if (this.failReplace) throw new Error('test history denied');
+                    location.href = url;
+                }
             } },
             sessionStorage: { configurable: true, value: storage },
-            fetch: { configurable: true, value: fetch }
+            fetch: { configurable: true, value: fetch },
+            showDirectoryPicker: { configurable: true, value: async () => {
+                picks.push(true);
+                return { async *values() { yield { name: 'folder', kind: 'directory' }; } };
+            } }
         });
         const restore = () => names.forEach((name, i) => {
             if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
             else delete globalThis[name];
         });
-        return [restore, requests];
+        return [restore, requests, picks];
         "#,
     )
     .call0(&JsValue::UNDEFINED)
@@ -66,6 +77,7 @@ fn install_browser_globals() -> (Function, Array) {
     (
         fixture.get(0).unchecked_into(),
         fixture.get(1).unchecked_into(),
+        fixture.get(2).unchecked_into(),
     )
 }
 
@@ -101,10 +113,20 @@ fn error_name(value: JsValue) -> String {
 
 #[wasm_bindgen_test]
 async fn fresh_page_signs_in_once_and_reads_onedrive() {
-    let (restore, requests) = install_browser_globals();
+    let (restore, requests, picks) = install_browser_globals();
+    assert_eq!(
+        error_name(
+            BrowserStorageApi::new(
+                r#"{"client_id":"test-client"}"#,
+                "test-record".into()
+            )
+            .expect_err("missing storage tag"),
+        ),
+        "SetupError"
+    );
     let api = || {
-        OneDriveBrowserApi::new(
-            r#"{"client_id":"test-client"}"#,
+        BrowserStorageApi::new(
+            r#"{"type":"onedrive","client_id":"test-client"}"#,
             "test-record".into(),
         )
         .expect("valid config")
@@ -155,6 +177,17 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
 
     let current_callback = callback(&current);
     navigate_to_callback(&current_callback);
+    let history = global("history");
+    assert!(
+        Reflect::set(&history, &"failReplace".into(), &true.into())
+            .expect("deny cleanup")
+    );
+    assert!(page.complete_redirect().await.is_err());
+    assert_eq!(requests.length(), 0);
+    assert!(
+        Reflect::set(&history, &"failReplace".into(), &false.into())
+            .expect("allow cleanup")
+    );
     page.complete_redirect().await.expect("matching callback");
     assert!(page.begin_redirect(REDIRECT).await.is_err());
     navigate_to_callback(&current_callback);
@@ -176,6 +209,33 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
     assert!(page.read_file("bytes.dat", 0, 65_537).await.is_err());
     assert!(page.read_file("bytes.dat", u64::MAX, 1).await.is_err());
     assert_eq!(requests.length(), 4);
+
+    let local = BrowserStorageApi::new(r#"{"type":"browser"}"#, "local".into())
+        .expect("browser storage config");
+    assert_eq!(
+        error_name(
+            local
+                .begin_redirect(REDIRECT)
+                .await
+                .expect_err("no redirect")
+        ),
+        "NotSupportedError"
+    );
+    assert_eq!(
+        error_name(local.complete_redirect().await.expect_err("no redirect")),
+        "NotSupportedError"
+    );
+    assert_eq!(picks.length(), 0);
+    let (first, second) =
+        futures::join!(local.read_dir(""), local.read_dir(""));
+    let expected = json!([{"name": "folder", "is_dir": true, "size": null}]);
+    for listing in [first, second] {
+        let listing: Value =
+            serde_json::from_str(&listing.expect("list local root"))
+                .expect("entry JSON");
+        assert_eq!(listing, expected);
+    }
+    assert_eq!(picks.length(), 1);
     restore
         .call0(&JsValue::UNDEFINED)
         .expect("restore browser globals");

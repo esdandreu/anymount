@@ -1,56 +1,57 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, ReadDirError, ReadFileAtError,
-    RedirectAuthorizationFlow, Storage, StoragePath,
+    RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
+    StoragePath,
 };
-use crate::storages::onedrive::{
-    OneDriveConfig, OneDriveConnector, OneDriveStorage,
-};
-use futures::StreamExt;
-use js_sys::{Function, Reflect};
+use futures::{StreamExt, lock::Mutex};
+use js_sys::{Function, Object, Reflect};
 use serde_json::json;
-use std::{cell::RefCell, fmt, path::PathBuf};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    path::PathBuf,
+    rc::Rc,
+};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
-/// Exposes OneDrive redirect sign-in and direct reads to JavaScript.
+/// Exposes direct storage reads and optional redirect sign-in to JavaScript.
 #[wasm_bindgen]
-pub struct OneDriveBrowserApi {
-    connector: OneDriveConnector,
-    initial_generation: u64,
+pub struct BrowserStorageApi {
+    connector: Box<dyn StorageConnector>,
+    storage: Mutex<Option<Rc<dyn Storage>>>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
+    redirect_start: Cell<u64>,
     storage_key: JsValue,
 }
 
-impl fmt::Debug for OneDriveBrowserApi {
+impl fmt::Debug for BrowserStorageApi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OneDriveBrowserApi").finish_non_exhaustive()
+        f.debug_struct("BrowserStorageApi").finish_non_exhaustive()
     }
 }
 
 #[wasm_bindgen]
-impl OneDriveBrowserApi {
-    /// Opens a connector with the host's configuration and stable identity.
+impl BrowserStorageApi {
+    /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
     /// # Errors
     ///
-    /// Returns `SetupError` for invalid configuration or identity.
+    /// Returns `SetupError` for missing or invalid input.
     #[wasm_bindgen(constructor)]
     pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
-        let config: OneDriveConfig = serde_json::from_str(config_json)
+        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         if identity.is_empty() || identity.len() > 256 {
             return Err(authorization_error(AuthorizationError::Setup));
         }
-        let storage_key = JsValue::from_str(&format!(
-            "anymount.onedrive.redirect:{identity}"
-        ));
-        let connector = config
-            .into_connector(identity)
-            .map_err(authorization_error)?;
+        let storage_key =
+            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
         Ok(Self {
-            initial_generation: connector.status().generation,
-            connector,
+            connector: config.create_connector(identity),
+            storage: Mutex::new(None),
             continuation: RefCell::new(None),
+            redirect_start: Cell::new(0),
             storage_key,
         })
     }
@@ -59,31 +60,42 @@ impl OneDriveBrowserApi {
     ///
     /// # Errors
     ///
-    /// Rejects invalid redirects, unavailable storage, or a changed grant.
+    /// Rejects unsupported sign-in, invalid redirects, unavailable tab storage,
+    /// or a changed grant.
     #[wasm_bindgen(js_name = beginRedirect)]
     pub async fn begin_redirect(
         &self,
         redirect_uri: &str,
     ) -> Result<String, JsValue> {
+        let (authorization, flow) = self.redirect_flow()?;
         validate_redirect_origin(redirect_uri)?;
-        if self.connector.status().generation != self.initial_generation {
+        if authorization.credential_snapshot(0).is_some() {
             return Err(js_error(
                 "SetupError",
                 "credentials changed; create a new instance",
             ));
         }
-        let redirect = self
-            .connector
+        let previous = self.storage_call("getItem", None)?;
+        let start = self.redirect_start.get().wrapping_add(1);
+        self.redirect_start.set(start);
+        let redirect = flow
             .begin_redirect(redirect_uri)
             .await
             .map_err(authorization_error)?;
-        self.continuation.borrow_mut().take();
-        if self.connector.status().generation != self.initial_generation {
-            self.connector.cancel(redirect.attempt);
-            return Err(authorization_error(AuthorizationError::Cancelled));
-        }
-        if let Err(error) = self.store_continuation(&redirect.continuation) {
-            self.connector.cancel(redirect.attempt);
+        let stored = (|| {
+            if self.redirect_start.get() != start
+                || authorization.credential_snapshot(0).is_some()
+                || !Object::is(&previous, &self.storage_call("getItem", None)?)
+            {
+                return Err(authorization_error(AuthorizationError::Cancelled));
+            }
+            self.storage_call(
+                "setItem",
+                Some(&JsValue::from_str(&redirect.continuation)),
+            )
+        })();
+        if let Err(error) = stored {
+            authorization.cancel(redirect.attempt);
             return Err(error);
         }
         *self.continuation.borrow_mut() =
@@ -95,10 +107,11 @@ impl OneDriveBrowserApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if the callback is invalid, the continuation cannot be
-    /// consumed, or the provider does not complete sign-in.
+    /// Returns an error if redirect sign-in is unsupported, the callback is
+    /// invalid, the continuation cannot be consumed, or sign-in fails.
     #[wasm_bindgen(js_name = completeRedirect)]
     pub async fn complete_redirect(&self) -> Result<(), JsValue> {
+        let (authorization, flow) = self.redirect_flow()?;
         let callback = location_href()?;
         let record = self.load_continuation()?.ok_or_else(|| {
             authorization_error(AuthorizationError::InvalidCallback)
@@ -110,16 +123,13 @@ impl OneDriveBrowserApi {
             .is_none_or(|(current, _)| current != &record)
         {
             if let Some((_, attempt)) = self.continuation.borrow_mut().take() {
-                self.connector.cancel(attempt);
+                authorization.cancel(attempt);
             }
-            let attempt = self
-                .connector
-                .resume_redirect(&record)
-                .map_err(authorization_error)?;
+            let attempt =
+                flow.resume_redirect(&record).map_err(authorization_error)?;
             *self.continuation.borrow_mut() = Some((record.clone(), attempt));
         }
-        self.connector
-            .validate_redirect_callback(&callback)
+        flow.validate_redirect_callback(&callback)
             .map_err(authorization_error)?;
         clear_callback_url(&callback)?;
         if self.load_continuation()?.as_ref() != Some(&record) {
@@ -127,14 +137,14 @@ impl OneDriveBrowserApi {
                 AuthorizationError::InvalidCallback,
             ));
         }
-        let exchange = RedirectAuthorizationFlow::claim_redirect(
-            &self.connector,
-            &callback,
-        )
-        .map_err(authorization_error)?;
+        let exchange = flow
+            .claim_redirect(&callback)
+            .map_err(authorization_error)?;
         self.continuation.borrow_mut().take();
         self.storage_call("removeItem", None)?;
-        exchange.await.map_err(authorization_error)
+        exchange.await.map_err(authorization_error)?;
+        self.storage.lock().await.take();
+        Ok(())
     }
 
     /// Lists a storage-relative directory as JSON entry records.
@@ -144,9 +154,11 @@ impl OneDriveBrowserApi {
     /// Returns an error if authorization, path validation, or listing fails.
     #[wasm_bindgen(js_name = readDir)]
     pub async fn read_dir(&self, path: &str) -> Result<String, JsValue> {
-        let storage = self.open_storage()?;
-        let mut stream = storage
-            .read_dir(storage_path(path)?)
+        let path = storage_path(path)?;
+        let mut stream = self
+            .open_storage()
+            .await?
+            .read_dir(path)
             .await
             .map_err(read_dir_error)?;
         let mut entries = Vec::new();
@@ -172,7 +184,6 @@ impl OneDriveBrowserApi {
         offset: u64,
         length: u32,
     ) -> Result<Vec<u8>, JsValue> {
-        let storage = self.open_storage()?;
         let path = storage_path(path)?;
         if u64::from(length) > crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64
         {
@@ -181,6 +192,7 @@ impl OneDriveBrowserApi {
         let end = offset
             .checked_add(u64::from(length))
             .ok_or_else(|| js_error("RangeError", "invalid file range"))?;
+        let storage = self.open_storage().await?;
         let mut writer = Vec::with_capacity(length as usize);
         storage
             .read_file_at(path, &mut writer, offset..end)
@@ -190,14 +202,42 @@ impl OneDriveBrowserApi {
     }
 }
 
-impl OneDriveBrowserApi {
-    fn open_storage(&self) -> Result<OneDriveStorage, JsValue> {
-        self.connector.connect().map_err(|error| match error {
-            ConnectStorageError::NotAuthenticated { .. } => {
-                authorization_error(AuthorizationError::SignInRequired)
-            }
-            _ => authorization_error(AuthorizationError::Setup),
-        })
+impl BrowserStorageApi {
+    fn redirect_flow(
+        &self,
+    ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
+    {
+        self.connector
+            .authorization()
+            .and_then(|authorization| {
+                authorization.redirect().map(|flow| (authorization, flow))
+            })
+            .ok_or_else(|| {
+                js_error(
+                    "NotSupportedError",
+                    "storage does not support redirect sign-in",
+                )
+            })
+    }
+
+    async fn open_storage(&self) -> Result<Rc<dyn Storage>, JsValue> {
+        let mut storage = self.storage.lock().await;
+        if let Some(existing) = storage.as_ref() {
+            return Ok(Rc::clone(existing));
+        }
+        let connected =
+            self.connector
+                .connect()
+                .await
+                .map_err(|error| match error {
+                    ConnectStorageError::NotAuthenticated { .. } => {
+                        authorization_error(AuthorizationError::SignInRequired)
+                    }
+                    _ => authorization_error(AuthorizationError::Setup),
+                })?;
+        let connected: Rc<dyn Storage> = Rc::from(connected);
+        *storage = Some(Rc::clone(&connected));
+        Ok(connected)
     }
 
     fn storage_call(
@@ -235,11 +275,6 @@ impl OneDriveBrowserApi {
         value.as_string().map(Some).ok_or_else(|| {
             authorization_error(AuthorizationError::InvalidCallback)
         })
-    }
-
-    fn store_continuation(&self, value: &str) -> Result<(), JsValue> {
-        self.storage_call("setItem", Some(&JsValue::from_str(value)))?;
-        Ok(())
     }
 }
 
@@ -327,6 +362,10 @@ fn validate_redirect_origin(redirect_uri: &str) -> Result<(), JsValue> {
     if !matches!(redirect.scheme(), "http" | "https")
         || !matches!(current.scheme(), "http" | "https")
         || redirect.origin() != current.origin()
+        || !redirect.username().is_empty()
+        || redirect.password().is_some()
+        || redirect.query().is_some()
+        || redirect.fragment().is_some()
     {
         return Err(invalid());
     }
@@ -364,5 +403,5 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 }
 
 #[cfg(test)]
-#[path = "onedrive_browser_api_tests.rs"]
+#[path = "browser_storage_api_tests.rs"]
 mod tests;

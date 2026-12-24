@@ -506,22 +506,6 @@ impl OneDriveConnector {
         state.attempt = Some(Attempt::Redirect(record));
         Ok(AuthorizationAttempt::new(state.epoch))
     }
-    /// Checks a callback before the host consumes its persisted continuation.
-    ///
-    /// # Errors
-    ///
-    /// Rejects stale, malformed, expired, or mismatched callbacks without
-    /// changing the active attempt or its persisted host record.
-    pub fn validate_redirect_callback(
-        &self,
-        callback: &str,
-    ) -> Result<(), AuthorizationError> {
-        let state = self.0.state.lock().expect("session state");
-        let Some(Attempt::Redirect(record)) = &state.attempt else {
-            return Err(AuthorizationError::InvalidCallback);
-        };
-        callback_outcome(record, callback, self.0.runtime.now()).map(|_| ())
-    }
 
     fn claim_redirect(
         &self,
@@ -998,6 +982,16 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
         record: &str,
     ) -> Result<AuthorizationAttempt, AuthorizationError> {
         self.resume_redirect(record)
+    }
+    fn validate_redirect_callback(
+        &self,
+        callback: &str,
+    ) -> Result<(), AuthorizationError> {
+        let state = self.0.state.lock().expect("session state");
+        let Some(Attempt::Redirect(record)) = &state.attempt else {
+            return Err(AuthorizationError::InvalidCallback);
+        };
+        callback_outcome(record, callback, self.0.runtime.now()).map(|_| ())
     }
     fn claim_redirect(
         &self,
