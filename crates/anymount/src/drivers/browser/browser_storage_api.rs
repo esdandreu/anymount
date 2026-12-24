@@ -129,19 +129,19 @@ impl BrowserStorageApi {
                 flow.resume_redirect(&record).map_err(authorization_error)?;
             *self.continuation.borrow_mut() = Some((record.clone(), attempt));
         }
-        flow.validate_redirect_callback(&callback)
+        let exchange = flow
+            .claim_redirect(&callback)
             .map_err(authorization_error)?;
-        clear_callback_url(&callback)?;
+        self.continuation.borrow_mut().take();
+        // A history error must not leave a claimed attempt resumable.
+        let cleared = clear_callback_url(&callback);
         if self.load_continuation()?.as_ref() != Some(&record) {
             return Err(authorization_error(
                 AuthorizationError::InvalidCallback,
             ));
         }
-        let exchange = flow
-            .claim_redirect(&callback)
-            .map_err(authorization_error)?;
-        self.continuation.borrow_mut().take();
         self.storage_call("removeItem", None)?;
+        cleared?;
         exchange.await.map_err(authorization_error)?;
         self.storage.lock().await.take();
         Ok(())
@@ -381,7 +381,12 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
     })?;
     url.set_query(None);
     url.set_fragment(None);
-    let failure = || js_error("SetupError", "callback history unavailable");
+    let failure = || {
+        js_error(
+            "SetupError",
+            "could not clear the callback URL; start sign-in again",
+        )
+    };
     let history =
         Reflect::get(&js_sys::global(), &JsValue::from_str("history"))
             .map_err(|_| failure())?;

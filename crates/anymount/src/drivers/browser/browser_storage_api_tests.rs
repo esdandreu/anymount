@@ -160,6 +160,36 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
         .expect("enable session storage")
     );
 
+    let failed = page.begin_redirect(REDIRECT).await.expect("begin redirect");
+    navigate_to_callback(&callback(&failed));
+    let history = global("history");
+    assert!(
+        Reflect::set(&history, &"failReplace".into(), &true.into())
+            .expect("deny cleanup")
+    );
+    assert_eq!(
+        error_name(
+            page.complete_redirect()
+                .await
+                .expect_err("history cleanup failed")
+        ),
+        "SetupError"
+    );
+    assert!(
+        Reflect::set(&history, &"failReplace".into(), &false.into())
+            .expect("allow cleanup")
+    );
+    assert_eq!(
+        error_name(
+            api()
+                .complete_redirect()
+                .await
+                .expect_err("failed attempt was discarded")
+        ),
+        "InvalidCallbackError"
+    );
+    assert_eq!(requests.length(), 0);
+
     let stale = page.begin_redirect(REDIRECT).await.expect("first redirect");
     let current = page
         .begin_redirect(REDIRECT)
@@ -177,17 +207,6 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
 
     let current_callback = callback(&current);
     navigate_to_callback(&current_callback);
-    let history = global("history");
-    assert!(
-        Reflect::set(&history, &"failReplace".into(), &true.into())
-            .expect("deny cleanup")
-    );
-    assert!(page.complete_redirect().await.is_err());
-    assert_eq!(requests.length(), 0);
-    assert!(
-        Reflect::set(&history, &"failReplace".into(), &false.into())
-            .expect("allow cleanup")
-    );
     page.complete_redirect().await.expect("matching callback");
     assert!(page.begin_redirect(REDIRECT).await.is_err());
     navigate_to_callback(&current_callback);

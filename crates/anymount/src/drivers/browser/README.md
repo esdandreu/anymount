@@ -25,9 +25,9 @@ For a provider that supports redirect sign-in, navigate to the URL returned by
 with the same configuration and identity and call `await api.completeRedirect()`.
 Providers without redirect sign-in return `NotSupportedError`.
 The continuation is kept in this tab's `sessionStorage` only until completion
-or replacement. The grant remains in memory; reloading after completion can
-require sign-in again. Start a fresh API instance before signing in again
-after this instance's credentials change.
+or replacement. If callback cleanup fails, start sign-in again. The grant
+remains in memory, so reloading after completion can require sign-in again.
+Start a fresh API instance before signing in again after its credentials change.
 
 `readDir(path)` returns JSON entries with `name`, `is_dir`, and `size`.
 `readFile(path, offset, length)` returns a `Uint8Array`; pass `offset` as a

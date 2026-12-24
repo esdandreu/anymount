@@ -983,16 +983,6 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
     ) -> Result<AuthorizationAttempt, AuthorizationError> {
         self.resume_redirect(record)
     }
-    fn validate_redirect_callback(
-        &self,
-        callback: &str,
-    ) -> Result<(), AuthorizationError> {
-        let state = self.0.state.lock().expect("session state");
-        let Some(Attempt::Redirect(record)) = &state.attempt else {
-            return Err(AuthorizationError::InvalidCallback);
-        };
-        callback_outcome(record, callback, self.0.runtime.now()).map(|_| ())
-    }
     fn claim_redirect(
         &self,
         callback: &str,

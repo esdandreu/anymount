@@ -73,17 +73,6 @@ pub trait RedirectAuthorizationFlow {
         continuation: &str,
     ) -> Result<AuthorizationAttempt, AuthorizationError>;
 
-    /// Validates the callback without consuming the active attempt.
-    ///
-    /// # Errors
-    ///
-    /// Rejects stale, expired, malformed, or mismatched callbacks. Hosts can
-    /// clean up the callback URL before claiming a valid attempt.
-    fn validate_redirect_callback(
-        &self,
-        callback: &str,
-    ) -> Result<(), AuthorizationError>;
-
     /// Claims a matching callback once, without starting its exchange.
     ///
     /// A mismatch leaves the active attempt intact. Remove the host's persisted
