@@ -3,6 +3,8 @@ use std::process::{ExitCode, Termination};
 
 mod cli;
 mod commands;
+#[cfg(test)]
+mod test_utils;
 
 use cli::Cli;
 
@@ -22,6 +24,9 @@ impl Termination for AnymountResult {
 async fn main() -> AnymountResult {
     match Cli::parse().run().await {
         Ok(()) => AnymountResult::Ok,
-        Err(_) => AnymountResult::Err,
+        Err(error) => {
+            eprintln!("{error:#}");
+            AnymountResult::Err
+        }
     }
 }
