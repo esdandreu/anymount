@@ -36,14 +36,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::{BytesWriter, NoOpStorage};
+    use crate::test_utils::mocks::NoOpStorage;
 
     #[tokio::test(flavor = "current_thread")]
     async fn rejects_invalid_storage_path() {
         let result = read_file_at(
             &NoOpStorage,
             PathBuf::from("../outside"),
-            &mut BytesWriter::default(),
+            &mut Vec::new(),
             0..1,
         )
         .await;
@@ -56,7 +56,7 @@ mod tests {
         let result = read_file_at(
             &NoOpStorage,
             PathBuf::new(),
-            &mut BytesWriter::default(),
+            &mut Vec::new(),
             Range { start: 2, end: 1 },
         )
         .await;
@@ -66,13 +66,9 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn forwards_storage_error() {
-        let result = read_file_at(
-            &NoOpStorage,
-            PathBuf::new(),
-            &mut BytesWriter::default(),
-            0..1,
-        )
-        .await;
+        let result =
+            read_file_at(&NoOpStorage, PathBuf::new(), &mut Vec::new(), 0..1)
+                .await;
 
         assert!(matches!(result, Err(ReadFileAtError::NotSupported)));
     }
@@ -83,7 +79,7 @@ mod tests {
         let result = read_file_at(
             &storage,
             PathBuf::from("file"),
-            &mut BytesWriter::default(),
+            &mut Vec::new(),
             0..2,
         )
         .await;
