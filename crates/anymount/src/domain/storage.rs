@@ -11,7 +11,7 @@ use futures::{Stream, io::AsyncWrite};
 
 use async_trait::async_trait;
 
-use super::{Authorization, DirEntry};
+use super::{Authorization, AuthorizationError, DirEntry};
 
 /// Opens storage handles that share a record's live provider state.
 ///
@@ -163,6 +163,9 @@ pub enum ReadDirError {
     #[error("storage is unavailable: {message}")]
     Unavailable { message: String },
 
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+
     #[error("failed to list directory: {message}")]
     Unknown { message: String },
 }
@@ -208,6 +211,9 @@ pub enum ReadFileAtError {
 
     #[error("failed to write content")]
     Write(#[source] std::io::Error),
+
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
 
     #[error("failed to read file: {message}")]
     Unknown { message: String },

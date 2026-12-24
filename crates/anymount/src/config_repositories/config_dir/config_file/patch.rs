@@ -563,8 +563,8 @@ storage = { type = 'onedrive', binding = { legacy = 'old', keep = { "$__toml_pri
         let directory = TempDir::new().expect("temporary directory");
         let json_path = directory.path().join("demo.json");
         let toml_path = directory.path().join("demo.toml");
-        let json = r#"{"path":"/mnt/json","storage":{"type":"onedrive","access_token":"original"}}"#;
-        let toml = "path = '/mnt/toml'\n[storage]\ntype = 'onedrive'\naccess_token = 'original'\n";
+        let json = r#"{"path":"/mnt/json","storage":{"type":"onedrive","client_id":"test-client","access_token":"original"}}"#;
+        let toml = "path = '/mnt/toml'\n[storage]\ntype = 'onedrive'\nclient_id = 'test-client'\naccess_token = 'original'\n";
         std::fs::write(&json_path, json).expect("write json");
         std::fs::write(&toml_path, toml).expect("write toml");
         let repository = ConfigDir::new(directory.path().to_path_buf());
@@ -589,7 +589,7 @@ storage = { type = 'onedrive', binding = { legacy = 'old', keep = { "$__toml_pri
     async fn rejects_missing_and_path_traversal_names() {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.json");
-        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","access_token":"original"}}"#;
+        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","client_id":"test-client","access_token":"original"}}"#;
         std::fs::write(&path, original).expect("write config");
         let subdirectory = directory.path().join("profiles");
         std::fs::create_dir(&subdirectory).expect("create repository");
@@ -618,7 +618,7 @@ storage = { type = 'onedrive', binding = { legacy = 'old', keep = { "$__toml_pri
             "large_integer": serde_json::from_str::<serde_json::Value>("18446744073709551617").expect("large integer"),
             "driver": {"type": "host-extension", "cache": {"size": 9}},
             "storage": {"type": "onedrive", "access_token": "old",
-                "root": "keep-root", "endpoint": "https://graph.microsoft.com/v1.0", "client_id": "obsolete",
+                "root": "keep-root", "endpoint": "https://graph.microsoft.com/v1.0", "client_id": "test-client",
                 "binding": {"client_id": "old", "legacy": "remove", "future": "keep-binding-field"},
                 "future": {"keep": true}}
         });
@@ -646,7 +646,7 @@ storage = { type = 'onedrive', binding = { legacy = 'old', keep = { "$__toml_pri
             actual["storage"]["binding"]["future"],
             "keep-binding-field"
         );
-        assert!(actual["storage"].get("client_id").is_none());
+        assert_eq!(actual["storage"]["client_id"], "test-client");
         assert_eq!(actual["storage"]["refresh_token"], "replacement-refresh");
     }
 
@@ -655,7 +655,7 @@ storage = { type = 'onedrive', binding = { legacy = 'old', keep = { "$__toml_pri
         let directory = TempDir::new().expect("directory");
         let original = directory.path().join("demo.json");
         let alias = directory.path().join("alias.json");
-        let config = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","refresh_token":"original"}}"#;
+        let config = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client","refresh_token":"original"}}"#;
         std::fs::write(&original, config).expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
         std::fs::hard_link(&original, &alias).expect("hard link");
@@ -689,6 +689,7 @@ written_at = 2025-01-20T06:00:00Z
 type = 'onedrive'
 root = '/'
 endpoint = 'https://graph.microsoft.com/v1.0'
+client_id = 'test-client'
 access_token = 'old'
 [storage.future]
 keep = true
@@ -733,6 +734,7 @@ storage:
   type: onedrive
   root: /
   endpoint: https://graph.microsoft.com/v1.0
+  client_id: test-client
   access_token: old
   future: {keep: true, 7: 'numeric key'}
 driver:
@@ -777,7 +779,7 @@ driver:
         let path = directory.path().join("demo.yaml");
         std::fs::write(
             &path,
-            "path: /mnt/demo\nstorage:\n  type: onedrive\n  refresh_token: original\n  extra: {7: retained}\n",
+            "path: /mnt/demo\nstorage:\n  type: onedrive\n  client_id: test-client\n  refresh_token: original\n  extra: {7: retained}\n",
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
@@ -802,8 +804,8 @@ driver:
     async fn replaces_storage_and_sets_or_clears_the_driver() {
         use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
 
-        let original_json = r#"{"path":"/mnt/demo","label":"retained","driver":{"type":"old-driver","setting":"old-setting"},"storage":{"type":"onedrive","access_token":"old-token"}}"#;
-        let original_toml = "path = '/mnt/demo'\nlabel = 'retained'\n[driver]\ntype = 'old-driver'\nsetting = 'old-setting'\n[storage]\ntype = 'onedrive'\naccess_token = 'old-token'\n";
+        let original_json = r#"{"path":"/mnt/demo","label":"retained","driver":{"type":"old-driver","setting":"old-setting"},"storage":{"type":"onedrive","client_id":"test-client","access_token":"old-token"}}"#;
+        let original_toml = "path = '/mnt/demo'\nlabel = 'retained'\n[driver]\ntype = 'old-driver'\nsetting = 'old-setting'\n[storage]\ntype = 'onedrive'\nclient_id = 'test-client'\naccess_token = 'old-token'\n";
         for (extension, original) in [
             ("json", original_json),
             ("toml", original_toml),
@@ -868,7 +870,7 @@ driver:
     async fn rejects_empty_update_without_rewriting_the_file() {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.toml");
-        let original = "# retain this comment\npath = '/mnt/demo'\n[storage]\ntype = 'onedrive'\n";
+        let original = "# retain this comment\npath = '/mnt/demo'\n[storage]\ntype = 'onedrive'\nclient_id = 'test-client'\n";
         std::fs::write(&path, original).expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
 
@@ -911,29 +913,36 @@ driver:
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn rejects_entire_update_when_a_credential_has_the_wrong_type() {
+    async fn rejects_entire_update_when_credentials_make_config_invalid() {
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.json");
-        let original = br#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","refresh_token":"original"}}"#;
+        let original = br#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client","refresh_token":"original"}}"#;
         std::fs::write(&path, original).expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        let mut update: ConfigUpdate = CredentialUpdate {
-            generation: 1,
-            storage_type: "onedrive",
-            fields: vec![CredentialEdit {
+        for field in [
+            CredentialEdit {
                 path: &["refresh_token"],
                 value: Some(true.into()),
-            }],
-        }
-        .into();
-        update.mount.path = Some("/mnt/new".into());
+            },
+            CredentialEdit {
+                path: &["client_id"],
+                value: None,
+            },
+        ] {
+            let mut update: ConfigUpdate = CredentialUpdate {
+                generation: 1,
+                storage_type: "onedrive",
+                fields: vec![field],
+            }
+            .into();
+            update.mount.path = Some("/mnt/new".into());
 
-        let error = repository
-            .update("demo", update)
-            .await
-            .expect_err("reject invalid credential type");
-        assert!(matches!(error, ConfigUpdateError::Failed));
-        assert_eq!(std::fs::read(path).expect("read config"), original);
+            assert_eq!(
+                repository.update("demo", update).await,
+                Err(ConfigUpdateError::Failed)
+            );
+            assert_eq!(std::fs::read(&path).expect("read config"), original);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

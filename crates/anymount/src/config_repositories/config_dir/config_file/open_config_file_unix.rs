@@ -176,7 +176,7 @@ error_message = "writable"
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client"}}"#,
         )
         .expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());

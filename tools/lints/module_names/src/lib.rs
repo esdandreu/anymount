@@ -314,6 +314,11 @@ fn public_item_name(item: &syn::Item) -> Option<String> {
 }
 
 fn to_snake_case(name: &str) -> String {
+    let name = if name.contains("OAuth") {
+        std::borrow::Cow::Owned(name.replace("OAuth", "Oauth"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    };
     let characters = name.chars().collect::<Vec<_>>();
     let mut snake_case = String::new();
 
@@ -569,4 +574,6 @@ fn accepts_private_mock_modules_with_explicit_reexports() {
 fn converts_acronyms_to_snake_case() {
     assert_eq!(to_snake_case("HTTPStorage"), "http_storage");
     assert_eq!(to_snake_case("MockStorageConfig"), "mock_storage_config");
+    assert_eq!(to_snake_case("OAuthRuntime"), "oauth_runtime");
+    assert_eq!(to_snake_case("FakeOAuthRuntime"), "fake_oauth_runtime");
 }
