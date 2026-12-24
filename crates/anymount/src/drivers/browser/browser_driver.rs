@@ -133,11 +133,14 @@ impl Storage for BrowserWorkspace {
         if !self.is_connected() {
             return Err(ReadDirError::Disconnected);
         }
-        let entries = self.storage.read_dir(path).await.map_err(|error| {
+        let result = self.storage.read_dir(path).await;
+        if self.handle.is_none() {
+            return result;
+        }
+        let entries = result.inspect_err(|error| {
             if matches!(error, ReadDirError::PermissionDenied) {
                 self.disconnect();
             }
-            error
         })?;
         let connected = self.connected.clone();
         Ok(Box::pin(entries.map(move |entry| {
@@ -161,7 +164,9 @@ impl Storage for BrowserWorkspace {
             .read_file_at(path, writer, range)
             .await
             .map_err(|error| {
-                if matches!(error, ReadFileAtError::PermissionDenied) {
+                if self.handle.is_some()
+                    && matches!(error, ReadFileAtError::PermissionDenied)
+                {
                     self.disconnect();
                 }
                 error
@@ -729,6 +734,40 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn registered_onedrive_can_prepare_redirect_and_mount() {
+        let storage: Box<dyn StorageConfig> = serde_json::from_str(
+            r#"{"type":"onedrive","client_id":"test-app","access_token":"test-token"}"#,
+        )
+        .expect("OneDrive is registered in Wasm");
+        let connector = storage.create_connector("drive".into());
+        let redirect = connector
+            .authorization()
+            .and_then(|authorization| authorization.redirect())
+            .expect("OneDrive supports redirect authorization")
+            .begin_redirect("https://app.example/callback")
+            .await
+            .expect("prepare redirect without network access");
+        let url = url::Url::parse(&redirect.authorization_url)
+            .expect("authorization URL");
+        assert!(
+            url.query_pairs()
+                .any(|(key, value)| key == "code_challenge_method"
+                    && value == "S256")
+        );
+
+        let config = Config {
+            mount: MountConfig {
+                name: "drive".into(),
+                path: "drive".into(),
+                storage,
+            },
+            driver: None,
+        };
+        let mount = crate::mount(&config).await.expect("mount OneDrive");
+        assert!(mount.is_connected());
+    }
+
+    #[wasm_bindgen_test]
     async fn shared_mount_uses_registered_browser_driver_and_storage_config() {
         let storage: Box<dyn StorageConfig> =
             serde_json::from_str(r#"{"type":"browser"}"#)
@@ -1195,6 +1234,44 @@ mod tests {
             storage.read_dir(missing).await,
             Err(ReadDirError::NotFound)
         ));
+    }
+
+    #[wasm_bindgen_test]
+    async fn browser_keeps_remote_workspace_connected_after_item_denial() {
+        use super::BrowserWorkspace;
+        use crate::domain::{ReadDirError, StoragePath};
+        use crate::test_utils::mocks::{MockStorage, TestDirEntry};
+        use futures::StreamExt;
+        use std::{path::Path, rc::Rc};
+
+        let mut storage = MockStorage::new();
+        storage
+            .expect_read_dir()
+            .withf(|path| path.as_path() == Path::new("private"))
+            .returning(|_| Err(ReadDirError::PermissionDenied));
+        storage
+            .expect_read_dir()
+            .withf(|path| path.as_path() == Path::new("shared"))
+            .returning(|_| {
+                Ok(vec![Box::new(TestDirEntry {
+                    name: "visible".into(),
+                    is_directory: false,
+                    size: None,
+                    accessed: None,
+                })])
+            });
+        let workspace = BrowserWorkspace::new(Rc::new(storage), None);
+        let private = StoragePath::try_from(PathBuf::from("private"))
+            .expect("private path");
+        assert!(matches!(
+            workspace.read_dir(private).await,
+            Err(ReadDirError::PermissionDenied)
+        ));
+        let shared = StoragePath::try_from(PathBuf::from("shared"))
+            .expect("shared path");
+        let mut entries = workspace.read_dir(shared).await.expect("listing");
+        let entry = entries.next().await.expect("entry").expect("visible");
+        assert_eq!(entry.file_name(), "visible");
     }
 
     #[wasm_bindgen_test]
