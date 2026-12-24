@@ -151,7 +151,7 @@ mod tests {
                     endpoint: "https://graph.microsoft.com/v1.0".to_owned(),
                     access_token: None,
                     refresh_token: None,
-                    client_id: None,
+                    client_id: "test-client".into(),
                     token_expiry_buffer_secs: None,
                     expires_at: None,
                     scopes: None,

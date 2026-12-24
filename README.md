@@ -151,11 +151,11 @@ finalize any transforming wrappers before committing downstream, or await
 canceling a finish cannot undo a commit already submitted to the provider.
 The browser adapter supports these writes; Local and OneDrive remain read-only.
 
-OneDrive uses the same connector on native and Wasm targets. Browser callers
-need a public SPA client ID, a matching redirect URI, and endpoints that allow
-their origin to make OAuth and Graph requests. The download origin must expose
-`Content-Range` on partial responses. The connector updates credentials in
-memory; mounting does not write those changes back to the configuration.
+OneDrive uses the same connector on native and Wasm targets. Set `client_id`
+to your public app registration. Browser callers need a matching SPA redirect
+URI and endpoints that allow their origin to make OAuth and Graph requests.
+The download origin must expose `Content-Range` on partial responses. The
+connector updates credentials in memory; mounting does not save them.
 
 ## Notable dependencies
 

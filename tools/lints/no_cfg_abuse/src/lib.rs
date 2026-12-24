@@ -130,7 +130,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
-            "crates/anymount/src/drivers/oauth_runtime.rs" => {
+            "crates/anymount/src/drivers/adapters/oauth_runtime.rs" => {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/src/storages/onedrive.rs" => {
@@ -232,7 +232,7 @@ fn sparse_file_fixture_allows_only_windows_setup() {
 #[test]
 fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
     let driver =
-        Path::new("crates/anymount/src/drivers/oauth_runtime.rs");
+        Path::new("crates/anymount/src/drivers/adapters/oauth_runtime.rs");
     let provider =
         Path::new("crates/anymount/src/storages/onedrive.rs");
     let source = r#"

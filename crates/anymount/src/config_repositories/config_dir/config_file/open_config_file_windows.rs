@@ -423,7 +423,7 @@ mod tests {
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client"}}"#,
         )
         .expect("write config");
         set_protected_windows_dacl(&path, w!("D:P(A;;FA;;;OW)"));
@@ -456,7 +456,7 @@ mod tests {
 
         let directory = TempDir::new().expect("temporary directory");
         let path = directory.path().join("demo.json");
-        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#;
+        let original = r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client"}}"#;
         std::fs::write(&path, original).expect("write config");
         set_windows_acl(
             &path,
@@ -494,7 +494,7 @@ mod tests {
         let path = directory.path().join("demo.json");
         std::fs::write(
             &path,
-            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0"}}"#,
+            r#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client"}}"#,
         )
         .expect("write inheriting config");
         let sibling = directory.path().join("sibling.txt");

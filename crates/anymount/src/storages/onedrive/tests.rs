@@ -14,7 +14,7 @@ fn config() -> OneDriveConfig {
         "client_id":"test-public-client", "access_token":"opaque-old-access",
         "refresh_token":"old-refresh", "token_expiry_buffer_secs":0
     }))
-    .expect("legacy-compatible configuration")
+    .expect("OneDrive configuration")
 }
 fn connector(fake: &FakeOAuthRuntime) -> OneDriveConnector {
     OneDriveConnector::with_runtime(
@@ -108,6 +108,22 @@ fn credential_field<'a>(
         .expect("credential field")
         .value
         .as_ref()
+}
+
+#[test]
+fn configuration_requires_an_explicit_client_id() {
+    assert!(
+        serde_json::from_value::<OneDriveConfig>(json!({
+            "refresh_token": "test-token"
+        }))
+        .is_err()
+    );
+    let mut config = config();
+    config.client_id = " ".into();
+    assert!(matches!(
+        config.into_connector("drive".into()),
+        Err(AuthorizationError::Setup)
+    ));
 }
 
 #[test]
@@ -586,7 +602,7 @@ async fn opaque_unknown_expiry_access_only_credentials_need_no_refresh() {
     config.refresh_token = None;
     let owner = OneDriveConnector::with_runtime(
         config,
-        "legacy".into(),
+        "record".into(),
         fake.runtime(),
     )
     .expect("session");

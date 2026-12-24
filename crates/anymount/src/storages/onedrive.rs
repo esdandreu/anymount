@@ -24,8 +24,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const ANYMOUNT_AZURE_APP_CLIENT_ID: &str =
-    "5970173e-1b75-4317-987d-6849236cc3df";
 const DEFAULT_TOKEN_EXPIRY_BUFFER_SECS: u64 = 60;
 
 /// Records the registration and resource to which the provider grant belongs.
@@ -39,9 +37,8 @@ pub struct GrantBinding {
 
 /// Encodes OneDrive credentials directly in the host's local configuration.
 ///
+/// Set `client_id` to the public app registration used for sign-in.
 /// Access tokens are opaque. Unknown expiry and absent refresh tokens are valid.
-/// `client_id = None` retains the legacy built-in native app interpretation.
-/// Browser hosts must supply their own correctly registered public SPA client.
 #[derive(Clone, Deserialize, Serialize)]
 pub struct OneDriveConfig {
     #[serde(default)]
@@ -50,13 +47,13 @@ pub struct OneDriveConfig {
     pub endpoint: String,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
-    pub client_id: Option<String>,
+    pub client_id: String,
     pub token_expiry_buffer_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub binding: Option<GrantBinding>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub credential_generation: u64,
@@ -95,10 +92,7 @@ impl OneDriveConfig {
     fn expected_binding(&self) -> GrantBinding {
         GrantBinding {
             provider: "onedrive".into(),
-            client_id: self
-                .client_id
-                .clone()
-                .unwrap_or_else(|| ANYMOUNT_AZURE_APP_CLIENT_ID.into()),
+            client_id: self.client_id.clone(),
             authority: "https://login.microsoftonline.com/common/oauth2/v2.0"
                 .into(),
             resource: self.endpoint.trim_end_matches('/').into(),
@@ -113,11 +107,7 @@ impl OneDriveConfig {
         ) {
             return Err(AuthorizationError::Setup);
         }
-        if self
-            .client_id
-            .as_ref()
-            .is_some_and(|id| id.trim().is_empty())
-        {
+        if self.client_id.trim().is_empty() {
             return Err(AuthorizationError::Setup);
         }
         if self

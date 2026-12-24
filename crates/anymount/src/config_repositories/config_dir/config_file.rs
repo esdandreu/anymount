@@ -130,10 +130,6 @@ mod tests {
                 value: Some("replacement-refresh".into()),
             },
             CredentialEdit {
-                path: &["client_id"],
-                value: None,
-            },
-            CredentialEdit {
                 path: &["binding", "legacy"],
                 value: None,
             },
@@ -187,7 +183,7 @@ key = "value"
         let link = directory.path().join("drive.toml");
         std::fs::write(
             &target,
-            "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\naccess_token = 'old'\n",
+            "path = '/mnt/demo'\n[storage]\ntype = 'onedrive'\nroot = '/'\nendpoint = 'https://graph.microsoft.com/v1.0'\nclient_id = 'test-client'\naccess_token = 'old'\n",
         )
         .expect("write config");
         create_file_symlink(&target, &link);

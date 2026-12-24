@@ -1,6 +1,6 @@
 use super::{
-    ANYMOUNT_AZURE_APP_CLIENT_ID, DEFAULT_TOKEN_EXPIRY_BUFFER_SECS,
-    GrantBinding, OneDriveConfig, OneDriveStorage, connect_error,
+    DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, GrantBinding, OneDriveConfig,
+    OneDriveStorage, connect_error,
 };
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
@@ -55,21 +55,19 @@ type OAuthClient = oauth2::Client<
 >;
 
 fn client(config: &OneDriveConfig) -> Result<OAuthClient, AuthorizationError> {
-    Ok(
-        BasicClient::new(ClientId::new(config.expected_binding().client_id))
-            .set_auth_uri(
-                AuthUrl::new(AUTH_URL.into())
-                    .map_err(|_| AuthorizationError::Setup)?,
-            )
-            .set_token_uri(
-                TokenUrl::new(TOKEN_URL.into())
-                    .map_err(|_| AuthorizationError::Setup)?,
-            )
-            .set_device_authorization_url(
-                DeviceAuthorizationUrl::new(DEVICE_URL.into())
-                    .map_err(|_| AuthorizationError::Setup)?,
-            ),
-    )
+    Ok(BasicClient::new(ClientId::new(config.client_id.clone()))
+        .set_auth_uri(
+            AuthUrl::new(AUTH_URL.into())
+                .map_err(|_| AuthorizationError::Setup)?,
+        )
+        .set_token_uri(
+            TokenUrl::new(TOKEN_URL.into())
+                .map_err(|_| AuthorizationError::Setup)?,
+        )
+        .set_device_authorization_url(
+            DeviceAuthorizationUrl::new(DEVICE_URL.into())
+                .map_err(|_| AuthorizationError::Setup)?,
+        ))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -668,8 +666,6 @@ impl OneDriveConnector {
             epoch,
             next_interval: Some(interval),
         };
-        let client_id =
-            client_id.as_deref().unwrap_or(ANYMOUNT_AZURE_APP_CLIENT_ID);
         let poll = std::pin::pin!(async {
             let mut interval = interval;
             loop {
@@ -681,7 +677,7 @@ impl OneDriveConnector {
                 }
                 guard.next_interval = None;
                 let result = self
-                    .exchange_device_token(device_code.secret(), client_id)
+                    .exchange_device_token(device_code.secret(), &client_id)
                     .await?;
                 match result {
                     Ok(grant) => return Ok(grant),
