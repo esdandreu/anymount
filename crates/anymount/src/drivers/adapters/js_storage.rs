@@ -4,35 +4,33 @@ use crate::domain::{
     RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
     StoragePath,
 };
-use futures::{StreamExt, lock::Mutex};
+use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
 use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
     fmt,
     path::PathBuf,
-    rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
-/// Exposes direct storage reads and optional redirect sign-in to JavaScript.
+/// Opens storage and handles optional redirect sign-in for JavaScript.
 #[wasm_bindgen]
-pub struct JsStorage {
+pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
-    storage: Mutex<Option<Rc<dyn Storage>>>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
     redirect_start: Cell<u64>,
     storage_key: JsValue,
 }
 
-impl fmt::Debug for JsStorage {
+impl fmt::Debug for JsStorageConnector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JsStorage").finish_non_exhaustive()
+        f.debug_struct("JsStorageConnector").finish_non_exhaustive()
     }
 }
 
 #[wasm_bindgen]
-impl JsStorage {
+impl JsStorageConnector {
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
     /// # Errors
@@ -49,11 +47,30 @@ impl JsStorage {
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
         Ok(Self {
             connector: config.create_connector(identity),
-            storage: Mutex::new(None),
             continuation: RefCell::new(None),
             redirect_start: Cell::new(0),
             storage_key,
         })
+    }
+
+    /// Opens a read handle without starting redirect sign-in.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sign-in is required or the provider cannot open
+    /// storage.
+    pub async fn open(&self) -> Result<JsStorage, JsValue> {
+        let storage =
+            self.connector
+                .connect()
+                .await
+                .map_err(|error| match error {
+                    ConnectStorageError::NotAuthenticated { .. } => {
+                        authorization_error(AuthorizationError::SignInRequired)
+                    }
+                    _ => authorization_error(AuthorizationError::Setup),
+                })?;
+        Ok(JsStorage { storage })
     }
 
     /// Stores the continuation in this tab and returns the sign-in URL.
@@ -103,14 +120,14 @@ impl JsStorage {
         Ok(redirect.authorization_url)
     }
 
-    /// Consumes the matching callback at the current page URL.
+    /// Completes the current page's redirect and opens a read handle.
     ///
     /// # Errors
     ///
-    /// Returns an error if redirect sign-in is unsupported, the callback is
-    /// invalid, the continuation cannot be consumed, or sign-in fails.
+    /// Returns an error if the callback cannot complete or storage cannot open.
+    /// If sign-in succeeded but opening failed, retry `open`.
     #[wasm_bindgen(js_name = completeRedirect)]
-    pub async fn complete_redirect(&self) -> Result<(), JsValue> {
+    pub async fn complete_redirect(&self) -> Result<JsStorage, JsValue> {
         let (authorization, flow) = self.redirect_flow()?;
         let callback = location_href()?;
         let record = self.load_continuation()?.ok_or_else(|| {
@@ -143,10 +160,24 @@ impl JsStorage {
         self.storage_call("removeItem", None)?;
         cleared?;
         exchange.await.map_err(authorization_error)?;
-        self.storage.lock().await.take();
-        Ok(())
+        self.open().await
     }
+}
 
+/// Exposes direct reads from an opened storage handle to JavaScript.
+#[wasm_bindgen]
+pub struct JsStorage {
+    storage: Box<dyn Storage>,
+}
+
+impl fmt::Debug for JsStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JsStorage").finish_non_exhaustive()
+    }
+}
+
+#[wasm_bindgen]
+impl JsStorage {
     /// Lists a storage-relative directory as JSON entry records.
     ///
     /// # Errors
@@ -155,12 +186,8 @@ impl JsStorage {
     #[wasm_bindgen(js_name = readDir)]
     pub async fn read_dir(&self, path: &str) -> Result<String, JsValue> {
         let path = storage_path(path)?;
-        let mut stream = self
-            .open_storage()
-            .await?
-            .read_dir(path)
-            .await
-            .map_err(read_dir_error)?;
+        let mut stream =
+            self.storage.read_dir(path).await.map_err(read_dir_error)?;
         let mut entries = Vec::new();
         while let Some(entry) = stream.next().await {
             let entry = entry.map_err(read_dir_error)?;
@@ -192,9 +219,8 @@ impl JsStorage {
         let end = offset
             .checked_add(u64::from(length))
             .ok_or_else(|| js_error("RangeError", "invalid file range"))?;
-        let storage = self.open_storage().await?;
         let mut writer = Vec::with_capacity(length as usize);
-        storage
+        self.storage
             .read_file_at(path, &mut writer, offset..end)
             .await
             .map_err(read_file_error)?;
@@ -202,7 +228,7 @@ impl JsStorage {
     }
 }
 
-impl JsStorage {
+impl JsStorageConnector {
     fn redirect_flow(
         &self,
     ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
@@ -218,26 +244,6 @@ impl JsStorage {
                     "storage does not support redirect sign-in",
                 )
             })
-    }
-
-    async fn open_storage(&self) -> Result<Rc<dyn Storage>, JsValue> {
-        let mut storage = self.storage.lock().await;
-        if let Some(existing) = storage.as_ref() {
-            return Ok(Rc::clone(existing));
-        }
-        let connected =
-            self.connector
-                .connect()
-                .await
-                .map_err(|error| match error {
-                    ConnectStorageError::NotAuthenticated { .. } => {
-                        authorization_error(AuthorizationError::SignInRequired)
-                    }
-                    _ => authorization_error(AuthorizationError::Setup),
-                })?;
-        let connected: Rc<dyn Storage> = Rc::from(connected);
-        *storage = Some(Rc::clone(&connected));
-        Ok(connected)
     }
 
     fn storage_call(

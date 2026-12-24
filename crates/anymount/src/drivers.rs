@@ -3,7 +3,7 @@ mod get_default_driver_config;
 mod init_driver;
 
 #[cfg(target_arch = "wasm32")]
-pub use adapters::js_storage::JsStorage;
+pub use adapters::js_storage::{JsStorage, JsStorageConnector};
 pub use adapters::oauth_runtime;
 pub use get_default_driver_config::{
     NoDefaultDriver, get_default_driver_config,

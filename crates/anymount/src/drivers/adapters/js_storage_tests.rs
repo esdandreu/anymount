@@ -1,4 +1,4 @@
-use super::JsStorage;
+use super::JsStorageConnector;
 use js_sys::{Array, Function, Reflect};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
@@ -116,7 +116,7 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
     let (restore, requests, picks) = install_browser_globals();
     assert_eq!(
         error_name(
-            JsStorage::new(
+            JsStorageConnector::new(
                 r#"{"client_id":"test-client"}"#,
                 "test-record".into()
             )
@@ -125,7 +125,7 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
         "SetupError"
     );
     let api = || {
-        JsStorage::new(
+        JsStorageConnector::new(
             r#"{"type":"onedrive","client_id":"test-client"}"#,
             "test-record".into(),
         )
@@ -133,7 +133,7 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
     };
     let page = api();
     assert_eq!(
-        error_name(page.read_dir("").await.expect_err("sign-in required")),
+        error_name(page.open().await.expect_err("sign-in required")),
         "SignInRequiredError"
     );
     assert!(
@@ -207,30 +207,35 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
 
     let current_callback = callback(&current);
     navigate_to_callback(&current_callback);
-    page.complete_redirect().await.expect("matching callback");
+    let storage = page.complete_redirect().await.expect("matching callback");
     assert!(page.begin_redirect(REDIRECT).await.is_err());
+    drop(page);
     navigate_to_callback(&current_callback);
     assert!(api().complete_redirect().await.is_err());
     assert_eq!(requests.length(), 1);
 
     let listing: Value =
-        serde_json::from_str(&page.read_dir("").await.expect("list root"))
+        serde_json::from_str(&storage.read_dir("").await.expect("list root"))
             .expect("entry JSON");
     assert_eq!(
         listing,
         json!([{"name": "bytes.dat", "is_dir": false, "size": 3}])
     );
     assert_eq!(
-        page.read_file("bytes.dat", 0, 3).await.expect("read bytes"),
+        storage
+            .read_file("bytes.dat", 0, 3)
+            .await
+            .expect("read bytes"),
         [0, 1, 255]
     );
-    assert!(page.read_file("../bytes.dat", 0, 3).await.is_err());
-    assert!(page.read_file("bytes.dat", 0, 65_537).await.is_err());
-    assert!(page.read_file("bytes.dat", u64::MAX, 1).await.is_err());
+    assert!(storage.read_file("../bytes.dat", 0, 3).await.is_err());
+    assert!(storage.read_file("bytes.dat", 0, 65_537).await.is_err());
+    assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
     assert_eq!(requests.length(), 4);
 
-    let local = JsStorage::new(r#"{"type":"browser"}"#, "local".into())
-        .expect("browser storage config");
+    let local =
+        JsStorageConnector::new(r#"{"type":"browser"}"#, "local".into())
+            .expect("browser storage config");
     assert_eq!(
         error_name(
             local
@@ -245,8 +250,10 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
         "NotSupportedError"
     );
     assert_eq!(picks.length(), 0);
+    let storage = local.open().await.expect("open local storage");
+    drop(local);
     let (first, second) =
-        futures::join!(local.read_dir(""), local.read_dir(""));
+        futures::join!(storage.read_dir(""), storage.read_dir(""));
     let expected = json!([{"name": "folder", "is_dir": true, "size": null}]);
     for listing in [first, second] {
         let listing: Value =
