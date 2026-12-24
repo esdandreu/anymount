@@ -114,7 +114,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    use crate::{app::App, event::AppEvent, test_utils::MockMount};
+    use crate::{app::App, event::AppEvent};
     use anymount::{
         Config, ConfigLookupError, ConfigRepository, MountError,
         domain::{
@@ -123,7 +123,7 @@ mod tests {
         },
         storages::OneDriveConfig,
     };
-    use anymount_test::MockConfigRepository;
+    use anymount_test::{MockConfigRepository, MockMount};
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::{AnymountMountService, MountService, OwnedMount};

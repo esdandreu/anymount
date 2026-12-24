@@ -52,17 +52,18 @@ async fn run_foreground(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc, time::Duration};
+    use std::{cell::Cell, time::Duration};
 
     use anymount::domain::DisconnectMountError;
+    use anymount_test::MockMount;
     use tokio::{sync::oneshot, time::timeout};
 
     use super::*;
-    use crate::test_utils::mock_mount;
 
     #[tokio::test]
     async fn finishes_open_and_disconnects_when_interrupted_during_startup() {
-        let disconnects = Rc::new(Cell::new(0));
+        let (mount, state) = MockMount::new("demo", "demo");
+        state.connected.set(true);
         let (opening, started) = oneshot::channel();
         let (opened, finish_open) = oneshot::channel();
         let (stop, stopped) = oneshot::channel();
@@ -72,7 +73,7 @@ mod tests {
                 assert!(listening.get(), "interrupt registered before startup");
                 opening.send(()).expect("wait for mount startup");
                 finish_open.await.expect("release mount startup");
-                Ok(mock_mount(&disconnects, false))
+                Ok(Box::new(mount) as Box<dyn Mount>)
             },
             async {
                 listening.set(true);
@@ -86,6 +87,7 @@ mod tests {
             stop.send(()).expect("signal the mount");
             tokio::task::yield_now().await;
             opened.send(()).expect("startup was not canceled");
+            state.allow_disconnect();
         };
         let (result, ()) = timeout(Duration::from_secs(2), async {
             tokio::join!(run, interrupt_then_finish)
@@ -93,20 +95,25 @@ mod tests {
         .await
         .expect("mount finished after interrupt");
         result.expect("disconnect succeeded");
-        assert_eq!(disconnects.get(), 1);
+        assert_eq!(state.disconnects.get(), 1);
+        assert!(!state.connected.get());
     }
 
     #[tokio::test]
     async fn reports_disconnect_failure_after_interrupt() {
-        let disconnects = Rc::new(Cell::new(0));
-        let result =
-            run_foreground(ready(Ok(mock_mount(&disconnects, true))), async {
+        let (mount, state) = MockMount::new("demo", "demo");
+        state.failure.set(Some("test disconnect failure"));
+        state.allow_disconnect();
+        let result = run_foreground(
+            ready(Ok(Box::new(mount) as Box<dyn Mount>)),
+            async {
                 tokio::task::yield_now().await;
                 Ok(())
-            })
-            .await;
+            },
+        )
+        .await;
         let error = result.expect_err("disconnect failed");
         assert!(error.downcast_ref::<DisconnectMountError>().is_some());
-        assert_eq!(disconnects.get(), 1);
+        assert_eq!(state.disconnects.get(), 1);
     }
 }

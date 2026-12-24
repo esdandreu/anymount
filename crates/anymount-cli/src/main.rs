@@ -3,8 +3,6 @@ use std::process::{ExitCode, Termination};
 
 mod cli;
 mod commands;
-#[cfg(test)]
-mod test_utils;
 
 use cli::Cli;
 
