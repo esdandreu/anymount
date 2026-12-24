@@ -19,7 +19,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
-    redirect_start: Cell<u64>,
+    redirect_sequence: Cell<u64>,
     storage_key: JsValue,
 }
 
@@ -48,7 +48,7 @@ impl JsStorageConnector {
         Ok(Self {
             connector: config.create_connector(identity),
             continuation: RefCell::new(None),
-            redirect_start: Cell::new(0),
+            redirect_sequence: Cell::new(0),
             storage_key,
         })
     }
@@ -60,16 +60,14 @@ impl JsStorageConnector {
     /// Returns an error if sign-in is required or the provider cannot open
     /// storage.
     pub async fn open(&self) -> Result<JsStorage, JsValue> {
-        let storage =
-            self.connector
-                .connect()
-                .await
-                .map_err(|error| match error {
-                    ConnectStorageError::NotAuthenticated { .. } => {
-                        authorization_error(AuthorizationError::SignInRequired)
-                    }
-                    _ => authorization_error(AuthorizationError::Setup),
-                })?;
+        let storage = self.connector.connect().await.map_err(|error| {
+            authorization_error(match error {
+                ConnectStorageError::NotAuthenticated { .. } => {
+                    AuthorizationError::SignInRequired
+                }
+                ConnectStorageError::Failed { .. } => AuthorizationError::Setup,
+            })
+        })?;
         Ok(JsStorage { storage })
     }
 
@@ -92,31 +90,34 @@ impl JsStorageConnector {
                 "credentials changed; create a new instance",
             ));
         }
-        let previous = self.storage_call("getItem", None)?;
-        let start = self.redirect_start.get().wrapping_add(1);
-        self.redirect_start.set(start);
+        let previous_record = self.call_session_storage("getItem", None)?;
+        let sequence = self.redirect_sequence.get().wrapping_add(1);
+        self.redirect_sequence.set(sequence);
         let redirect = flow
             .begin_redirect(redirect_uri)
             .await
             .map_err(authorization_error)?;
-        let stored = (|| {
-            if self.redirect_start.get() != start
+        let save_continuation = || {
+            if self.redirect_sequence.get() != sequence
                 || authorization.credential_snapshot(0).is_some()
-                || !Object::is(&previous, &self.storage_call("getItem", None)?)
+                || !Object::is(
+                    &previous_record,
+                    &self.call_session_storage("getItem", None)?,
+                )
             {
                 return Err(authorization_error(AuthorizationError::Cancelled));
             }
-            self.storage_call(
+            self.call_session_storage(
                 "setItem",
                 Some(&JsValue::from_str(&redirect.continuation)),
             )
-        })();
-        if let Err(error) = stored {
+        };
+        if let Err(error) = save_continuation() {
             authorization.cancel(redirect.attempt);
             return Err(error);
         }
-        *self.continuation.borrow_mut() =
-            Some((redirect.continuation, redirect.attempt));
+        self.continuation
+            .replace(Some((redirect.continuation, redirect.attempt)));
         Ok(redirect.authorization_url)
     }
 
@@ -133,32 +134,32 @@ impl JsStorageConnector {
         let record = self.load_continuation()?.ok_or_else(|| {
             authorization_error(AuthorizationError::InvalidCallback)
         })?;
-        if self
+        let already_active = self
             .continuation
             .borrow()
             .as_ref()
-            .is_none_or(|(current, _)| current != &record)
-        {
-            if let Some((_, attempt)) = self.continuation.borrow_mut().take() {
+            .is_some_and(|(current, _)| current == &record);
+        if !already_active {
+            if let Some((_, attempt)) = self.continuation.take() {
                 authorization.cancel(attempt);
             }
             let attempt =
                 flow.resume_redirect(&record).map_err(authorization_error)?;
-            *self.continuation.borrow_mut() = Some((record.clone(), attempt));
+            self.continuation.replace(Some((record.clone(), attempt)));
         }
         let exchange = flow
             .claim_redirect(&callback)
             .map_err(authorization_error)?;
-        self.continuation.borrow_mut().take();
+        self.continuation.take();
         // A history error must not leave a claimed attempt resumable.
-        let cleared = clear_callback_url(&callback);
+        let clear_result = clear_callback_url(&callback);
         if self.load_continuation()?.as_ref() != Some(&record) {
             return Err(authorization_error(
                 AuthorizationError::InvalidCallback,
             ));
         }
-        self.storage_call("removeItem", None)?;
-        cleared?;
+        self.call_session_storage("removeItem", None)?;
+        clear_result?;
         exchange.await.map_err(authorization_error)?;
         self.open().await
     }
@@ -191,7 +192,11 @@ impl JsStorage {
         let mut entries = Vec::new();
         while let Some(entry) = stream.next().await {
             let entry = entry.map_err(read_dir_error)?;
-            entries.push(json!({"name": entry.file_name(), "is_dir": entry.is_dir(), "size": entry.size()}));
+            entries.push(json!({
+                "name": entry.file_name(),
+                "is_dir": entry.is_dir(),
+                "size": entry.size(),
+            }));
         }
         serde_json::to_string(&entries).map_err(|_| {
             js_error("StorageError", "directory could not be encoded")
@@ -233,20 +238,19 @@ impl JsStorageConnector {
         &self,
     ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
     {
-        self.connector
-            .authorization()
-            .and_then(|authorization| {
-                authorization.redirect().map(|flow| (authorization, flow))
-            })
-            .ok_or_else(|| {
-                js_error(
-                    "NotSupportedError",
-                    "storage does not support redirect sign-in",
-                )
-            })
+        let unsupported = || {
+            js_error(
+                "NotSupportedError",
+                "storage does not support redirect sign-in",
+            )
+        };
+        let authorization =
+            self.connector.authorization().ok_or_else(unsupported)?;
+        let flow = authorization.redirect().ok_or_else(unsupported)?;
+        Ok((authorization, flow))
     }
 
-    fn storage_call(
+    fn call_session_storage(
         &self,
         name: &str,
         value: Option<&JsValue>,
@@ -262,10 +266,7 @@ impl JsStorageConnector {
             &JsValue::from_str("sessionStorage"),
         )
         .map_err(|_| failure())?;
-        let function = Reflect::get(&storage, &JsValue::from_str(name))
-            .map_err(|_| failure())?
-            .dyn_into::<Function>()
-            .map_err(|_| failure())?;
+        let function = js_method(&storage, name).map_err(|_| failure())?;
         match value {
             Some(value) => function.call2(&storage, &self.storage_key, value),
             None => function.call1(&storage, &self.storage_key),
@@ -274,7 +275,7 @@ impl JsStorageConnector {
     }
 
     fn load_continuation(&self) -> Result<Option<String>, JsValue> {
-        let value = self.storage_call("getItem", None)?;
+        let value = self.call_session_storage("getItem", None)?;
         if value.is_null() {
             return Ok(None);
         }
@@ -350,6 +351,10 @@ fn js_error(name: &str, message: &str) -> JsValue {
     error.into()
 }
 
+fn js_method(receiver: &JsValue, name: &str) -> Result<Function, JsValue> {
+    Reflect::get(receiver, &JsValue::from_str(name))?.dyn_into()
+}
+
 fn location_href() -> Result<String, JsValue> {
     let failure = || js_error("SetupError", "callback location unavailable");
     let location =
@@ -396,10 +401,7 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
     let history =
         Reflect::get(&js_sys::global(), &JsValue::from_str("history"))
             .map_err(|_| failure())?;
-    let replace = Reflect::get(&history, &JsValue::from_str("replaceState"))
-        .map_err(|_| failure())?
-        .dyn_into::<Function>()
-        .map_err(|_| failure())?;
+    let replace = js_method(&history, "replaceState").map_err(|_| failure())?;
     let state = Reflect::get(&history, &JsValue::from_str("state"))
         .map_err(|_| failure())?;
     replace
