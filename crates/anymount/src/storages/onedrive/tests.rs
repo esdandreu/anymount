@@ -3,7 +3,7 @@ mod fake_oauth_runtime;
 
 use super::*;
 use crate::domain::{Authorization, AuthorizationError, CredentialUpdate};
-use crate::test_utils::mocks::{BytesWriter, FakeWriter};
+use crate::test_utils::mocks::FakeWriter;
 use fake_oauth_runtime::FakeOAuthRuntime;
 use futures::{FutureExt, StreamExt};
 use serde_json::json;
@@ -1055,7 +1055,7 @@ async fn browser_compatible_downloads_use_metadata_and_never_forward_bearer_toke
     let storage = owner.connect().expect("connect");
     fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/secret?ticket=secret-ticket"}));
     ranged_response(&fake, 206, "bytes 4-6/7", b"abc");
-    let mut writer = BytesWriter::default();
+    let mut writer = Vec::new();
     assert_eq!(
         storage
             .read_file_at(
@@ -1097,7 +1097,7 @@ async fn expired_download_url_is_refreshed_once_and_errors_are_redacted() {
     fake.push_body(403, b"secret response".to_vec());
     fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/new?secret=second"}));
     fake.push_body(403, b"secret response".to_vec());
-    let mut writer = BytesWriter::default();
+    let mut writer = Vec::new();
     let error = storage
         .read_file_at(StoragePath::root(), &mut writer, 0..4)
         .await
