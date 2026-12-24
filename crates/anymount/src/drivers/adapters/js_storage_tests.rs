@@ -1,4 +1,4 @@
-use super::BrowserStorageApi;
+use super::JsStorage;
 use js_sys::{Array, Function, Reflect};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
@@ -116,7 +116,7 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
     let (restore, requests, picks) = install_browser_globals();
     assert_eq!(
         error_name(
-            BrowserStorageApi::new(
+            JsStorage::new(
                 r#"{"client_id":"test-client"}"#,
                 "test-record".into()
             )
@@ -125,7 +125,7 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
         "SetupError"
     );
     let api = || {
-        BrowserStorageApi::new(
+        JsStorage::new(
             r#"{"type":"onedrive","client_id":"test-client"}"#,
             "test-record".into(),
         )
@@ -229,7 +229,7 @@ async fn fresh_page_signs_in_once_and_reads_onedrive() {
     assert!(page.read_file("bytes.dat", u64::MAX, 1).await.is_err());
     assert_eq!(requests.length(), 4);
 
-    let local = BrowserStorageApi::new(r#"{"type":"browser"}"#, "local".into())
+    let local = JsStorage::new(r#"{"type":"browser"}"#, "local".into())
         .expect("browser storage config");
     assert_eq!(
         error_name(

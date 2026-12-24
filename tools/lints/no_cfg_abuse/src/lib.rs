@@ -152,6 +152,9 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                     || is_wasm(&predicate)
             }
             "crates/anymount/src/drivers/adapters.rs" => {
+                if is_wasm(&predicate) {
+                    return true;
+                }
                 let Meta::List(list) = &predicate else {
                     return false;
                 };
@@ -273,7 +276,10 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(
         check_source(
             adapters,
-            r#"#[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;"#,
+            r#"
+                #[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;
+                #[cfg(target_arch = "wasm32")] mod js_storage;
+            "#,
         )
         .unwrap(),
         0
@@ -281,10 +287,13 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(
         check_source(
             adapters,
-            r#"#[cfg(any(target_os = "windows", feature = "other"))] mod wrong_union;"#,
+            r#"
+                #[cfg(any(target_os = "windows", feature = "other"))] mod wrong_union;
+                #[cfg(target_arch = "arm")] mod wrong_target;
+            "#,
         )
         .unwrap(),
-        1
+        2
     );
     assert_eq!(check_source(Path::new("other.rs"), "#[cfg(feature = \"fuse\")] mod fuse;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(all(unix, feature = \"fuse\"))] mod fuse; #[cfg(target_arch = \"arm\")] mod other;").unwrap(), 2);

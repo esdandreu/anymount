@@ -17,7 +17,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 /// Exposes direct storage reads and optional redirect sign-in to JavaScript.
 #[wasm_bindgen]
-pub struct BrowserStorageApi {
+pub struct JsStorage {
     connector: Box<dyn StorageConnector>,
     storage: Mutex<Option<Rc<dyn Storage>>>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
@@ -25,14 +25,14 @@ pub struct BrowserStorageApi {
     storage_key: JsValue,
 }
 
-impl fmt::Debug for BrowserStorageApi {
+impl fmt::Debug for JsStorage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BrowserStorageApi").finish_non_exhaustive()
+        f.debug_struct("JsStorage").finish_non_exhaustive()
     }
 }
 
 #[wasm_bindgen]
-impl BrowserStorageApi {
+impl JsStorage {
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
     /// # Errors
@@ -202,7 +202,7 @@ impl BrowserStorageApi {
     }
 }
 
-impl BrowserStorageApi {
+impl JsStorage {
     fn redirect_flow(
         &self,
     ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
@@ -408,5 +408,5 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 }
 
 #[cfg(test)]
-#[path = "browser_storage_api_tests.rs"]
+#[path = "js_storage_tests.rs"]
 mod tests;

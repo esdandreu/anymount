@@ -16,9 +16,9 @@ denials disconnect the workspace.
 File writes use streaming sessions. Call `finish` to commit or await `abort`
 to discard staged changes. Dropping a session does not guarantee cleanup.
 
-`BrowserStorageApi` is a separate Wasm export for direct storage reads. Create
-it with tagged storage JSON, such as `{"type":"onedrive","client_id":"..."}`,
-and a stable configuration identity.
+`JsStorage` is a separate Wasm export for direct storage reads. Create it with
+tagged storage JSON, such as `{"type":"onedrive","client_id":"..."}`, and a
+stable configuration identity.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
 `await api.beginRedirect(redirectUri)`. On the callback page, recreate the API
