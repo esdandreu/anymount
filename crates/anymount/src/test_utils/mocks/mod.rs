@@ -1,4 +1,3 @@
-mod bytes_writer;
 mod cannot_connect_storage_config;
 mod counting_writer;
 mod empty_storage_config;
@@ -15,7 +14,6 @@ mod no_op_storage;
 mod short_storage;
 mod test_dir_entry;
 
-pub use bytes_writer::BytesWriter;
 pub use cannot_connect_storage_config::CannotConnectStorageConfig;
 pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;

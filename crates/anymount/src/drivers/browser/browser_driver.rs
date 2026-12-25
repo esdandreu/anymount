@@ -707,7 +707,6 @@ mod tests {
     use wasm_bindgen::JsValue;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use crate::test_utils::mocks::BytesWriter as TestWriter;
     use futures::io::AsyncWriteExt;
 
     fn workspace(handle: JsValue) -> super::BrowserWorkspace {
@@ -959,7 +958,7 @@ mod tests {
         );
         let path =
             StoragePath::try_from(PathBuf::from("note.bin")).expect("path");
-        let mut writer = TestWriter::default();
+        let mut writer = Vec::new();
         assert!(!storage.connect(false).await.expect("query"));
         assert!(matches!(
             storage
@@ -985,8 +984,8 @@ mod tests {
                 .expect("bounded read"),
             1
         );
-        assert_eq!(writer.0, vec![255]);
-        writer.0.clear();
+        assert_eq!(writer, [255]);
+        writer.clear();
         assert_eq!(
             storage
                 .read_file_at(path.clone(), &mut writer, 3..4)
@@ -1011,8 +1010,8 @@ mod tests {
                 .expect("read across chunks"),
             3
         );
-        assert_eq!(writer.0, vec![0, 255, 42]);
-        writer.0.clear();
+        assert_eq!(writer, [0, 255, 42]);
+        writer.clear();
         storage.disconnect();
         assert!(storage.connect(false).await.expect("reconnect"));
         assert_eq!(
@@ -1022,7 +1021,7 @@ mod tests {
                 .expect("read"),
             3
         );
-        assert_eq!(writer.0, vec![0, 255, 42]);
+        assert_eq!(writer, [0, 255, 42]);
         Function::new_with_args("handle", "handle.revoke()")
             .call1(&JsValue::NULL, &handle)
             .expect("revoke permission");
@@ -1034,7 +1033,7 @@ mod tests {
         ));
         assert!(!storage.is_connected());
         assert!(storage.connect(true).await.expect("request again"));
-        writer.0.clear();
+        writer.clear();
         assert_eq!(
             storage
                 .read_file_at(path, &mut writer, 0..65536)
@@ -1042,7 +1041,7 @@ mod tests {
                 .expect("read again"),
             3
         );
-        assert_eq!(writer.0, vec![0, 255, 42]);
+        assert_eq!(writer, [0, 255, 42]);
         Reflect::delete_property(
             &global,
             &JsValue::from_str("showDirectoryPicker"),
