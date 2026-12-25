@@ -1,23 +1,20 @@
+mod device_authorization;
+mod redirect_authorization;
+
 use super::{
     DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, GrantBinding, OneDriveConfig,
-    OneDriveStorage, connect_error,
+    OneDriveStorage, connect_error, one_drive_storage,
 };
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CredentialEdit, CredentialUpdate, DeviceAuthorization,
-    DeviceAuthorizationFlow, RedirectAuthorization, RedirectAuthorizationFlow,
-    Storage, StorageConnector,
+    ConnectStorageError, CredentialEdit, CredentialUpdate,
+    DeviceAuthorizationFlow, RedirectAuthorizationFlow, Storage,
+    StorageConnector,
 };
 use crate::drivers::oauth_runtime::{OAuthRuntime, RuntimeFuture};
-use futures::{
-    FutureExt,
-    channel::oneshot,
-    future::{Either, LocalBoxFuture, Shared, select},
-};
+use futures::{FutureExt, channel::oneshot, future::Shared};
 use oauth2::{
-    AuthUrl, AuthorizationCode, ClientId, CsrfToken, DeviceAuthorizationUrl,
-    DeviceCodeErrorResponse, DeviceCodeErrorResponseType, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope,
+    AuthUrl, ClientId, DeviceAuthorizationUrl, RefreshToken, RequestTokenError,
     TokenResponse, TokenUrl,
     basic::{BasicClient, BasicErrorResponseType, BasicTokenResponse},
 };
@@ -36,10 +33,6 @@ const TOKEN_URL: &str =
     "https://login.microsoftonline.com/common/oauth2/v2.0/token";
 const DEVICE_URL: &str =
     "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
-const CONTINUATION_LIFETIME: u64 = 600;
-const MAX_CONTINUATION_BYTES: usize = 8192;
-// Refuse excess sign-in attempts rather than evicting a still-replayable record.
-const MAX_RECENT_ATTEMPTS: usize = 32;
 
 type OAuthClient = oauth2::Client<
     oauth2::basic::BasicErrorResponse,
@@ -130,33 +123,6 @@ struct Session {
     state: Mutex<State>,
 }
 
-struct DevicePollGuard<'a> {
-    session: &'a Session,
-    epoch: u64,
-    next_interval: Option<Duration>,
-}
-
-impl Drop for DevicePollGuard<'_> {
-    fn drop(&mut self) {
-        let mut state = self.session.state.lock().expect("session state");
-        if state.epoch != self.epoch {
-            return;
-        }
-        if let Some(Attempt::Device {
-            cancel, interval, ..
-        }) = state.attempt.as_mut()
-        {
-            if let Some(next_interval) = self.next_interval {
-                *interval = next_interval;
-                *cancel = None;
-            } else {
-                // The provider may already have consumed the code.
-                state.attempt = None;
-            }
-        }
-    }
-}
-
 struct RenewalGuard {
     session: OneDriveConnector,
     generation: u64,
@@ -192,7 +158,6 @@ impl fmt::Debug for OneDriveConnector {
             .finish_non_exhaustive()
     }
 }
-
 /// Creates an independent connector using the supplied runtime.
 ///
 /// # Errors
@@ -238,7 +203,7 @@ impl OneDriveConnector {
         {
             return Err(connect_error(AuthorizationError::SignInRequired));
         }
-        Ok(OneDriveStorage::new(&state.config, self.clone()))
+        Ok(one_drive_storage::new(&state.config, self.clone()))
     }
 
     pub fn status(&self) -> OneDriveStatus {
@@ -402,347 +367,6 @@ impl OneDriveConnector {
         };
         flight.await
     }
-    pub async fn begin_redirect(
-        &self,
-        redirect_uri: &str,
-    ) -> Result<RedirectAuthorization, AuthorizationError> {
-        let redirect = url::Url::parse(redirect_uri)
-            .map_err(|_| AuthorizationError::Setup)?;
-        if redirect.query().is_some()
-            || redirect.fragment().is_some()
-            || !redirect.username().is_empty()
-            || redirect.password().is_some()
-        {
-            return Err(AuthorizationError::Setup);
-        }
-        if redirect.scheme() != "https"
-            && redirect.scheme() != "anymount"
-            && !(redirect.scheme() == "http"
-                && matches!(
-                    redirect.host_str(),
-                    Some("localhost" | "127.0.0.1" | "[::1]")
-                ))
-        {
-            return Err(AuthorizationError::Setup);
-        }
-        let mut state = self.0.state.lock().expect("session state");
-        cancel_attempt(&mut state);
-        state
-            .consumed
-            .retain(|_, expiry| *expiry > self.0.runtime.now());
-        if state.consumed.len() >= MAX_RECENT_ATTEMPTS {
-            return Err(AuthorizationError::Setup);
-        }
-        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let oauth = client(&state.config)?.set_redirect_uri(
-            RedirectUrl::new(redirect.to_string())
-                .map_err(|_| AuthorizationError::Setup)?,
-        );
-        let (url, correlation) = oauth
-            .authorize_url(CsrfToken::new_random)
-            .set_pkce_challenge(challenge)
-            .add_scope(Scope::new("Files.ReadWrite".into()))
-            .add_scope(Scope::new("offline_access".into()))
-            .url();
-        let now = self.0.runtime.now();
-        let record = Continuation {
-            identity: self.0.identity.clone(),
-            binding: state.config.expected_binding(),
-            generation: state.config.credential_generation,
-            redirect: redirect.to_string(),
-            state: correlation.secret().clone(),
-            verifier: verifier.secret().clone(),
-            issued_at: now,
-            expires_at: now.saturating_add(CONTINUATION_LIFETIME),
-        };
-        let continuation = serde_json::to_string(&record)
-            .map_err(|_| AuthorizationError::Setup)?;
-        if continuation.len() > MAX_CONTINUATION_BYTES {
-            return Err(AuthorizationError::Setup);
-        }
-        let expires_at = record.expires_at;
-        state.attempt = Some(Attempt::Redirect(record));
-        Ok(RedirectAuthorization {
-            attempt: AuthorizationAttempt::new(state.epoch),
-            authorization_url: url.into(),
-            continuation,
-            expires_at,
-        })
-    }
-    /// Restores a host-retained continuation after full-page navigation.
-    ///
-    /// The host must retain only its newest attempt and atomically remove it
-    /// before completion. Long-lived configurations never store continuations.
-    pub fn resume_redirect(
-        &self,
-        continuation: &str,
-    ) -> Result<AuthorizationAttempt, AuthorizationError> {
-        if continuation.len() > MAX_CONTINUATION_BYTES {
-            return Err(AuthorizationError::InvalidCallback);
-        }
-        let record: Continuation = serde_json::from_str(continuation)
-            .map_err(|_| AuthorizationError::InvalidCallback)?;
-        let mut state = self.0.state.lock().expect("session state");
-        state
-            .consumed
-            .retain(|_, expiry| *expiry > self.0.runtime.now());
-        if state.consumed.len() >= MAX_RECENT_ATTEMPTS {
-            return Err(AuthorizationError::Setup);
-        }
-        if record.identity != self.0.identity
-            || record.binding != state.config.expected_binding()
-            || record.generation != state.config.credential_generation
-            || record.state.is_empty()
-            || record.verifier.len() < 43
-            || record.verifier.len() > 128
-            || record.expires_at.saturating_sub(record.issued_at)
-                > CONTINUATION_LIFETIME
-            || record.issued_at > self.0.runtime.now()
-            || state.consumed.contains_key(&record.state)
-            || state.attempt.is_some()
-        {
-            return Err(AuthorizationError::InvalidCallback);
-        }
-        if record.expires_at <= self.0.runtime.now() {
-            return Err(AuthorizationError::Expired);
-        }
-        state.epoch += 1;
-        state.attempt = Some(Attempt::Redirect(record));
-        Ok(AuthorizationAttempt::new(state.epoch))
-    }
-
-    fn claim_redirect(
-        &self,
-        callback: &str,
-    ) -> Result<
-        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
-        AuthorizationError,
-    > {
-        let (record, epoch, generation, outcome) = {
-            let mut state = self.0.state.lock().expect("session state");
-            let Some(Attempt::Redirect(record)) = &state.attempt else {
-                return Err(AuthorizationError::InvalidCallback);
-            };
-            let outcome =
-                callback_outcome(record, callback, self.0.runtime.now())?;
-            let Some(Attempt::Redirect(record)) = state.attempt.take() else {
-                unreachable!("validated redirect under the session lock");
-            };
-            state
-                .consumed
-                .insert(record.state.clone(), record.expires_at);
-            (
-                record,
-                state.epoch,
-                state.config.credential_generation,
-                outcome,
-            )
-        };
-        Ok(async move {
-            let (oauth, code) = {
-                let state = self.0.state.lock().expect("session state");
-                if state.epoch != epoch {
-                    return Err(AuthorizationError::Cancelled);
-                }
-                let code = outcome?;
-                if state.config.credential_generation != generation {
-                    return Err(AuthorizationError::Cancelled);
-                }
-                let oauth = client(&state.config)?.set_redirect_uri(
-                    RedirectUrl::new(record.redirect)
-                        .map_err(|_| AuthorizationError::Setup)?,
-                );
-                (oauth, code)
-            };
-            let response = oauth
-                .exchange_code(AuthorizationCode::new(code))
-                .set_pkce_verifier(PkceCodeVerifier::new(record.verifier))
-                .request_async(&self.0.runtime)
-                .await
-                .map_err(classify_basic);
-            let mut state = self.0.state.lock().expect("session state");
-            if state.epoch != epoch {
-                return Err(AuthorizationError::Cancelled);
-            }
-            // Renewal of the old grant during the exchange does not supersede sign-in.
-            install(&mut state, response?, false, self.0.runtime.now());
-            Ok(())
-        }
-        .boxed_local())
-    }
-    /// Obtains provider device instructions without synthesizing complete URLs.
-    pub async fn begin_device(
-        &self,
-    ) -> Result<DeviceAuthorization, AuthorizationError> {
-        let (oauth, epoch) = {
-            let mut state = self.0.state.lock().expect("session state");
-            cancel_attempt(&mut state);
-            (client(&state.config)?, state.epoch)
-        };
-        let details = oauth
-            .exchange_device_code()
-            .add_scope(Scope::new("Files.ReadWrite".into()))
-            .add_scope(Scope::new("offline_access".into()))
-            .request_async(&self.0.runtime)
-            .await;
-        let mut state = self.0.state.lock().expect("session state");
-        if state.epoch != epoch {
-            return Err(AuthorizationError::Cancelled);
-        }
-        let details: oauth2::StandardDeviceAuthorizationResponse =
-            details.map_err(classify_basic)?;
-        let expires_at = self
-            .0
-            .runtime
-            .now()
-            .saturating_add(details.expires_in().as_secs());
-        let instructions = DeviceAuthorization {
-            attempt: AuthorizationAttempt::new(epoch),
-            verification_uri: details.verification_uri().to_string(),
-            user_code: details.user_code().secret().clone(),
-            verification_uri_complete: details
-                .verification_uri_complete()
-                .map(|url| url.secret().clone()),
-            expires_at,
-        };
-        state.attempt = Some(Attempt::Device {
-            interval: details.interval(),
-            details,
-            expires_at,
-            cancel: None,
-        });
-        Ok(instructions)
-    }
-
-    async fn poll_device(
-        &self,
-        attempt: AuthorizationAttempt,
-    ) -> Result<(), AuthorizationError> {
-        let epoch = attempt.get();
-        let (device_code, expires_at, receiver, interval, client_id) = {
-            let mut state = self.0.state.lock().expect("session state");
-            if state.epoch != epoch {
-                return Err(AuthorizationError::Cancelled);
-            }
-            let Some(Attempt::Device {
-                details,
-                expires_at,
-                cancel,
-                interval,
-            }) = state.attempt.as_mut()
-            else {
-                return Err(AuthorizationError::InvalidCallback);
-            };
-            if cancel.is_some() {
-                return Err(AuthorizationError::InvalidCallback);
-            }
-            if *expires_at <= self.0.runtime.now() {
-                return Err(AuthorizationError::Expired);
-            }
-            let (sender, receiver) = oneshot::channel();
-            *cancel = Some(sender);
-            (
-                details.device_code().clone(),
-                *expires_at,
-                receiver,
-                *interval,
-                state.config.client_id.clone(),
-            )
-        };
-        let mut guard = DevicePollGuard {
-            session: &self.0,
-            epoch,
-            next_interval: Some(interval),
-        };
-        let poll = std::pin::pin!(async {
-            let mut interval = interval;
-            loop {
-                // RFC 8628 requires waiting the provider interval before polling.
-                guard.next_interval = Some(interval);
-                self.0.runtime.sleep(interval).await;
-                if self.0.runtime.now() >= expires_at {
-                    return Err(AuthorizationError::Expired);
-                }
-                guard.next_interval = None;
-                let result = self
-                    .exchange_device_token(device_code.secret(), &client_id)
-                    .await?;
-                match result {
-                    Ok(grant) => return Ok(grant),
-                    Err(error) => match error.error() {
-                        DeviceCodeErrorResponseType::AuthorizationPending => {}
-                        DeviceCodeErrorResponseType::SlowDown => {
-                            interval =
-                                interval.saturating_add(Duration::from_secs(5));
-                        }
-                        DeviceCodeErrorResponseType::AccessDenied => {
-                            return Err(AuthorizationError::Declined);
-                        }
-                        DeviceCodeErrorResponseType::ExpiredToken => {
-                            return Err(AuthorizationError::Expired);
-                        }
-                        DeviceCodeErrorResponseType::Basic(code) => {
-                            return Err(classify_code(code));
-                        }
-                    },
-                }
-            }
-        });
-        let result = match select(receiver, poll).await {
-            Either::Left(_) => return Err(AuthorizationError::Cancelled),
-            Either::Right((result, _)) => result,
-        };
-        let mut state = self.0.state.lock().expect("session state");
-        if state.epoch != epoch {
-            return Err(AuthorizationError::Cancelled);
-        }
-        state.attempt = None;
-        install(&mut state, result?, false, self.0.runtime.now());
-        Ok(())
-    }
-
-    async fn exchange_device_token(
-        &self,
-        device_code: &str,
-        client_id: &str,
-    ) -> Result<
-        Result<BasicTokenResponse, DeviceCodeErrorResponse>,
-        AuthorizationError,
-    > {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair(
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:device_code",
-            )
-            .append_pair("device_code", device_code)
-            .append_pair("client_id", client_id)
-            .finish();
-        let request = oauth2::http::Request::builder()
-            .uri(TOKEN_URL)
-            .method("POST")
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.into_bytes())
-            .map_err(|_| AuthorizationError::Setup)?;
-        let response = self.0.runtime.request(request).await?;
-        if response.status() != 200 {
-            return serde_json::from_slice(response.body())
-                .map(Err)
-                .map_err(|_| AuthorizationError::Temporary);
-        }
-        let json = b"application/json";
-        if let Some(value) = response.headers().get("content-type")
-            && !value
-                .as_bytes()
-                .get(..json.len())
-                .is_some_and(|media_type| media_type.eq_ignore_ascii_case(json))
-        {
-            return Err(AuthorizationError::Temporary);
-        }
-        serde_json::from_slice(response.body())
-            .map(Ok)
-            .map_err(|_| AuthorizationError::Temporary)
-    }
 
     pub fn retry_renewal(&self) -> bool {
         let mut state = self.0.state.lock().expect("session state");
@@ -828,53 +452,6 @@ impl OneDriveConnector {
                 ),
             ],
         })
-    }
-}
-
-fn callback_outcome(
-    record: &Continuation,
-    callback: &str,
-    now: u64,
-) -> Result<Result<String, AuthorizationError>, AuthorizationError> {
-    if record.expires_at <= now {
-        return Err(AuthorizationError::Expired);
-    }
-    if callback.len() > 8192 {
-        return Err(AuthorizationError::InvalidCallback);
-    }
-    let callback = url::Url::parse(callback)
-        .map_err(|_| AuthorizationError::InvalidCallback)?;
-    let mut base = callback.clone();
-    base.set_query(None);
-    base.set_fragment(None);
-    if base.as_str() != record.redirect || callback.fragment().is_some() {
-        return Err(AuthorizationError::InvalidCallback);
-    }
-    let (mut state, mut code, mut error) = (None, None, None);
-    for (name, value) in callback.query_pairs() {
-        let slot = match name.as_ref() {
-            "state" => &mut state,
-            "code" => &mut code,
-            "error" => &mut error,
-            _ => continue,
-        };
-        if slot.replace(value.into_owned()).is_some() {
-            return Err(AuthorizationError::InvalidCallback);
-        }
-    }
-    if state.as_deref() != Some(record.state.as_str()) {
-        return Err(AuthorizationError::InvalidCallback);
-    }
-    match (code, error.as_deref()) {
-        (Some(code), None) if !code.is_empty() => Ok(Ok(code)),
-        (None, Some(error)) if !error.is_empty() => Ok(Err(match error {
-            "access_denied" => AuthorizationError::Declined,
-            "temporarily_unavailable" | "server_error" => {
-                AuthorizationError::Temporary
-            }
-            _ => AuthorizationError::Setup,
-        })),
-        _ => Err(AuthorizationError::InvalidCallback),
     }
 }
 
@@ -974,46 +551,6 @@ impl StorageConnector for OneDriveConnector {
 }
 
 #[async_trait::async_trait(?Send)]
-impl RedirectAuthorizationFlow for OneDriveConnector {
-    async fn begin_redirect(
-        &self,
-        redirect: &str,
-    ) -> Result<RedirectAuthorization, AuthorizationError> {
-        self.begin_redirect(redirect).await
-    }
-    fn resume_redirect(
-        &self,
-        record: &str,
-    ) -> Result<AuthorizationAttempt, AuthorizationError> {
-        self.resume_redirect(record)
-    }
-    fn claim_redirect(
-        &self,
-        callback: &str,
-    ) -> Result<
-        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
-        AuthorizationError,
-    > {
-        self.claim_redirect(callback)
-    }
-}
-
-#[async_trait::async_trait(?Send)]
-impl DeviceAuthorizationFlow for OneDriveConnector {
-    async fn begin_device(
-        &self,
-    ) -> Result<DeviceAuthorization, AuthorizationError> {
-        self.begin_device().await
-    }
-    async fn poll_device(
-        &self,
-        attempt: AuthorizationAttempt,
-    ) -> Result<(), AuthorizationError> {
-        self.poll_device(attempt).await
-    }
-}
-
-#[async_trait::async_trait(?Send)]
 impl Authorization for OneDriveConnector {
     fn device(&self) -> Option<&dyn DeviceAuthorizationFlow> {
         Some(self)
@@ -1041,5 +578,314 @@ impl Authorization for OneDriveConnector {
     }
     async fn wait_for_update(&self, after_generation: u64) -> u64 {
         self.wait_for_update(after_generation).await
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{AuthorizationError, with_runtime};
+    use crate::domain::{Storage, StoragePath};
+    use crate::storages::onedrive::test_utils::{
+        config, connector, credential_field, snapshot, token,
+    };
+    use crate::test_utils::mocks::FakeOAuthRuntime;
+    use futures::FutureExt;
+    use serde_json::json;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn update_waiter_only_resolves_for_a_newer_generation() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let owner = connector(&fake);
+        let mut waiting = Box::pin(owner.wait_for_update(1));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        fake.push_json(200, token("first-access", None));
+        owner
+            .request_credentials(Some(0))
+            .await
+            .expect("first rotation");
+        assert!(waiting.as_mut().now_or_never().is_none());
+        fake.push_json(200, token("second-access", None));
+        owner
+            .request_credentials(Some(1))
+            .await
+            .expect("second rotation");
+        assert_eq!(waiting.await, 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn opaque_unknown_expiry_access_only_credentials_need_no_refresh() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let mut config = config();
+        config.refresh_token = None;
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
+        for _ in 0..3 {
+            assert_eq!(
+                &*owner
+                    .request_credentials(None)
+                    .await
+                    .expect("opaque access")
+                    .token,
+                "opaque-old-access"
+            );
+        }
+        assert!(fake.requests().is_empty());
+        assert_eq!(
+            owner.request_credentials(Some(0)).await.err(),
+            Some(AuthorizationError::SignInRequired)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn access_only_token_remains_usable_until_actual_expiry() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let mut config = config();
+        config.refresh_token = None;
+        config.token_expiry_buffer_secs = None;
+        config.expires_at = Some(1030);
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
+        assert_eq!(
+            &*owner
+                .request_credentials(None)
+                .await
+                .expect("still valid")
+                .token,
+            "opaque-old-access"
+        );
+        fake.advance(30);
+        assert_eq!(
+            owner.request_credentials(None).await.err(),
+            Some(AuthorizationError::SignInRequired)
+        );
+        assert!(fake.requests().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn multiple_connections_share_one_refresh_and_preserve_omitted_refresh_token()
+     {
+        let fake = FakeOAuthRuntime::new(1000);
+        let mut config = config();
+        config.expires_at = Some(999);
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
+        let first = owner.connect().expect("first connection");
+        let second = owner.connect().expect("second connection");
+        fake.push_json(200, token("rotated-access", None));
+        fake.push_json(200, json!({"value":[]}));
+        fake.push_json(200, json!({"value":[]}));
+        let (left, right) = futures::join!(
+            first.read_dir(StoragePath::root()),
+            second.read_dir(StoragePath::root())
+        );
+        assert!(left.is_ok() && right.is_ok());
+        assert_eq!(
+            fake.requests()
+                .iter()
+                .filter(|request| request.method == "POST")
+                .count(),
+            1
+        );
+        assert_eq!(snapshot(&owner)["refresh_token"], "old-refresh");
+        assert_eq!(snapshot(&owner)["credential_generation"], 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_refresh_failure_is_shared_and_not_replayed() {
+        for (response, expected) in [
+            (
+                json!({"error":"temporarily_unavailable"}),
+                AuthorizationError::Temporary,
+            ),
+            (
+                json!({"error":"invalid_grant"}),
+                AuthorizationError::SignInRequired,
+            ),
+            (json!({"error":"invalid_client"}), AuthorizationError::Setup),
+        ] {
+            let fake = FakeOAuthRuntime::new(1000);
+            let mut config = config();
+            config.expires_at = Some(999);
+            let owner = with_runtime(config, "record".into(), fake.runtime())
+                .expect("session");
+            fake.push_json(400, response);
+            let (left, right) = futures::join!(
+                owner.request_credentials(None),
+                owner.request_credentials(None)
+            );
+            assert_eq!(left.err(), Some(expected));
+            assert_eq!(right.err(), Some(expected));
+            assert_eq!(
+                owner.request_credentials(None).await.err(),
+                Some(expected)
+            );
+            assert_eq!(fake.requests().len(), 1);
+            assert!(owner.credential_snapshot(0).is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancelled_waiter_does_not_lose_completed_rotation_or_other_connection()
+     {
+        let fake = FakeOAuthRuntime::new(1000);
+        let mut config = config();
+        config.expires_at = Some(999);
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
+        let response = fake.defer_response();
+        let mut waiter = Box::pin(owner.request_credentials(None));
+        assert!(waiter.as_mut().now_or_never().is_none());
+        drop(waiter);
+        tokio::task::yield_now().await;
+        response
+            .send(
+                oauth2::http::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(
+                        serde_json::to_vec(&token(
+                            "new-access",
+                            Some("replacement-refresh"),
+                        ))
+                        .expect("response"),
+                    )
+                    .expect("response"),
+            )
+            .expect("refresh still owns response");
+        let credential =
+            owner.request_credentials(None).await.expect("other waiter");
+        assert_eq!(&*credential.token, "new-access");
+        assert_eq!(snapshot(&owner)["refresh_token"], "replacement-refresh");
+        assert_eq!(fake.requests().len(), 1);
+    }
+
+    #[test]
+    fn runtime_shutdown_marks_abandoned_worker_as_retryable() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let mut config = config();
+        config.expires_at = Some(999);
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
+        let _response = fake.defer_response();
+        let worker_owner = owner.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(async {
+                let mut waiter =
+                    Box::pin(worker_owner.request_credentials(None));
+                assert!(waiter.as_mut().now_or_never().is_none());
+                drop(waiter);
+                tokio::task::yield_now().await;
+            });
+        })
+        .join()
+        .expect("runtime thread");
+        assert_eq!(owner.status().outcome, Some(AuthorizationError::Temporary));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            assert_eq!(
+                owner.request_credentials(None).await.err(),
+                Some(AuthorizationError::Temporary)
+            );
+            assert_eq!(fake.requests().len(), 1);
+            assert!(owner.retry_renewal());
+            fake.push_json(200, token("new", None));
+            assert!(owner.request_credentials(None).await.is_ok());
+            assert_eq!(fake.requests().len(), 2);
+        });
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn abandoned_failed_refresh_is_published_and_requires_explicit_retry()
+    {
+        let fake = FakeOAuthRuntime::new(1000);
+        let mut config = config();
+        config.expires_at = Some(999);
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
+        let response = fake.defer_response();
+        let mut waiter = Box::pin(owner.request_credentials(None));
+        assert!(waiter.as_mut().now_or_never().is_none());
+        drop(waiter);
+        tokio::task::yield_now().await;
+        response
+            .send(
+                oauth2::http::Response::builder()
+                    .status(503)
+                    .header("content-type", "application/json")
+                    .body(br#"{"error":"temporarily_unavailable"}"#.to_vec())
+                    .expect("response"),
+            )
+            .expect("worker");
+        tokio::task::yield_now().await;
+        assert_eq!(owner.status().outcome, Some(AuthorizationError::Temporary));
+        assert_eq!(
+            owner.request_credentials(None).await.err(),
+            Some(AuthorizationError::Temporary)
+        );
+        assert_eq!(fake.requests().len(), 1);
+        assert!(owner.retry_renewal());
+        fake.push_json(200, token("new", None));
+        assert!(owner.request_credentials(None).await.is_ok());
+        assert_eq!(fake.requests().len(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn snapshots_are_non_consuming_and_other_connectors_remain_independent()
+     {
+        let fake = FakeOAuthRuntime::new(1000);
+        let owner = connector(&fake);
+        let copy = connector(&fake);
+        fake.push_json(200, token("first-access", Some("first-refresh")));
+        owner
+            .request_credentials(Some(0))
+            .await
+            .expect("first rotation");
+        let first = owner.credential_snapshot(0).expect("first snapshot");
+        assert_eq!(first.generation, 1);
+        assert_eq!(
+            owner
+                .credential_snapshot(0)
+                .expect("same snapshot")
+                .generation,
+            1
+        );
+        assert!(owner.credential_snapshot(1).is_none());
+
+        fake.push_json(200, token("second-access", Some("second-refresh")));
+        owner
+            .request_credentials(Some(1))
+            .await
+            .expect("second rotation");
+        let second = owner.credential_snapshot(1).expect("second snapshot");
+        assert_eq!(second.generation, 2);
+        assert_eq!(
+            credential_field(&first, &["access_token"]),
+            Some(&json!("first-access"))
+        );
+        assert_eq!(
+            credential_field(&second, &["access_token"]),
+            Some(&json!("second-access"))
+        );
+        assert_eq!(
+            &*owner.request_credentials(None).await.expect("usable").token,
+            "second-access"
+        );
+        assert_eq!(
+            &*copy
+                .request_credentials(None)
+                .await
+                .expect("independent copy")
+                .token,
+            "opaque-old-access"
+        );
+        assert!(copy.credential_snapshot(0).is_none());
+        assert_eq!(fake.requests().len(), 2);
     }
 }
