@@ -100,9 +100,9 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
 
         let expected = expected_file_names(&file, &public_items);
         let actual_file_name = file.file_name().unwrap_or_default().to_string_lossy();
-        let platform_base = actual_file_name
-            .strip_suffix("_unix.rs")
-            .or_else(|| actual_file_name.strip_suffix("_windows.rs"));
+        let platform_base = ["_unix.rs", "_windows.rs", "_linux.rs", "_macos.rs"]
+            .into_iter()
+            .find_map(|suffix| actual_file_name.strip_suffix(suffix));
         if !expected.iter().any(|name| {
             name == &actual_file_name
                 || platform_base.is_some_and(|base| name.strip_suffix(".rs") == Some(base))
@@ -494,21 +494,21 @@ fn accepts_module_name_that_matches_public_function() {
 
 #[test]
 fn platform_suffix_still_requires_a_matching_export() {
-    let temp_dir = tempfile::tempdir().expect("temporary directory");
-    for name in [
-        "open_config_file_unix.rs",
-        "open_config_file_windows.rs",
-        "unrelated_windows.rs",
-    ] {
-        fs::write(temp_dir.path().join(name), "pub fn open_config_file() {}")
-            .expect("write module");
+    for platform in ["unix", "windows", "linux", "macos"] {
+        let temp_dir = tempfile::tempdir().expect("temporary directory");
+        let matching = format!("open_config_file_{platform}.rs");
+        let unrelated = format!("unrelated_{platform}.rs");
+        for name in [&matching, &unrelated] {
+            fs::write(temp_dir.path().join(name), "pub fn open_config_file() {}")
+                .expect("write module");
+        }
+
+        let issues = validate_module_names(temp_dir.path())
+            .expect("validate module names");
+
+        assert_eq!(issues.len(), 1, "{platform}: {issues:?}");
+        assert!(issues[0].contains(&unrelated));
     }
-
-    let issues = validate_module_names(temp_dir.path())
-        .expect("validate module names");
-
-    assert_eq!(issues.len(), 1);
-    assert!(issues[0].contains("unrelated_windows.rs"));
 }
 
 #[test]
