@@ -169,7 +169,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                     || is_wasm(&predicate)
             }
             "crates/anymount/src/drivers/adapters.rs" => {
-                if is_wasm(&predicate) {
+                if is_wasm(&predicate) || is_not_wasm(&predicate) {
                     return true;
                 }
                 let Meta::List(list) = &predicate else {
@@ -188,10 +188,14 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                                 })
                         })
             }
+            "crates/anymount/src/drivers/adapters/local/native_file_write/file_permissions.rs" => {
+                is_native_file_platform(&predicate)
+            }
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
-            "crates/anymount/src/storages/local.rs"
+            "crates/anymount/src/drivers/adapters/local.rs"
+            | "crates/anymount/src/drivers/adapters/local/native_file_write.rs"
             | "crates/anymount/src/config_repositories/config_dir.rs"
             | "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
@@ -223,6 +227,23 @@ fn is_wasm(meta: &Meta) -> bool {
     has_value(meta, "target_arch", "wasm32")
 }
 
+fn is_native_file_platform(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(path) => path.is_ident("windows") || path.is_ident("unix"),
+        Meta::List(list)
+            if list.path.is_ident("any") || list.path.is_ident("not") =>
+        {
+            Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .is_ok_and(|args| {
+                    !args.is_empty() && args.iter().all(is_native_file_platform)
+                })
+        }
+        _ => has_value(meta, "target_os", "linux")
+            || has_value(meta, "target_os", "macos"),
+    }
+}
+
 fn is_not_wasm(meta: &Meta) -> bool {
     matches!(meta, Meta::List(list) if list.path.is_ident("not") && syn::parse2::<Meta>(list.tokens.clone()).is_ok_and(|inner| is_wasm(&inner)))
 }
@@ -246,6 +267,23 @@ fn sparse_file_fixture_allows_only_windows_setup() {
     assert_eq!(
         check_source(path, "fn f() { #[cfg(unix)] {} }").unwrap(),
         1
+    );
+}
+
+#[test]
+fn native_write_permissions_allow_only_filesystem_platform_selection() {
+    let source = r#"
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))] fn unsupported() {}
+        #[cfg(not(windows))] fn unix_publish() {}
+        #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
+    "#;
+    let path = Path::new(
+        "crates/anymount/src/drivers/adapters/local/native_file_write/file_permissions.rs",
+    );
+    assert_eq!(check_source(path, source).unwrap(), 1);
+    assert_eq!(
+        check_source(Path::new("crates/anymount/src/drivers/adapters/local.rs"), source).unwrap(),
+        3
     );
 }
 
@@ -323,6 +361,7 @@ fn accepts_only_explicit_exceptions() {
             adapters,
             r#"
                 #[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;
+                #[cfg(not(target_arch = "wasm32"))] mod local;
                 #[cfg(target_arch = "wasm32")] mod js_storage;
                 #[cfg(target_arch = "wasm32")] pub use js_storage::JsStorage;
             "#,
@@ -348,7 +387,7 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/storages/local.rs"),
+            Path::new("crates/anymount/src/drivers/adapters/local.rs"),
             "fn f() { #[cfg(unix)] {} #[cfg(windows)] {} }"
         )
         .unwrap(),

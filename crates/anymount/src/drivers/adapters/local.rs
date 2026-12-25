@@ -1,3 +1,5 @@
+mod native_file_write;
+
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -5,7 +7,8 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
 use crate::domain::{
-    DirEntry, ReadDirError, ReadFileAtError, Storage, StoragePath,
+    DirEntry, ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
+    StoragePath, WriteFileSession,
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
@@ -209,6 +212,17 @@ impl Storage for LocalStorage {
             offset += bytes.len() as u64;
         }
         Ok(offset - range.start)
+    }
+
+    async fn start_write_file(
+        &self,
+        path: StoragePath,
+    ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
+        native_file_write::start(
+            self.root.as_ref().map_err(root_io_error),
+            path,
+        )
+        .await
     }
 }
 
@@ -466,6 +480,292 @@ mod tests {
             )
             .await
             .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn writes_create_nested_files_and_replace_shorter_or_empty() {
+        let dir = TempDir::new().expect("temporary directory");
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).expect("nested directory");
+        let file = nested.join("note");
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+        let path = storage_path("nested/note");
+
+        let mut session =
+            storage.start_write_file(path.clone()).await.expect("start");
+        session
+            .write_all(b"original")
+            .await
+            .expect("stage contents");
+        assert_eq!(
+            std::fs::metadata(&file)
+                .expect_err("not yet published")
+                .kind(),
+            std::io::ErrorKind::NotFound,
+        );
+        session.finish().await.expect("publish");
+        assert_eq!(std::fs::read(&file).expect("read new file"), b"original");
+
+        let mut session =
+            storage.start_write_file(path.clone()).await.expect("start");
+        session.write_all(b"new").await.expect("stage replacement");
+        session.flush().await.expect("flush");
+        assert_eq!(
+            std::fs::read(&file).expect("read after flush"),
+            b"original"
+        );
+        session.close().await.expect("close");
+        assert_eq!(
+            std::fs::read(&file).expect("read after close"),
+            b"original"
+        );
+        assert!(session.write_all(b"extra").await.is_err());
+        session.finish().await.expect("publish after close");
+        assert_eq!(std::fs::read(&file).expect("read replacement"), b"new");
+
+        let mut empty = storage.start_write_file(path).await.expect("start");
+        empty.finish().await.expect("publish empty replacement");
+        assert!(
+            std::fs::read(&file)
+                .expect("read empty replacement")
+                .is_empty()
+        );
+
+        session.finish().await.expect("finish is idempotent");
+        assert!(
+            std::fs::read(&file)
+                .expect("read after repeated finish")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn canceled_finish_resumes_the_original_commit() {
+        use futures::FutureExt;
+
+        let dir = TempDir::new().expect("temporary directory");
+        let file = dir.path().join("note");
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+        let mut session = storage
+            .start_write_file(storage_path("note"))
+            .await
+            .expect("start");
+
+        session.write_all(b"new").await.expect("stage contents");
+        session.close().await.expect("seal input");
+        assert!(session.finish().now_or_never().is_none());
+        assert!(session.abort().await.is_err());
+        session.finish().await.expect("resume original finish");
+        assert_eq!(std::fs::read(file).expect("committed file"), b"new");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn writes_stream_more_than_one_mib() {
+        let dir = TempDir::new().expect("temporary directory");
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+        let mut session = storage
+            .start_write_file(storage_path("large"))
+            .await
+            .expect("start");
+
+        const CHUNK_SIZE: usize = 512 * 1024;
+        let mut chunk = vec![0; CHUNK_SIZE];
+        for byte in [1, 2, 3] {
+            chunk.fill(byte);
+            session.write_all(&chunk).await.expect("write chunk");
+        }
+        session.finish().await.expect("publish");
+        let output =
+            std::fs::read(dir.path().join("large")).expect("read large file");
+        assert_eq!(output.len(), 3 * CHUNK_SIZE);
+        for (chunk, byte) in output.chunks_exact(CHUNK_SIZE).zip([1, 2, 3]) {
+            assert!(chunk.iter().all(|&value| value == byte));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn abort_and_drop_preserve_existing_file() {
+        use futures::FutureExt;
+
+        let dir = TempDir::new().expect("temporary directory");
+        let file = dir.path().join("note");
+        std::fs::write(&file, b"old").expect("write old file");
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+        let path = storage_path("note");
+
+        let mut session =
+            storage.start_write_file(path.clone()).await.expect("start");
+        session.write_all(b"aborted").await.expect("write");
+        assert!(session.abort().now_or_never().is_none());
+        assert!(session.finish().await.is_err());
+        session.abort().await.expect("resume cleanup");
+        session.abort().await.expect("abort is idempotent");
+        assert_eq!(std::fs::read(&file).expect("read after abort"), b"old");
+        let entries = std::fs::read_dir(dir.path())
+            .expect("list after abort")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("entries after abort");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path(), file);
+
+        let mut session = storage.start_write_file(path).await.expect("start");
+        session.write_all(b"dropped").await.expect("write");
+        drop(session);
+        assert_eq!(std::fs::read(&file).expect("read after drop"), b"old");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn write_start_reports_invalid_root_parent_and_target() {
+        let dir = TempDir::new().expect("temporary directory");
+        std::fs::write(dir.path().join("file"), b"data").expect("write file");
+        std::fs::create_dir(dir.path().join("directory"))
+            .expect("create directory");
+        let missing_root = LocalStorage::new(dir.path().join("missing-root"));
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+
+        assert!(matches!(
+            missing_root.start_write_file(storage_path("note")).await,
+            Err(StartWriteFileError::NotFound)
+        ));
+        assert!(matches!(
+            storage.start_write_file(storage_path("file/note")).await,
+            Err(StartWriteFileError::NotADirectory)
+        ));
+        assert!(matches!(
+            storage.start_write_file(storage_path("missing/note")).await,
+            Err(StartWriteFileError::NotFound)
+        ));
+        assert!(matches!(
+            storage.start_write_file(storage_path("directory")).await,
+            Err(StartWriteFileError::NotAFile)
+        ));
+        assert!(matches!(
+            storage.start_write_file(StoragePath::root()).await,
+            Err(StartWriteFileError::NotAFile)
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn finish_fails_if_staged_target_becomes_a_directory() {
+        let dir = TempDir::new().expect("temporary directory");
+        let target = dir.path().join("note");
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+        let mut session = storage
+            .start_write_file(storage_path("note"))
+            .await
+            .expect("start");
+        session.write_all(b"staged").await.expect("write");
+        std::fs::create_dir(&target).expect("create directory at target");
+        let marker = target.join("marker");
+        std::fs::write(&marker, b"keep").expect("write directory marker");
+
+        assert!(session.finish().await.is_err());
+        drop(session);
+        assert_eq!(
+            std::fs::read(marker).expect("directory marker survives"),
+            b"keep"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn writes_reject_symlinks_outside_root() {
+        use std::os::unix::fs::symlink;
+
+        let root = TempDir::new().expect("storage root");
+        let outside = TempDir::new().expect("outside directory");
+        let secret = outside.path().join("secret");
+        std::fs::write(&secret, b"secret").expect("write outside file");
+        let file_link = root.path().join("outside-file");
+        symlink(&secret, &file_link).expect("file symlink");
+        symlink(outside.path(), root.path().join("outside-dir"))
+            .expect("directory symlink");
+        let storage = LocalStorage::new(root.path().to_path_buf());
+
+        for path in ["outside-dir/secret", "outside-file"] {
+            assert!(matches!(
+                storage.start_write_file(storage_path(path)).await,
+                Err(StartWriteFileError::PermissionDenied)
+            ));
+        }
+        assert_eq!(
+            std::fs::read_link(file_link).expect("file symlink survives"),
+            secret
+        );
+        assert_eq!(
+            std::fs::read(secret).expect("outside file survives"),
+            b"secret"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn finish_rejects_a_directory_replaced_after_staging() {
+        let root = TempDir::new().expect("storage root");
+        let parent = root.path().join("notes");
+        let moved = root.path().join("moved");
+        std::fs::create_dir(&parent).expect("target directory");
+        let storage = LocalStorage::new(root.path().to_path_buf());
+        let mut session = storage
+            .start_write_file(storage_path("notes/note"))
+            .await
+            .expect("start");
+        session.write_all(b"staged").await.expect("write");
+
+        std::fs::rename(&parent, &moved).expect("move directory");
+        std::fs::create_dir(&parent).expect("replace directory");
+        assert!(matches!(
+            session.finish().await,
+            Err(crate::WriteFileError::PermissionDenied)
+        ));
+        assert!(!parent.join("note").exists());
+        assert!(!moved.join("note").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn replacement_preserves_unix_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("temporary directory");
+        let file = dir.path().join("note");
+        std::fs::write(&file, b"old").expect("write old file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o751))
+            .expect("set mode");
+        let storage = LocalStorage::new(dir.path().to_path_buf());
+        let mut session = storage
+            .start_write_file(storage_path("note"))
+            .await
+            .expect("start");
+        session.write_all(b"new").await.expect("write");
+        session.finish().await.expect("publish");
+
+        assert_eq!(std::fs::read(&file).expect("read replacement"), b"new");
+        let permissions =
+            std::fs::metadata(&file).expect("read mode").permissions();
+        assert_eq!(permissions.mode() & 0o777, 0o751);
+
+        std::fs::set_permissions(
+            &file,
+            std::fs::Permissions::from_mode(0o4751),
+        )
+        .expect("set privileged mode");
+        let mut session = storage
+            .start_write_file(storage_path("note"))
+            .await
+            .expect("start");
+        session
+            .write_all(b"do not replace")
+            .await
+            .expect("stage contents");
+        assert!(matches!(
+            session.finish().await,
+            Err(crate::WriteFileError::PermissionDenied)
+        ));
+        assert_eq!(
+            std::fs::read(&file).expect("privileged file unchanged"),
+            b"new"
         );
     }
 

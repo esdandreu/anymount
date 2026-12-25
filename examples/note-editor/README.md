@@ -43,8 +43,8 @@ The browser driver does not provide FUSE, Windows Cloud Filter, arbitrary
 filesystem access, cloud-provider access, or encryption. Browser and native
 providers implement the same asynchronous `Storage` interface. Reads are bounded
 ranges; the note editor collects them into a whole file, and writes replace the
-whole file. Parent directories must already exist. The current native providers
-support reads; writes are not yet implemented.
+whole file. Parent directories must already exist. Native filesystem mounts
+expose reads only.
 
 The shared `Driver`, `Mount`, and `Storage` traits allow non-`Send`
 implementations and futures, including single-threaded browser handles. Native
