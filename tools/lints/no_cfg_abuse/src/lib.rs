@@ -146,9 +146,12 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/lib.rs"
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
+            "crates/anymount/src/storages/local.rs"
+            | "crates/anymount/src/test_utils/mocks/mod.rs" => {
+                is_wasm(&predicate) || is_not_wasm(&predicate)
+            }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
-            "crates/anymount/src/drivers/adapters/oauth_runtime.rs"
-            | "crates/anymount/src/storages/local.rs" => {
+            "crates/anymount/src/drivers/adapters/oauth_runtime.rs" => {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/src/storages/onedrive.rs"
@@ -193,9 +196,6 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                                     has_value(meta, "feature", "fuse")
                                 })
                         })
-            }
-            "crates/anymount/src/test_utils/mocks/mod.rs" => {
-                is_not_wasm(&predicate)
             }
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
@@ -312,6 +312,8 @@ fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
     let local = Path::new("crates/anymount/src/storages/local.rs");
     assert_eq!(check_source(local, source).unwrap(), 1);
     assert_eq!(check_source(local, "#[cfg(unix)] mod unix;").unwrap(), 1);
+    let mocks = Path::new("crates/anymount/src/test_utils/mocks/mod.rs");
+    assert_eq!(check_source(mocks, source).unwrap(), 1);
 }
 
 #[test]

@@ -1,11 +1,17 @@
+#[cfg(target_arch = "wasm32")]
+mod browser_local_driver;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_local_driver;
 
+#[cfg(target_arch = "wasm32")]
+pub use browser_local_driver::BrowserStorageConfig;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_local_driver::{DEFAULT_LOCAL_CHUNK_SIZE, LocalDirEntry};
 
 #[cfg(target_arch = "wasm32")]
-use crate::drivers::browser::FileSystemAccessStorage as LocalDriver;
+use crate::domain::StorageAccess;
+#[cfg(target_arch = "wasm32")]
+use browser_local_driver::BrowserLocalDriver as LocalDriver;
 #[cfg(not(target_arch = "wasm32"))]
 use native_local_driver::NativeLocalDriver as LocalDriver;
 
@@ -41,8 +47,8 @@ impl LocalStorage {
 #[async_trait::async_trait(?Send)]
 impl Storage for LocalStorage {
     #[cfg(target_arch = "wasm32")]
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        self.driver.as_any()
+    fn access(&self) -> Option<&dyn StorageAccess> {
+        Some(&self.driver)
     }
 
     async fn read_dir(
