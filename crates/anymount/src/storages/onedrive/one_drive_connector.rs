@@ -192,34 +192,41 @@ impl fmt::Debug for OneDriveConnector {
             .finish_non_exhaustive()
     }
 }
+
+/// Creates an independent connector using the supplied runtime.
+///
+/// # Errors
+///
+/// Rejects unsupported resource endpoints and mismatched grant bindings.
+pub fn with_runtime(
+    config: OneDriveConfig,
+    identity: String,
+    runtime: OAuthRuntime,
+) -> Result<OneDriveConnector, AuthorizationError> {
+    config.validate()?;
+    let request_token = config.access_token.as_deref().map(Arc::from);
+    Ok(OneDriveConnector(Arc::new(Session {
+        identity,
+        runtime,
+        initial_generation: config.credential_generation,
+        state: Mutex::new(State {
+            config,
+            request_token,
+            refresh: None,
+            refresh_failure: None,
+            epoch: 0,
+            attempt: None,
+            consumed: HashMap::new(),
+            waiters: Vec::new(),
+        }),
+    })))
+}
+
+pub fn runtime(connector: &OneDriveConnector) -> &OAuthRuntime {
+    &connector.0.runtime
+}
+
 impl OneDriveConnector {
-    /// Creates an independent connector using the supplied runtime.
-    ///
-    /// # Errors
-    /// Rejects unsupported resource endpoints and mismatched grant bindings.
-    pub(in crate::storages::onedrive) fn with_runtime(
-        config: OneDriveConfig,
-        identity: String,
-        runtime: OAuthRuntime,
-    ) -> Result<Self, AuthorizationError> {
-        config.validate()?;
-        let request_token = config.access_token.as_deref().map(Arc::from);
-        Ok(Self(Arc::new(Session {
-            identity,
-            runtime,
-            initial_generation: config.credential_generation,
-            state: Mutex::new(State {
-                config,
-                request_token,
-                refresh: None,
-                refresh_failure: None,
-                epoch: 0,
-                attempt: None,
-                consumed: HashMap::new(),
-                waiters: Vec::new(),
-            }),
-        })))
-    }
     /// Creates a storage handle without network I/O or sign-in.
     ///
     /// # Errors
@@ -253,9 +260,6 @@ impl OneDriveConnector {
             generation: state.config.credential_generation,
             outcome,
         }
-    }
-    pub(in crate::storages::onedrive) fn runtime(&self) -> &OAuthRuntime {
-        &self.0.runtime
     }
 
     /// Returns the host-owned configuration identity, not a token identifier.

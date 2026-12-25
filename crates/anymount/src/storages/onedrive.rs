@@ -83,7 +83,7 @@ impl OneDriveConfig {
         self,
         identity: String,
     ) -> Result<OneDriveConnector, AuthorizationError> {
-        OneDriveConnector::with_runtime(
+        one_drive_connector::with_runtime(
             self,
             identity,
             runtime::OAuthRuntime::new()?,
@@ -221,7 +221,9 @@ impl OneDriveStorage {
             .header("Authorization", format!("Bearer {token}"))
             .body(Vec::new())
             .map_err(|_| AuthorizationError::Setup)?;
-        self.connector.runtime().request(request).await
+        one_drive_connector::runtime(&self.connector)
+            .request(request)
+            .await
     }
     async fn download(
         &self,
@@ -234,7 +236,9 @@ impl OneDriveStorage {
             .header("Range", range)
             .body(Vec::new())
             .map_err(|_| AuthorizationError::Setup)?;
-        self.connector.runtime().download(request).await
+        one_drive_connector::runtime(&self.connector)
+            .download(request)
+            .await
     }
     async fn directory_page(
         &self,
