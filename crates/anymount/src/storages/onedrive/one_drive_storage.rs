@@ -1,8 +1,11 @@
-use super::{OneDriveConfig, OneDriveConnector, one_drive_connector};
+use super::{
+    OneDriveConfig, OneDriveConnector, one_drive_connector,
+    one_drive_write_session::OneDriveWriteSession,
+};
 use crate::{
     domain::{
         AuthorizationError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
-        Storage, StoragePath,
+        StartWriteFileError, Storage, StoragePath, WriteFileSession,
     },
     drivers::oauth_runtime as runtime,
 };
@@ -446,20 +449,43 @@ impl Storage for OneDriveStorage {
         }
         Ok(offset - range.start)
     }
+
+    async fn start_write_file(
+        &self,
+        path: StoragePath,
+    ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
+        if path.as_path().as_os_str().is_empty() {
+            return Err(StartWriteFileError::NotAFile);
+        }
+        if path
+            .as_path()
+            .iter()
+            .any(|name| name.to_str().is_none_or(|name| name.contains('\\')))
+        {
+            return Err(StartWriteFileError::Failed {
+                message: "invalid OneDrive file path".into(),
+            });
+        }
+        let mut url = self.item_url(&path);
+        url.push_str("/content");
+        Ok(Box::new(OneDriveWriteSession::new(&self.connector, url)))
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        AuthorizationError, ReadDirError, ReadFileAtError, Storage, StoragePath,
+        AuthorizationError, ReadDirError, ReadFileAtError, StartWriteFileError,
+        Storage, StoragePath,
     };
+    use crate::domain::{Authorization, WriteFileError};
     use crate::storages::onedrive::one_drive_connector::with_runtime;
     use crate::storages::onedrive::test_utils::{
         config, connector, snapshot, token,
     };
     use crate::test_utils::mocks::FakeOAuthRuntime;
     use crate::test_utils::mocks::FakeWriter;
-    use futures::StreamExt;
+    use futures::{FutureExt, StreamExt, io::AsyncWriteExt};
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -979,5 +1005,214 @@ mod tests {
             assert_eq!(writer.flat_bytes(), b"23");
             assert_eq!((writer.flushes, writer.closes), (0, 0));
         }
+    }
+
+    fn note_path() -> StoragePath {
+        StoragePath::try_from(PathBuf::from("Notes/Jan 1.txt"))
+            .expect("note path")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_creates_and_replaces_only_on_finish() {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let mut config = config();
+        config.root = PathBuf::from("My Files");
+        let storage = with_runtime(config, "drive".into(), fake.runtime())
+            .expect("connector")
+            .connect()
+            .expect("storage");
+        assert!(matches!(
+            storage.start_write_file(StoragePath::root()).await,
+            Err(StartWriteFileError::NotAFile)
+        ));
+
+        for (index, (status, contents)) in [
+            (201, &[0, 127, 255][..]),
+            (200, b"x".as_slice()),
+            (200, b"".as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut session =
+                storage.start_write_file(note_path()).await.expect("start");
+            let (first, rest) = contents.split_at(contents.len().min(1));
+            session.write_all(first).await.expect("stage first chunk");
+            session.flush().await.expect("flush staged bytes");
+            session
+                .write_all(rest)
+                .await
+                .expect("stage remaining bytes");
+            session.close().await.expect("seal input");
+            assert!(session.write(b"late").await.is_err());
+            assert_eq!(fake.requests().len(), index);
+
+            fake.push_json(status, json!({"size": contents.len()}));
+            session.finish().await.expect("upload");
+            session.finish().await.expect("repeated finish");
+            assert!(session.abort().await.is_err());
+            let requests = fake.requests();
+            assert_eq!(requests.len(), index + 1);
+            let upload = &requests[index];
+            assert_eq!(upload.method, "PUT");
+            assert_eq!(
+                upload.url,
+                "https://graph.microsoft.com/v1.0/me/drive/root:/My%20Files/Notes/Jan%201.txt:/content"
+            );
+            assert_eq!(upload.body, contents);
+            assert!(upload.headers.iter().any(|(name, value)| {
+                name == "authorization" && value == "Bearer opaque-old-access"
+            }));
+            assert!(upload.headers.iter().any(|(name, value)| {
+                name == "content-type" && value == "text/plain"
+            }));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_discards_aborted_and_oversized_output_without_uploading()
+     {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let storage = connector(&fake).connect().expect("storage");
+        let mut aborted =
+            storage.start_write_file(note_path()).await.expect("start");
+        aborted
+            .write_all(b"previously staged")
+            .await
+            .expect("stage");
+        aborted.abort().await.expect("abort");
+        aborted.abort().await.expect("repeated abort");
+        assert!(aborted.finish().await.is_err());
+
+        let mut oversized =
+            storage.start_write_file(note_path()).await.expect("start");
+        oversized
+            .write_all(&vec![0; 1024 * 1024])
+            .await
+            .expect("exact size limit");
+        let error = oversized
+            .write_all(b"x")
+            .await
+            .expect_err("over size limit");
+        assert!(error.to_string().contains("limited to 1 MiB"));
+        assert!(oversized.flush().await.is_err());
+        assert!(oversized.finish().await.is_err());
+        oversized.abort().await.expect("abort failed staging");
+
+        let mut dropped =
+            storage.start_write_file(note_path()).await.expect("start");
+        dropped.write_all(b"discard on drop").await.expect("stage");
+        drop(dropped);
+        assert!(fake.requests().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_can_abort_while_finish_is_waiting_for_credentials()
+    {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let mut config = config();
+        config.expires_at = Some(999);
+        let owner = with_runtime(config, "drive".into(), fake.runtime())
+            .expect("connector");
+        let storage = owner.connect().expect("storage");
+        let mut session =
+            storage.start_write_file(note_path()).await.expect("start");
+        session
+            .write_all(b"discard before upload")
+            .await
+            .expect("stage");
+        fake.push_json(200, token("renewed-access", None));
+        assert!(session.finish().now_or_never().is_none());
+        session.abort().await.expect("abort before upload starts");
+        Authorization::settle_renewal(&owner).await;
+        assert!(session.finish().await.is_err());
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "POST");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_resumes_the_same_upload_after_finish_is_dropped() {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let storage = connector(&fake).connect().expect("storage");
+        let mut session =
+            storage.start_write_file(note_path()).await.expect("start");
+        session.write_all(b"pending upload").await.expect("stage");
+        let response = fake.defer_response();
+        assert!(session.finish().now_or_never().is_none());
+        assert_eq!(fake.requests().len(), 1);
+        assert!(session.abort().await.is_err());
+        assert!(session.write(b"late").await.is_err());
+        response
+            .send(oauth2::http::Response::new(Vec::new()))
+            .expect("reply");
+        session.finish().await.expect("resume finish");
+        assert_eq!(fake.requests().len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_reports_rejection_and_never_replays_an_unconfirmed_upload()
+     {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let storage = connector(&fake).connect().expect("storage");
+        for status in [403, 404, 503] {
+            let mut session =
+                storage.start_write_file(note_path()).await.expect("start");
+            fake.push_body(status, b"secret provider response".to_vec());
+            let error = session.finish().await.expect_err("upload rejected");
+            assert!(match status {
+                403 => matches!(error, WriteFileError::PermissionDenied),
+                404 => matches!(error, WriteFileError::NotFound),
+                _ => matches!(error, WriteFileError::Unavailable { .. }),
+            });
+            assert!(!error.to_string().contains("secret provider response"));
+        }
+
+        let mut session =
+            storage.start_write_file(note_path()).await.expect("start");
+        session.write_all(b"do not replay").await.expect("stage");
+        fake.push_error(AuthorizationError::Temporary);
+        let first = session.finish().await.expect_err("upload not confirmed");
+        assert!(matches!(first, WriteFileError::Unavailable { .. }));
+        let second =
+            session.finish().await.expect_err("retained finish result");
+        assert_eq!(first.to_string(), second.to_string());
+        assert_eq!(fake.requests().len(), 4);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_refreshes_after_401_only_for_the_next_explicit_save()
+     {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let storage = connector(&fake).connect().expect("storage");
+        let mut first =
+            storage.start_write_file(note_path()).await.expect("start");
+        first.write_all(b"rejected data").await.expect("stage");
+        fake.push_json(401, json!({}));
+        fake.push_json(200, token("renewed-access", None));
+        assert!(matches!(
+            first.finish().await,
+            Err(WriteFileError::Unavailable { .. })
+        ));
+        assert_eq!(
+            fake.requests()
+                .iter()
+                .map(|request| request.method.as_str())
+                .collect::<Vec<_>>(),
+            ["PUT", "POST"]
+        );
+
+        let mut second = storage
+            .start_write_file(note_path())
+            .await
+            .expect("start fresh save");
+        second.write_all(b"explicit save").await.expect("stage");
+        fake.push_json(200, json!({}));
+        second.finish().await.expect("upload with renewed grant");
+        let requests = fake.requests();
+        assert_eq!(requests[2].body, b"explicit save");
+        assert!(requests[2].headers.iter().any(|(name, value)| {
+            name == "authorization" && value == "Bearer renewed-access"
+        }));
     }
 }

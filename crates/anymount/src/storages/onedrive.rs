@@ -2,6 +2,7 @@
 
 mod one_drive_connector;
 mod one_drive_storage;
+mod one_drive_write_session;
 
 pub use one_drive_connector::{
     OneDriveConnector, OneDriveStatus, RequestCredential,
