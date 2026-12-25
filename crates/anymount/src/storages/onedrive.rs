@@ -1,28 +1,23 @@
 //! Implements OneDrive storage and authorization.
 
 mod one_drive_connector;
+mod one_drive_storage;
+mod one_drive_write_session;
+
 pub use one_drive_connector::{
     OneDriveConnector, OneDriveStatus, RequestCredential,
 };
+pub use one_drive_storage::{OneDriveDirEntry, OneDriveStorage};
 
 use crate::{
     domain::{
-        AuthorizationError, ConnectStorageError, DirEntry, DirStream,
-        ReadDirError, ReadFileAtError, Storage, StorageConfig,
-        StorageConnector, StoragePath,
+        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+        StorageConnector,
     },
     drivers::oauth_runtime as runtime,
 };
-use futures::{
-    StreamExt,
-    io::{AsyncWrite, AsyncWriteExt},
-};
 use serde::{Deserialize, Serialize};
-use std::{
-    fmt,
-    path::{Component, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fmt, path::PathBuf};
 
 const DEFAULT_TOKEN_EXPIRY_BUFFER_SECS: u64 = 60;
 
@@ -149,433 +144,106 @@ impl StorageConnector for FailedOneDriveConnector {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct OneDriveStorage {
-    root: String,
-    endpoint: String,
-    connector: OneDriveConnector,
-}
-impl OneDriveStorage {
-    fn new(config: &OneDriveConfig, connector: OneDriveConnector) -> Self {
-        let mut root = String::new();
-        for name in config.root.to_string_lossy().split(['/', '\\']) {
-            if !matches!(name, "" | "." | "..") {
-                root.push('/');
-                root.push_str(&urlencoding::encode(name));
-            }
-        }
-        Self {
-            root,
-            endpoint: config.endpoint.trim_end_matches('/').into(),
-            connector,
-        }
-    }
-    fn item_url(&self, path: &StoragePath) -> String {
-        let mut url = format!("{}/me/drive/root", self.endpoint);
-        if self.root.is_empty() && path.as_path().as_os_str().is_empty() {
-            return url;
-        }
-        url.push(':');
-        url.push_str(&self.root);
-        for component in path.as_path().components() {
-            if let Component::Normal(name) = component {
-                url.push('/');
-                url.push_str(&urlencoding::encode(&name.to_string_lossy()));
-            }
-        }
-        url.push(':');
-        url
-    }
-    async fn graph_get(
-        &self,
-        url: &str,
-    ) -> Result<oauth2::HttpResponse, AuthorizationError> {
-        let credential = self.connector.request_credentials(None).await?;
-        let response = self
-            .get_graph_metadata(url, credential.token.as_ref())
-            .await?;
-        if response.status() != 401 {
-            return Ok(response);
-        }
-        let credential = self
-            .connector
-            .request_credentials(Some(credential.generation))
-            .await?;
-        let response = self
-            .get_graph_metadata(url, credential.token.as_ref())
-            .await?;
-        if response.status() == 401 {
-            self.connector.reject_credentials(credential.generation);
-            return Err(AuthorizationError::SignInRequired);
-        }
-        Ok(response)
-    }
-    async fn get_graph_metadata(
-        &self,
-        url: &str,
-        token: &str,
-    ) -> Result<oauth2::HttpResponse, AuthorizationError> {
-        let request = oauth2::http::Request::builder()
-            .uri(url)
-            .method("GET")
-            .header("Authorization", format!("Bearer {token}"))
-            .body(Vec::new())
-            .map_err(|_| AuthorizationError::Setup)?;
-        one_drive_connector::runtime(&self.connector)
-            .request(request)
-            .await
-    }
-    async fn download(
-        &self,
-        url: &str,
-        range: &str,
-    ) -> Result<runtime::DownloadResponse, AuthorizationError> {
-        let request = oauth2::http::Request::builder()
-            .uri(url)
-            .method("GET")
-            .header("Range", range)
-            .body(Vec::new())
-            .map_err(|_| AuthorizationError::Setup)?;
-        one_drive_connector::runtime(&self.connector)
-            .download(request)
-            .await
-    }
-    async fn directory_page(
-        &self,
-        url: &str,
-    ) -> Result<GraphChildrenResponse, ReadDirError> {
-        let response = self.graph_get(url).await?;
-        if response.status() != 200 {
-            return Err(read_dir_status(response.status().as_u16()));
-        }
-        serde_json::from_slice(response.body()).map_err(|_| {
-            ReadDirError::Unknown {
-                message: "invalid OneDrive directory metadata".into(),
-            }
-        })
-    }
-
-    async fn download_url(
-        &self,
-        path: &StoragePath,
-    ) -> Result<String, ReadFileAtError> {
-        let metadata = self.graph_get(&self.item_url(path)).await?;
-        if metadata.status() != 200 {
-            return Err(read_status(metadata.status().as_u16()));
-        }
-        let metadata: DownloadMetadata =
-            serde_json::from_slice(metadata.body()).map_err(|_| {
-                ReadFileAtError::Unknown {
-                    message: "OneDrive download URL unavailable".into(),
-                }
-            })?;
-        safe_download_url(&metadata.download_url)?;
-        Ok(metadata.download_url)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GraphDriveItem {
-    name: String,
-    size: Option<u64>,
-    folder: Option<serde_json::Value>,
-    last_modified_date_time: Option<String>,
-}
-#[derive(Deserialize)]
-struct GraphChildrenResponse {
-    value: Vec<GraphDriveItem>,
-    #[serde(rename = "@odata.nextLink")]
-    next_link: Option<String>,
-}
-#[derive(Deserialize)]
-struct DownloadMetadata {
-    #[serde(rename = "@microsoft.graph.downloadUrl")]
-    download_url: String,
-}
-
-#[derive(Debug)]
-pub struct OneDriveDirEntry {
-    file_name: String,
-    is_dir: bool,
-    size: u64,
-    accessed: SystemTime,
-}
-impl DirEntry for OneDriveDirEntry {
-    fn file_name(&self) -> String {
-        self.file_name.clone()
-    }
-    fn is_dir(&self) -> bool {
-        self.is_dir
-    }
-    fn size(&self) -> Option<u64> {
-        Some(self.size)
-    }
-    fn accessed(&self) -> Option<SystemTime> {
-        Some(self.accessed)
-    }
-}
-fn read_dir_status(status: u16) -> ReadDirError {
-    match status {
-        401 => AuthorizationError::SignInRequired.into(),
-        403 => ReadDirError::PermissionDenied,
-        404 => ReadDirError::NotFound,
-        429 | 500..=599 => AuthorizationError::Temporary.into(),
-        _ => ReadDirError::Unknown {
-            message: "OneDrive directory response failed".into(),
-        },
-    }
-}
-fn read_status(status: u16) -> ReadFileAtError {
-    match status {
-        401 => AuthorizationError::SignInRequired.into(),
-        403 => ReadFileAtError::PermissionDenied,
-        404 => ReadFileAtError::NotFound,
-        416 => ReadFileAtError::RangeNotSatisfiable,
-        429 | 500..=599 => AuthorizationError::Temporary.into(),
-        _ => ReadFileAtError::Unknown {
-            message: format!(
-                "OneDrive download response failed (HTTP {status})"
-            ),
-        },
-    }
-}
-fn safe_download_url(value: &str) -> Result<(), AuthorizationError> {
-    let url = url::Url::parse(value).map_err(|_| AuthorizationError::Setup)?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(AuthorizationError::Setup);
-    }
-    Ok(())
-}
-
-fn content_range(
-    headers: &oauth2::http::HeaderMap,
-) -> Result<Option<&str>, ReadFileAtError> {
-    let mut values =
-        headers.get_all(oauth2::http::header::CONTENT_RANGE).iter();
-    let Some(value) = values.next() else {
-        return Ok(None);
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_utils {
+    use super::{
+        OneDriveConfig, OneDriveConnector, one_drive_connector::with_runtime,
     };
-    value
-        .to_str()
-        .ok()
-        .and_then(|value| value.split_once(' '))
-        .filter(|(unit, _)| {
-            unit.eq_ignore_ascii_case("bytes") && values.next().is_none()
-        })
-        .map(|(_, range)| Some(range))
-        .ok_or_else(invalid_content_range)
-}
+    use crate::domain::CredentialUpdate;
+    use crate::test_utils::mocks::FakeOAuthRuntime;
+    use serde_json::json;
 
-fn range_number(value: &str) -> Option<u64> {
-    if !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
+    pub fn config() -> OneDriveConfig {
+        serde_json::from_value(json!({
+            "root":"", "endpoint":"https://graph.microsoft.com/v1.0",
+            "client_id":"test-public-client", "access_token":"opaque-old-access",
+            "refresh_token":"old-refresh", "token_expiry_buffer_secs":0
+        }))
+        .expect("OneDrive configuration")
     }
-    value.parse().ok()
-}
 
-fn partial_range(
-    value: &str,
-    start: u64,
-    end: u64,
-) -> Option<(u64, Option<u64>)> {
-    let (interval, total) = value.split_once('/')?;
-    let (first, last) = interval.split_once('-')?;
-    let last = range_number(last)?;
-    if range_number(first)? != start || last < start || last >= end {
-        return None;
+    pub fn connector(fake: &FakeOAuthRuntime) -> OneDriveConnector {
+        with_runtime(config(), "record-one".into(), fake.runtime())
+            .expect("session")
     }
-    let total = if total == "*" {
-        None
-    } else {
-        let total = range_number(total)?;
-        if last >= total {
-            return None;
+
+    pub fn token(access: &str, refresh: Option<&str>) -> serde_json::Value {
+        let mut value = json!({"access_token":access,"token_type":"Bearer","expires_in":3600,"scope":"Files.ReadWrite"});
+        if let Some(refresh) = refresh {
+            value["refresh_token"] = json!(refresh);
         }
-        Some(total)
-    };
-    Some((last + 1 - start, total))
-}
-
-fn invalid_content_range() -> ReadFileAtError {
-    ReadFileAtError::Unknown {
-        message: "invalid OneDrive Content-Range".into(),
+        value
     }
-}
 
-#[async_trait::async_trait(?Send)]
-impl Storage for OneDriveStorage {
-    async fn read_dir(
-        &self,
-        path: StoragePath,
-    ) -> Result<DirStream, ReadDirError> {
-        let first = self
-            .directory_page(&format!("{}/children", self.item_url(&path)))
-            .await?;
-        let storage = self.clone();
-        let stream = futures::stream::unfold(
-            (
-                storage,
-                first.next_link,
-                std::collections::VecDeque::from(first.value),
-            ),
-            |(storage, mut next, mut entries)| async move {
-                loop {
-                    if let Some(item) = entries.pop_front() {
-                        let accessed = item
-                            .last_modified_date_time
-                            .as_deref()
-                            .and_then(|text| {
-                                chrono::DateTime::parse_from_rfc3339(text).ok()
-                            })
-                            .map(SystemTime::from)
-                            .unwrap_or(UNIX_EPOCH);
-                        let entry: Box<dyn DirEntry> =
-                            Box::new(OneDriveDirEntry {
-                                file_name: item.name,
-                                is_dir: item.folder.is_some(),
-                                size: item.size.unwrap_or(0),
-                                accessed,
-                            });
-                        return Some((Ok(entry), (storage, next, entries)));
-                    }
-                    let url = next.take()?;
-                    if !url.starts_with(&format!("{}/", storage.endpoint)) {
-                        return Some((
-                            Err(AuthorizationError::Setup.into()),
-                            (storage, None, entries),
-                        ));
-                    }
-                    match storage.directory_page(&url).await {
-                        Ok(page) => {
-                            next = page.next_link;
-                            entries = page.value.into();
-                        }
-                        Err(error) => {
-                            return Some((
-                                Err(error),
-                                (storage, None, entries),
-                            ));
-                        }
-                    }
-                }
-            },
-        );
-        Ok(Box::pin(stream))
-    }
-    async fn read_file_at(
-        &self,
-        path: StoragePath,
-        writer: &mut (dyn AsyncWrite + Unpin),
-        range: std::ops::Range<u64>,
-    ) -> Result<u64, ReadFileAtError> {
-        if range.start > range.end {
-            return Err(ReadFileAtError::RangeNotSatisfiable);
-        }
-        if range.is_empty() {
-            return Ok(0);
-        }
-        let mut download_url = self.download_url(&path).await?;
-        let mut refreshed_url = false;
-        let mut offset = range.start;
-        while offset < range.end {
-            let end = offset
-                + (range.end - offset)
-                    .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64);
-            let header = format!("bytes={offset}-{}", end - 1);
-            let mut response = self.download(&download_url, &header).await?;
-            if matches!(response.status().as_u16(), 401 | 403) && !refreshed_url
-            {
-                refreshed_url = true;
-                download_url = self.download_url(&path).await?;
-                response = self.download(&download_url, &header).await?;
-            }
-            let status = response.status().as_u16();
-            if status == 401 {
-                return Err(ReadFileAtError::Unknown {
-                    message: "OneDrive download URL rejected (HTTP 401)".into(),
-                });
-            }
-            if status == 416 {
-                if let Some(value) = content_range(response.headers())?
-                    && !value
-                        .strip_prefix("*/")
-                        .and_then(range_number)
-                        .is_some_and(|total| offset >= total)
-                {
-                    return Err(ReadFileAtError::RangeNotSatisfiable);
-                }
-                break;
-            }
-            if status != 200 && status != 206 {
-                return Err(read_status(status));
-            }
-            if status == 200 && offset != 0 {
-                return Err(ReadFileAtError::Unknown {
-                    message: "server ignored range request".into(),
-                });
-            }
-            if status == 200 {
-                let mut body = response.into_body();
-                let mut remaining = range.end;
-                while remaining > 0 {
-                    let Some(chunk) = body.next().await else {
-                        break;
-                    };
-                    let chunk = chunk?;
-                    let count = chunk
-                        .len()
-                        .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-                    for part in chunk[..count]
-                        .chunks(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE)
-                    {
-                        writer
-                            .write_all(part)
-                            .await
-                            .map_err(ReadFileAtError::Write)?;
-                    }
-                    offset += count as u64;
-                    remaining -= count as u64;
-                }
-                break;
-            }
-            let value = content_range(response.headers())?.ok_or_else(|| ReadFileAtError::Unknown {
-                message: "OneDrive partial response is missing an exposed Content-Range header".into(),
-            })?;
-            let (length, total) = partial_range(value, offset, end)
-                .ok_or_else(invalid_content_range)?;
-            let limit = length as usize;
-            let mut body = response.into_body();
-            let mut bytes = Vec::with_capacity(limit);
-            while let Some(chunk) = body.next().await {
-                let chunk = chunk?;
-                if chunk.len() > limit - bytes.len() {
-                    return Err(ReadFileAtError::Unknown {
-                        message: "download exceeded requested range".into(),
-                    });
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            if bytes.len() != limit {
-                return Err(invalid_content_range());
-            }
-            writer
-                .write_all(&bytes)
-                .await
-                .map_err(ReadFileAtError::Write)?;
-            offset += bytes.len() as u64;
-            if total == Some(offset) {
-                break;
+    pub fn snapshot(connector: &OneDriveConnector) -> serde_json::Value {
+        let update =
+            connector.credential_snapshot(0).expect("credential update");
+        let mut snapshot = json!({});
+        for field in update.fields {
+            if let Some(value) = field.value {
+                let target = field
+                    .path
+                    .iter()
+                    .fold(&mut snapshot, |current, key| &mut current[*key]);
+                *target = value;
             }
         }
-        Ok(offset - range.start)
+        snapshot
+    }
+
+    pub fn credential_field<'a>(
+        update: &'a CredentialUpdate,
+        path: &[&str],
+    ) -> Option<&'a serde_json::Value> {
+        update
+            .fields
+            .iter()
+            .find(|field| field.path == path)
+            .expect("credential field")
+            .value
+            .as_ref()
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+mod tests {
+    use super::{
+        OneDriveConfig,
+        one_drive_connector::with_runtime,
+        test_utils::{config, connector},
+    };
+    use crate::domain::AuthorizationError;
+    use crate::test_utils::mocks::FakeOAuthRuntime;
+    use serde_json::json;
+
+    #[test]
+    fn configuration_requires_an_explicit_client_id() {
+        assert!(
+            serde_json::from_value::<OneDriveConfig>(json!({
+                "refresh_token": "test-token"
+            }))
+            .is_err()
+        );
+        let mut config = config();
+        config.client_id = " ".into();
+        assert!(matches!(
+            config.into_connector("drive".into()),
+            Err(AuthorizationError::Setup)
+        ));
+    }
+
+    #[test]
+    fn configuration_binding_and_debug_are_safe() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let connector = connector(&fake);
+        let rendered = format!("{:?} {:?}", config(), connector);
+        assert!(!rendered.contains("opaque-old-access"));
+        assert!(!rendered.contains("old-refresh"));
+        let mut malicious = config();
+        malicious.endpoint = "https://evil.example/v1.0".into();
+        assert!(matches!(
+            with_runtime(malicious, "copy".into(), fake.runtime()),
+            Err(AuthorizationError::Setup)
+        ));
+    }
+}
