@@ -150,7 +150,12 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/drivers/adapters/oauth_runtime.rs" => {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
-            "crates/anymount/src/storages/onedrive.rs" => {
+            "crates/anymount/src/storages/onedrive.rs"
+            | "crates/anymount/src/storages/onedrive/one_drive_storage.rs"
+            | "crates/anymount/src/storages/onedrive/one_drive_connector.rs"
+            | "crates/anymount/src/storages/onedrive/one_drive_connector/device_authorization.rs"
+            | "crates/anymount/src/storages/onedrive/one_drive_connector/redirect_authorization.rs" =>
+            {
                 let Meta::List(list) = &predicate else {
                     return false;
                 };
@@ -187,6 +192,9 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                                     has_value(meta, "feature", "fuse")
                                 })
                         })
+            }
+            "crates/anymount/src/test_utils/mocks/mod.rs" => {
+                is_not_wasm(&predicate)
             }
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
@@ -258,7 +266,7 @@ fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
     let source = r#"
         #[cfg(target_arch = "wasm32")] mod browser;
         #[cfg(not(target_arch = "wasm32"))] mod native;
-        #[cfg(all(test, not(target_arch = "wasm32")))] mod tests;
+        #[cfg(all(test, not(target_arch = "wasm32")))] mod tests {}
     "#;
     assert_eq!(check_source(driver, source).unwrap(), 1);
     assert_eq!(check_source(provider, source).unwrap(), 2);
