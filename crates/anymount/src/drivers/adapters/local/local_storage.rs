@@ -1,3 +1,4 @@
+#[path = "native_file_write/start.rs"]
 mod native_file_write;
 
 use std::path::PathBuf;

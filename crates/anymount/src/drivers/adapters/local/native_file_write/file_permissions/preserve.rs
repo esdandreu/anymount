@@ -8,10 +8,13 @@ use cap_std::fs::{Dir, OpenOptions};
 use cap_std::fs::OpenOptionsExt;
 
 #[cfg(target_os = "linux")]
+#[path = "linux/preserve.rs"]
 mod linux;
 #[cfg(target_os = "macos")]
+#[path = "macos/preserve.rs"]
 mod macos;
 #[cfg(windows)]
+#[path = "windows/preserve.rs"]
 mod windows;
 
 /// Creates write options for a new staging file.

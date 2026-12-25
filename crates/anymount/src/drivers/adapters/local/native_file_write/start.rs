@@ -1,3 +1,4 @@
+#[path = "file_permissions/preserve.rs"]
 mod file_permissions;
 
 use crate::domain::{
