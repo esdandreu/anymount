@@ -3,7 +3,9 @@ mod redirect_authorization;
 
 use super::{
     DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, GrantBinding, OneDriveConfig,
-    OneDriveStorage, connect_error, one_drive_storage,
+    OneDriveStorage, connect_error,
+    oauth_runtime::{OAuthRuntime, RuntimeFuture},
+    one_drive_storage,
 };
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
@@ -11,7 +13,6 @@ use crate::domain::{
     DeviceAuthorizationFlow, RedirectAuthorizationFlow, Storage,
     StorageConnector,
 };
-use crate::drivers::oauth_runtime::{OAuthRuntime, RuntimeFuture};
 use futures::{FutureExt, channel::oneshot, future::Shared};
 use oauth2::{
     AuthUrl, ClientId, DeviceAuthorizationUrl, RefreshToken, RequestTokenError,
