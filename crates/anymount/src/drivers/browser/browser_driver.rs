@@ -19,6 +19,7 @@ use crate::domain::{
     StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
     WriteFileSession,
 };
+use crate::storages::LocalStorage;
 use async_trait::async_trait;
 use futures::{
     StreamExt,
@@ -319,6 +320,7 @@ impl Mount for BrowserMount {
 }
 
 /// Stores files in a browser-authorized directory.
+#[derive(Clone)]
 pub struct FileSystemAccessStorage {
     handle: JsValue,
 }
@@ -616,14 +618,14 @@ impl StorageConfig for BrowserStorageConfig {
 #[async_trait(?Send)]
 impl StorageConnector for BrowserStorageConfig {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        Ok(Box::new(self.pick_directory().await?))
+        Ok(Box::new(LocalStorage::from_directory_handle(
+            self.pick_directory().await?,
+        )))
     }
 }
 
 impl BrowserStorageConfig {
-    async fn pick_directory(
-        &self,
-    ) -> Result<FileSystemAccessStorage, ConnectStorageError> {
+    async fn pick_directory(&self) -> Result<JsValue, ConnectStorageError> {
         let options = Object::new();
         Reflect::set(
             &options,
@@ -634,7 +636,7 @@ impl BrowserStorageConfig {
             kind: self.kind(),
             message: js_message(&error),
         })?;
-        let handle = call_async(
+        call_async(
             &js_sys::global(),
             "showDirectoryPicker",
             &Array::of1(&options),
@@ -643,8 +645,7 @@ impl BrowserStorageConfig {
         .map_err(|error| ConnectStorageError::Failed {
             kind: self.kind(),
             message: js_message(&error),
-        })?;
-        Ok(FileSystemAccessStorage::new(handle))
+        })
     }
 }
 

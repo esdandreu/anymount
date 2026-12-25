@@ -1,11 +1,12 @@
 use super::{
     BrowserDriver, BrowserMount, BrowserStorageConfig, BrowserWorkspace,
-    ConnectPermissionError, FileSystemAccessStorage,
+    ConnectPermissionError,
 };
 use crate::domain::{
     Mount, MountError, StartWriteFileError, Storage, StoragePath,
     WriteFileError,
 };
+use crate::storages::LocalStorage;
 use futures::io::AsyncWriteExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -38,7 +39,7 @@ impl BrowserDriverApi {
         path: String,
     ) -> Result<(), JsValue> {
         let path = PathBuf::from(path);
-        let provider =
+        let handle =
             BrowserStorageConfig
                 .pick_directory()
                 .await
@@ -51,12 +52,11 @@ impl BrowserDriverApi {
                         .to_string(),
                     )
                 })?;
-        let handle = provider.handle.clone();
         let previous = self.driver.mounts.borrow().get(&name).cloned();
         let mount = self.driver.register(
             name.clone(),
             path,
-            Rc::new(provider),
+            Rc::new(LocalStorage::from_directory_handle(handle.clone())),
             Some(handle),
         );
         if let Err(error) = mount.connect().await {
@@ -81,7 +81,7 @@ impl BrowserDriverApi {
         handle: JsValue,
     ) -> Result<bool, JsValue> {
         let storage: Rc<dyn Storage> =
-            Rc::new(FileSystemAccessStorage::new(handle.clone()));
+            Rc::new(LocalStorage::from_directory_handle(handle.clone()));
         let workspace = BrowserWorkspace::new(storage, Some(handle));
         let mount = BrowserMount {
             name: name.clone(),

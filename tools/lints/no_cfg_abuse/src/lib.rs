@@ -147,7 +147,8 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
-            "crates/anymount/src/drivers/adapters/oauth_runtime.rs" => {
+            "crates/anymount/src/drivers/adapters/oauth_runtime.rs"
+            | "crates/anymount/src/storages/local.rs" => {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/src/storages/onedrive.rs"
@@ -199,11 +200,11 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
-            "crates/anymount/src/drivers/adapters/local/native_file_write/file_permissions/preserve.rs" => {
+            "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs" => {
                 is_native_file_platform(&predicate)
             }
-            "crates/anymount/src/drivers/adapters/local/local_storage.rs"
-            | "crates/anymount/src/drivers/adapters/local/native_file_write/start.rs"
+            "crates/anymount/src/storages/local/native_local_driver.rs"
+            | "crates/anymount/src/storages/local/native_file_write/start.rs"
             | "crates/anymount/src/config_repositories/config_dir.rs"
             | "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
@@ -286,11 +287,11 @@ fn native_write_permissions_allow_only_filesystem_platform_selection() {
         #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
     "#;
     let path = Path::new(
-        "crates/anymount/src/drivers/adapters/local/native_file_write/file_permissions/preserve.rs",
+        "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs",
     );
     assert_eq!(check_source(path, source).unwrap(), 1);
     assert_eq!(
-        check_source(Path::new("crates/anymount/src/drivers/adapters/local/local_storage.rs"), source).unwrap(),
+        check_source(Path::new("crates/anymount/src/storages/local/native_local_driver.rs"), source).unwrap(),
         3
     );
 }
@@ -308,6 +309,9 @@ fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
     "#;
     assert_eq!(check_source(driver, source).unwrap(), 1);
     assert_eq!(check_source(provider, source).unwrap(), 2);
+    let local = Path::new("crates/anymount/src/storages/local.rs");
+    assert_eq!(check_source(local, source).unwrap(), 1);
+    assert_eq!(check_source(local, "#[cfg(unix)] mod unix;").unwrap(), 1);
 }
 
 #[test]
@@ -395,7 +399,7 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/drivers/adapters/local/local_storage.rs"),
+            Path::new("crates/anymount/src/storages/local/native_local_driver.rs"),
             "fn f() { #[cfg(unix)] {} #[cfg(windows)] {} }"
         )
         .unwrap(),
