@@ -1,17 +1,21 @@
 # no_pub_crate
 
-Forbids `pub(crate)` visibility. Prefer private items and expose them through
-the module structure that needs access.
+Forbids `pub(crate)` and `pub(in crate...)` visibility. Keep items private or
+make them public through the module structure that needs access.
 
 ## Why is this bad?
 
-`pub(crate)` makes an item visible throughout the crate, which can bypass the
-module boundaries used to control access.
+Crate-root visibility restrictions tie access to a module path. Private modules
+can limit access without imposing that restriction on individual items.
 
 ## Example
 
 ```rust
 pub(crate) fn hidden() {}
+
+mod drivers {
+    pub(in crate::drivers) mod adapter {}
+}
 ```
 
 This triggers `no_pub_crate`.

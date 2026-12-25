@@ -1,4 +1,4 @@
-mod adapters;
+pub mod adapters;
 mod get_default_driver_config;
 mod init_driver;
 

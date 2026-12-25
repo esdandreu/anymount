@@ -1,7 +1,7 @@
 #[path = "fake_oauth_runtime.rs"]
 mod fake_oauth_runtime;
 
-use super::*;
+use super::{one_drive_connector::with_runtime, *};
 use crate::domain::{Authorization, AuthorizationError, CredentialUpdate};
 use crate::test_utils::mocks::FakeWriter;
 use fake_oauth_runtime::FakeOAuthRuntime;
@@ -17,12 +17,8 @@ fn config() -> OneDriveConfig {
     .expect("OneDrive configuration")
 }
 fn connector(fake: &FakeOAuthRuntime) -> OneDriveConnector {
-    OneDriveConnector::with_runtime(
-        config(),
-        "record-one".into(),
-        fake.runtime(),
-    )
-    .expect("session")
+    with_runtime(config(), "record-one".into(), fake.runtime())
+        .expect("session")
 }
 fn token(access: &str, refresh: Option<&str>) -> serde_json::Value {
     let mut value = json!({"access_token":access,"token_type":"Bearer","expires_in":3600,"scope":"Files.ReadWrite"});
@@ -136,11 +132,7 @@ fn configuration_binding_and_debug_are_safe() {
     let mut malicious = config();
     malicious.endpoint = "https://evil.example/v1.0".into();
     assert!(matches!(
-        OneDriveConnector::with_runtime(
-            malicious,
-            "copy".into(),
-            fake.runtime()
-        ),
+        with_runtime(malicious, "copy".into(), fake.runtime()),
         Err(AuthorizationError::Setup)
     ));
 }
@@ -260,12 +252,8 @@ async fn callbacks_reject_mismatch_expiry_cancel_supersession_and_wrong_identity
         .begin_redirect("https://app.example/callback")
         .await
         .expect("begin");
-    let copy = OneDriveConnector::with_runtime(
-        config(),
-        "other-record".into(),
-        fake.runtime(),
-    )
-    .expect("copy");
+    let copy = with_runtime(config(), "other-record".into(), fake.runtime())
+        .expect("copy");
     assert_eq!(
         copy.redirect()
             .expect("redirect capability")
@@ -600,12 +588,8 @@ async fn opaque_unknown_expiry_access_only_credentials_need_no_refresh() {
     let fake = FakeOAuthRuntime::new(1000);
     let mut config = config();
     config.refresh_token = None;
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner =
+        with_runtime(config, "record".into(), fake.runtime()).expect("session");
     for _ in 0..3 {
         assert_eq!(
             &*owner
@@ -630,12 +614,8 @@ async fn access_only_token_remains_usable_until_actual_expiry() {
     config.refresh_token = None;
     config.token_expiry_buffer_secs = None;
     config.expires_at = Some(1030);
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner =
+        with_runtime(config, "record".into(), fake.runtime()).expect("session");
     assert_eq!(
         &*owner
             .request_credentials(None)
@@ -658,12 +638,8 @@ async fn multiple_connections_share_one_refresh_and_preserve_omitted_refresh_tok
     let fake = FakeOAuthRuntime::new(1000);
     let mut config = config();
     config.expires_at = Some(999);
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner =
+        with_runtime(config, "record".into(), fake.runtime()).expect("session");
     let first = owner.connect().expect("first connection");
     let second = owner.connect().expect("second connection");
     fake.push_json(200, token("rotated-access", None));
@@ -701,12 +677,8 @@ async fn concurrent_refresh_failure_is_shared_and_not_replayed() {
         let fake = FakeOAuthRuntime::new(1000);
         let mut config = config();
         config.expires_at = Some(999);
-        let owner = OneDriveConnector::with_runtime(
-            config,
-            "record".into(),
-            fake.runtime(),
-        )
-        .expect("session");
+        let owner = with_runtime(config, "record".into(), fake.runtime())
+            .expect("session");
         fake.push_json(400, response);
         let (left, right) = futures::join!(
             owner.request_credentials(None),
@@ -726,12 +698,8 @@ async fn cancelled_waiter_does_not_lose_completed_rotation_or_other_connection()
     let fake = FakeOAuthRuntime::new(1000);
     let mut config = config();
     config.expires_at = Some(999);
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner =
+        with_runtime(config, "record".into(), fake.runtime()).expect("session");
     let response = fake.defer_response();
     let mut waiter = Box::pin(owner.request_credentials(None));
     assert!(waiter.as_mut().now_or_never().is_none());
@@ -764,12 +732,8 @@ fn runtime_shutdown_marks_abandoned_worker_as_retryable() {
     let fake = FakeOAuthRuntime::new(1000);
     let mut config = config();
     config.expires_at = Some(999);
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner =
+        with_runtime(config, "record".into(), fake.runtime()).expect("session");
     let _response = fake.defer_response();
     let worker_owner = owner.clone();
     std::thread::spawn(move || {
@@ -809,12 +773,8 @@ async fn abandoned_failed_refresh_is_published_and_requires_explicit_retry() {
     let fake = FakeOAuthRuntime::new(1000);
     let mut config = config();
     config.expires_at = Some(999);
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner =
+        with_runtime(config, "record".into(), fake.runtime()).expect("session");
     let response = fake.defer_response();
     let mut waiter = Box::pin(owner.request_credentials(None));
     assert!(waiter.as_mut().now_or_never().is_none());
@@ -970,12 +930,8 @@ async fn directory_normalizes_backslashes_only_in_the_configured_root() {
     let fake = FakeOAuthRuntime::new(1000);
     let mut config = config();
     config.root = PathBuf::from(r"Docs\Reports 2026");
-    let owner = OneDriveConnector::with_runtime(
-        config,
-        "record-one".into(),
-        fake.runtime(),
-    )
-    .expect("session");
+    let owner = with_runtime(config, "record-one".into(), fake.runtime())
+        .expect("session");
     let storage = owner.connect().expect("connect");
     let path = PathBuf::from(r"sub\folder");
     let logical = if std::path::is_separator('\\') {

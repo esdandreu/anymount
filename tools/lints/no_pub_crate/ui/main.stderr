@@ -1,0 +1,22 @@
+error: crate-root restricted visibility is forbidden; use private or public visibility
+  --> $DIR/main.rs:3:1
+   |
+LL | pub(crate) fn crate_visible() {}
+   | ^^^^^^^^^^
+   |
+   = note: `#[deny(no_pub_crate)]` on by default
+
+error: crate-root restricted visibility is forbidden; use private or public visibility
+  --> $DIR/main.rs:4:1
+   |
+LL | pub(in crate) fn explicit_root() {}
+   | ^^^^^^^^^^^^^
+
+error: crate-root restricted visibility is forbidden; use private or public visibility
+  --> $DIR/main.rs:7:5
+   |
+LL |     pub(in /* scope */ crate::drivers) mod blocking_storage {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+

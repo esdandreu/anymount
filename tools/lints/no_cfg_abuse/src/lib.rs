@@ -14,12 +14,14 @@ use std::path::Path;
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Meta, Token, punctuated::Punctuated};
+use syn::{Attribute, ItemUse, Meta, Token, punctuated::Punctuated};
 
 dylint_linting::dylint_library!();
 
 rustc_lint_defs::declare_lint!(pub NO_CFG_ABUSE, Deny, "conditional compilation attributes are restricted");
 rustc_lint_defs::declare_lint_pass!(NoCfgAbuse => [NO_CFG_ABUSE]);
+
+const DRIVERS_ROOT: &str = "crates/anymount/src/drivers.rs";
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
@@ -102,6 +104,21 @@ struct Checker<'a> {
 }
 
 impl<'ast> Visit<'ast> for Checker<'_> {
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        if self.path != Path::new(DRIVERS_ROOT) {
+            visit::visit_item_use(self, item);
+            return;
+        }
+
+        for attr in &item.attrs {
+            if attr.path().is_ident("cfg") {
+                self.count += 1;
+            } else {
+                self.visit_attribute(attr);
+            }
+        }
+    }
+
     fn visit_attribute(&mut self, attr: &'ast Attribute) {
         if !allowed_attribute(self.path, &attr.meta) {
             self.count += 1;
@@ -146,12 +163,15 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                                 && is_not_wasm(&args[1])
                         })
             }
-            "crates/anymount/src/drivers.rs" => {
+            DRIVERS_ROOT => {
                 has_value(&predicate, "target_os", "windows")
                     || has_value(&predicate, "feature", "fuse")
                     || is_wasm(&predicate)
             }
             "crates/anymount/src/drivers/adapters.rs" => {
+                if is_wasm(&predicate) {
+                    return true;
+                }
                 let Meta::List(list) = &predicate else {
                     return false;
                 };
@@ -245,6 +265,34 @@ fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
 }
 
 #[test]
+fn driver_root_allows_platform_modules_but_not_conditional_imports() {
+    let path = Path::new(DRIVERS_ROOT);
+    assert_eq!(
+        check_source(
+            path,
+            r#"
+                #[cfg(target_arch = "wasm32")] pub mod browser;
+                #[cfg(target_os = "windows")] mod windows;
+                #[cfg(feature = "fuse")] mod fuse;
+                use crate::Root;
+                pub use crate::adapters;
+            "#,
+        )
+        .unwrap(),
+        0
+    );
+    for import in [
+        r#"#[cfg(target_arch = "wasm32")] pub use adapters::JsStorage;"#,
+        r#"#[cfg(target_os = "windows")] use windows::WindowsDriver;"#,
+        r#"#[cfg(feature = "fuse")] use fuse::FuseDriver;"#,
+        r#"#[cfg(test)] use crate::test_utils;"#,
+        r#"#[cfg_attr(test, cfg(target_arch = "wasm32"))] use browser::JsStorage;"#,
+    ] {
+        assert_eq!(check_source(path, import).unwrap(), 1, "{import}");
+    }
+}
+
+#[test]
 fn accepts_only_explicit_exceptions() {
     assert_eq!(
         check_source(
@@ -273,7 +321,11 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(
         check_source(
             adapters,
-            r#"#[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;"#,
+            r#"
+                #[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;
+                #[cfg(target_arch = "wasm32")] mod js_storage;
+                #[cfg(target_arch = "wasm32")] pub use js_storage::JsStorage;
+            "#,
         )
         .unwrap(),
         0
@@ -281,10 +333,13 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(
         check_source(
             adapters,
-            r#"#[cfg(any(target_os = "windows", feature = "other"))] mod wrong_union;"#,
+            r#"
+                #[cfg(any(target_os = "windows", feature = "other"))] mod wrong_union;
+                #[cfg(target_arch = "arm")] mod wrong_target;
+            "#,
         )
         .unwrap(),
-        1
+        2
     );
     assert_eq!(check_source(Path::new("other.rs"), "#[cfg(feature = \"fuse\")] mod fuse;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(all(unix, feature = \"fuse\"))] mod fuse; #[cfg(target_arch = \"arm\")] mod other;").unwrap(), 2);
