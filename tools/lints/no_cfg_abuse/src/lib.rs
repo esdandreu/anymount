@@ -258,6 +258,38 @@ fn is_not_wasm(meta: &Meta) -> bool {
 }
 
 #[test]
+fn native_write_permissions_allow_only_filesystem_platform_selection() {
+    let source = r#"
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))] fn unsupported() {}
+        #[cfg(not(windows))] fn unix_publish() {}
+        #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
+    "#;
+    let path = Path::new(
+        "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs",
+    );
+    assert_eq!(check_source(path, source).unwrap(), 1);
+    assert_eq!(
+        check_source(Path::new("crates/anymount/src/storages/local/native_local_driver.rs"), source).unwrap(),
+        3
+    );
+}
+
+#[test]
+fn local_storage_and_shared_mocks_allow_only_wasm_selection() {
+    let source = r#"
+        #[cfg(target_arch = "wasm32")] mod browser;
+        #[cfg(not(target_arch = "wasm32"))] mod native;
+        #[cfg(unix)] mod unix;
+    "#;
+    for file in [
+        "crates/anymount/src/storages/local.rs",
+        "crates/anymount/src/test_utils/mocks/mod.rs",
+    ] {
+        assert_eq!(check_source(Path::new(file), source).unwrap(), 1);
+    }
+}
+
+#[test]
 fn rejects_cfg_even_in_inactive_code() {
     let source = "#[cfg(not(target_arch = \"wasm32\"))] mod native; #[cfg(unix)] fn f() {}";
     assert_eq!(
@@ -280,23 +312,6 @@ fn sparse_file_fixture_allows_only_windows_setup() {
 }
 
 #[test]
-fn native_write_permissions_allow_only_filesystem_platform_selection() {
-    let source = r#"
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))] fn unsupported() {}
-        #[cfg(not(windows))] fn unix_publish() {}
-        #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
-    "#;
-    let path = Path::new(
-        "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs",
-    );
-    assert_eq!(check_source(path, source).unwrap(), 1);
-    assert_eq!(
-        check_source(Path::new("crates/anymount/src/storages/local/native_local_driver.rs"), source).unwrap(),
-        3
-    );
-}
-
-#[test]
 fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
     let driver =
         Path::new("crates/anymount/src/drivers/adapters/oauth_runtime.rs");
@@ -309,11 +324,6 @@ fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
     "#;
     assert_eq!(check_source(driver, source).unwrap(), 1);
     assert_eq!(check_source(provider, source).unwrap(), 2);
-    let local = Path::new("crates/anymount/src/storages/local.rs");
-    assert_eq!(check_source(local, source).unwrap(), 1);
-    assert_eq!(check_source(local, "#[cfg(unix)] mod unix;").unwrap(), 1);
-    let mocks = Path::new("crates/anymount/src/test_utils/mocks/mod.rs");
-    assert_eq!(check_source(mocks, source).unwrap(), 1);
 }
 
 #[test]
