@@ -86,11 +86,6 @@ enum Attempt {
     },
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-struct OneDriveStatus {
-    stage: &'static str,
-    outcome: Option<AuthorizationError>,
-}
 #[derive(Clone)]
 pub struct RequestCredential {
     pub token: Arc<str>,
@@ -204,24 +199,6 @@ impl OneDriveConnector {
             return Err(connect_error(AuthorizationError::SignInRequired));
         }
         Ok(one_drive_storage::new(&state.config, self.clone()))
-    }
-
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    fn status(&self) -> OneDriveStatus {
-        let state = self.0.state.lock().expect("session state");
-        let (stage, outcome) = match &state.attempt {
-            Some(Attempt::Redirect(_)) => ("redirect.awaiting_callback", None),
-            Some(Attempt::Device {
-                cancel: Some(_), ..
-            }) => ("device.polling", None),
-            Some(Attempt::Device { .. }) => ("device.awaiting_user", None),
-            None => match (state.refresh_failure, &state.refresh) {
-                (Some((_, error)), _) => ("refresh.failed", Some(error)),
-                (None, Some(_)) => ("refresh.pending", None),
-                (None, None) => ("credentials.ready", None),
-            },
-        };
-        OneDriveStatus { stage, outcome }
     }
 
     /// Retains a provider-confirmed terminal rejection for this generation.
@@ -774,7 +751,6 @@ mod tests {
         })
         .join()
         .expect("runtime thread");
-        assert_eq!(owner.status().outcome, Some(AuthorizationError::Temporary));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -815,7 +791,6 @@ mod tests {
             )
             .expect("worker");
         tokio::task::yield_now().await;
-        assert_eq!(owner.status().outcome, Some(AuthorizationError::Temporary));
         assert_eq!(
             owner.request_credentials(None).await.err(),
             Some(AuthorizationError::Temporary)

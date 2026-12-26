@@ -208,22 +208,25 @@ mod test {
             let mut session = start_session(&storage).await;
             match failure {
                 "write" => {
-                    state.borrow_mut().fail_write = true;
+                    state.borrow_mut().write_error =
+                        Some(WriteFileError::PermissionDenied);
                     assert!(session.write_all(b"data").await.is_err());
                 }
                 "finish" => {
                     session.write_all(b"data").await.expect("write");
-                    state.borrow_mut().fail_finish = true;
+                    state.borrow_mut().finish_error =
+                        Some(WriteFileError::PermissionDenied);
                     assert!(session.finish().await.is_err());
                 }
                 _ => {
-                    state.borrow_mut().fail_abort = true;
+                    state.borrow_mut().abort_error =
+                        Some(WriteFileError::PermissionDenied);
                     assert!(session.abort().await.is_err());
                 }
             }
             assert!(session.finish().await.is_err());
             assert!(state.borrow().committed.is_none());
-            state.borrow_mut().fail_abort = false;
+            state.borrow_mut().abort_error = None;
             session.abort().await.expect("cleanup");
         }
     }
@@ -267,7 +270,8 @@ mod test {
             ));
             session.write_all(b"body").await.expect("write");
             session.close().await.expect("seal outer input");
-            state.borrow_mut().fail_finish = fail_downstream;
+            state.borrow_mut().finish_error =
+                fail_downstream.then_some(WriteFileError::PermissionDenied);
             let result = session.finish().await;
             assert_eq!(state.borrow().staged, b"body<end><end>");
             if fail_downstream {

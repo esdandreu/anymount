@@ -1,6 +1,10 @@
-import init, { BrowserDriverApi } from "./pkg/anymount_browser.js";
+import init, {
+  BrowserDriverApi,
+  JsStorageConnector,
+  remember_directory_handle,
+} from "./pkg/anymount_browser.js";
 import {
-  DirectoryHandleStore,
+  mountSelectedWorkspace,
   supportsBrowserWorkspace,
 } from "./driver.mjs";
 
@@ -12,17 +16,18 @@ const saveButton = document.querySelector("#save");
 const content = document.querySelector("#content");
 await init();
 const driver = new BrowserDriverApi();
-const handleStore = new DirectoryHandleStore();
+const workspace = "workspace";
+const connector = new JsStorageConnector('{"type":"browser"}', workspace);
 let mount;
 
 function browserMount() {
   return {
-    name: "workspace",
-    isConnected: () => driver.is_connected("workspace"),
-    readText: () => driver.read_text("workspace", "anymount-note.txt"),
+    name: workspace,
+    isConnected: () => driver.is_connected(workspace),
+    readText: () => driver.read_text(workspace, "anymount-note.txt"),
     writeText: (value) =>
-      driver.write_text("workspace", "anymount-note.txt", value),
-    connect: () => driver.connect_workspace("workspace", true),
+      driver.write_text(workspace, "anymount-note.txt", value),
+    connect: () => driver.connect_workspace(workspace, true),
   };
 }
 
@@ -47,11 +52,7 @@ function showError(error) {
 
 workspaceButton.addEventListener("click", async () => {
   try {
-    await driver.mount_workspace("workspace", "workspace");
-    await handleStore.put(
-      "workspace",
-      driver.directory_handle("workspace"),
-    );
+    await mountSelectedWorkspace(driver, connector, workspace, remember_directory_handle);
     setWorkspace(browserMount());
     await loadNote();
   } catch (error) {
@@ -103,15 +104,10 @@ async function restoreWorkspace() {
     return;
   }
   try {
-    const handle = await handleStore.get("workspace");
-    if (!handle) {
-      status.textContent = "Choose a workspace directory to get started.";
-      return;
-    }
     const connected = await driver.restore_workspace(
-      "workspace",
-      "workspace",
-      handle,
+      workspace,
+      workspace,
+      connector,
     );
     const restored = browserMount();
     setWorkspace(restored);
@@ -119,6 +115,10 @@ async function restoreWorkspace() {
       await loadNote();
     }
   } catch (error) {
+    if (error?.name === "SetupError") {
+      status.textContent = "Choose a workspace directory to get started.";
+      return;
+    }
     showError(error);
   }
 }

@@ -1,20 +1,16 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, ReadDirError, ReadFileAtError,
-    RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
-    StoragePath,
+    ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
+    StorageConnector,
 };
-use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
-use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    path::PathBuf,
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
-/// Opens storage and handles optional redirect sign-in for JavaScript.
+/// Configures workspace storage and handles redirect sign-in for JavaScript.
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
@@ -45,30 +41,10 @@ impl JsStorageConnector {
         }
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        Ok(Self {
-            connector: config.create_connector(identity),
-            continuation: RefCell::new(None),
-            redirect_sequence: Cell::new(0),
+        Ok(Self::with_connector(
+            config.create_connector(identity),
             storage_key,
-        })
-    }
-
-    /// Opens a read handle without starting redirect sign-in.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if sign-in is required or the provider cannot open
-    /// storage.
-    pub async fn open(&self) -> Result<JsStorage, JsValue> {
-        let storage = self.connector.connect().await.map_err(|error| {
-            authorization_error(match error {
-                ConnectStorageError::NotAuthenticated { .. } => {
-                    AuthorizationError::SignInRequired
-                }
-                ConnectStorageError::Failed { .. } => AuthorizationError::Setup,
-            })
-        })?;
-        Ok(JsStorage { storage })
+        ))
     }
 
     /// Stores the continuation in this tab and returns the sign-in URL.
@@ -121,14 +97,13 @@ impl JsStorageConnector {
         Ok(redirect.authorization_url)
     }
 
-    /// Completes the current page's redirect and opens a read handle.
+    /// Completes the current page's redirect sign-in.
     ///
     /// # Errors
     ///
-    /// Returns an error if the callback cannot complete or storage cannot open.
-    /// If sign-in succeeded but opening failed, retry `open`.
+    /// Returns an error if the callback cannot complete.
     #[wasm_bindgen(js_name = completeRedirect)]
-    pub async fn complete_redirect(&self) -> Result<JsStorage, JsValue> {
+    pub async fn complete_redirect(&self) -> Result<(), JsValue> {
         let (authorization, flow) = self.redirect_flow()?;
         let callback = location_href()?;
         let record = self.load_continuation()?.ok_or_else(|| {
@@ -161,79 +136,47 @@ impl JsStorageConnector {
         self.call_session_storage("removeItem", None)?;
         clear_result?;
         exchange.await.map_err(authorization_error)?;
-        self.open().await
-    }
-}
-
-/// Exposes direct reads from an opened storage handle to JavaScript.
-#[wasm_bindgen]
-pub struct JsStorage {
-    storage: Box<dyn Storage>,
-}
-
-impl fmt::Debug for JsStorage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("JsStorage").finish_non_exhaustive()
-    }
-}
-
-#[wasm_bindgen]
-impl JsStorage {
-    /// Lists a storage-relative directory as JSON entry records.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if authorization, path validation, or listing fails.
-    #[wasm_bindgen(js_name = readDir)]
-    pub async fn read_dir(&self, path: &str) -> Result<String, JsValue> {
-        let path = storage_path(path)?;
-        let mut stream =
-            self.storage.read_dir(path).await.map_err(read_dir_error)?;
-        let mut entries = Vec::new();
-        while let Some(entry) = stream.next().await {
-            let entry = entry.map_err(read_dir_error)?;
-            entries.push(json!({
-                "name": entry.file_name(),
-                "is_dir": entry.is_dir(),
-                "size": entry.size(),
-            }));
-        }
-        serde_json::to_string(&entries).map_err(|_| {
-            js_error("StorageError", "directory could not be encoded")
-        })
-    }
-
-    /// Reads up to 65,536 bytes into a JavaScript `Uint8Array`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if authorization, path or range validation, or reading
-    /// fails.
-    #[wasm_bindgen(js_name = readFile)]
-    pub async fn read_file(
-        &self,
-        path: &str,
-        offset: u64,
-        length: u32,
-    ) -> Result<Vec<u8>, JsValue> {
-        let path = storage_path(path)?;
-        if u64::from(length) > crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64
-        {
-            return Err(js_error("RangeError", "file range is too large"));
-        }
-        let end = offset
-            .checked_add(u64::from(length))
-            .ok_or_else(|| js_error("RangeError", "invalid file range"))?;
-        let mut writer = Vec::with_capacity(length as usize);
-        self.storage
-            .read_file_at(path, &mut writer, offset..end)
-            .await
-            .map_err(read_file_error)?;
-        Ok(writer)
+        Ok(())
     }
 }
 
 impl JsStorageConnector {
+    /// Opens storage through the configured connector.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sign-in or input is required, or connection fails.
+    pub async fn connect(&self) -> Result<Box<dyn Storage>, JsValue> {
+        self.connector.connect().await.map_err(|error| match error {
+            ConnectStorageError::NotAuthenticated { .. } => {
+                authorization_error(AuthorizationError::SignInRequired)
+            }
+            ConnectStorageError::Failed { .. } => {
+                js_error("StorageConnectionError", &error.to_string())
+            }
+            ConnectStorageError::MissingInput { .. } => {
+                js_error("SetupError", &error.to_string())
+            }
+        })
+    }
+
+    fn with_connector(
+        connector: Box<dyn StorageConnector>,
+        storage_key: JsValue,
+    ) -> Self {
+        Self {
+            connector,
+            continuation: RefCell::new(None),
+            redirect_sequence: Cell::new(0),
+            storage_key,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
+        Self::with_connector(connector, JsValue::UNDEFINED)
+    }
+
     fn redirect_flow(
         &self,
     ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
@@ -285,11 +228,6 @@ impl JsStorageConnector {
     }
 }
 
-fn storage_path(path: &str) -> Result<StoragePath, JsValue> {
-    StoragePath::try_from(PathBuf::from(path))
-        .map_err(|_| js_error("InvalidPathError", "invalid storage path"))
-}
-
 fn authorization_error(error: AuthorizationError) -> JsValue {
     let name = match error {
         AuthorizationError::Temporary => "TemporaryError",
@@ -302,47 +240,6 @@ fn authorization_error(error: AuthorizationError) -> JsValue {
         AuthorizationError::InvalidCallback => "InvalidCallbackError",
     };
     js_error(name, &error.to_string())
-}
-
-fn read_dir_error(error: ReadDirError) -> JsValue {
-    match error {
-        ReadDirError::Authorization(error) => authorization_error(error),
-        ReadDirError::NotFound => {
-            js_error("NotFoundError", "directory not found")
-        }
-        ReadDirError::NotADirectory => {
-            js_error("TypeMismatchError", "path is not a directory")
-        }
-        ReadDirError::PermissionDenied => {
-            js_error("PermissionDeniedError", "storage permission denied")
-        }
-        ReadDirError::Disconnected => {
-            js_error("DisconnectedError", "storage is disconnected")
-        }
-        _ => js_error("StorageError", "directory could not be read"),
-    }
-}
-
-fn read_file_error(error: ReadFileAtError) -> JsValue {
-    match error {
-        ReadFileAtError::Authorization(error) => authorization_error(error),
-        ReadFileAtError::NotFound => {
-            js_error("NotFoundError", "file not found")
-        }
-        ReadFileAtError::NotAFile => {
-            js_error("TypeMismatchError", "path is not a file")
-        }
-        ReadFileAtError::PermissionDenied => {
-            js_error("PermissionDeniedError", "storage permission denied")
-        }
-        ReadFileAtError::Disconnected => {
-            js_error("DisconnectedError", "storage is disconnected")
-        }
-        ReadFileAtError::RangeNotSatisfiable => {
-            js_error("RangeError", "invalid file range")
-        }
-        _ => js_error("StorageError", "file could not be read"),
-    }
 }
 
 fn js_error(name: &str, message: &str) -> JsValue {
@@ -418,14 +315,18 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 #[cfg(test)]
 mod tests {
     use super::JsStorageConnector;
+    use crate::{
+        domain::{Config, MountConfig},
+        drivers::browser::BrowserDriverApi,
+        test_utils::mock_directory_handle_store,
+    };
     use js_sys::{Array, Function, Reflect};
-    use serde_json::{Value, json};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::wasm_bindgen_test;
 
     const REDIRECT: &str = "https://host.example/callback";
 
-    fn install_browser_globals() -> (Function, Array, Array) {
+    fn install_browser_globals() -> (Function, Array, Array, JsValue) {
         let fixture: Array = Function::new_no_args(
             r#"
         const names = [
@@ -435,6 +336,11 @@ mod tests {
         const entries = new Map();
         const requests = [];
         const picks = [];
+        const directory = {
+            kind: 'directory',
+            async queryPermission() { return 'granted'; },
+            async *values() { yield { name: 'folder', kind: 'directory' }; }
+        };
         const location = { href: 'https://host.example/' };
         const storage = {
             getItem(key) { return entries.get(key) ?? null; },
@@ -454,13 +360,10 @@ mod tests {
                 return Response.json({ access_token: 'test-access', token_type: 'Bearer', expires_in: 3600 });
             }
             if (url.hostname === 'graph.microsoft.com') {
-                if (url.pathname.endsWith('/children')) {
-                    return Response.json({value: [{ name: 'bytes.dat', size: 3 }]});
-                }
                 return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/fixture' });
             }
-            if (request.url === 'https://download.example/fixture' && request.headers.get('range') === 'bytes=0-2') {
-                return new Response(new Uint8Array([0, 1, 255]), {
+            if (request.url === 'https://download.example/fixture' && request.headers.get('range') === 'bytes=0-65535') {
+                return new Response(new Uint8Array([97, 98, 99]), {
                     status: 206, headers: { 'Content-Range': 'bytes 0-2/3' }
                 });
             }
@@ -480,14 +383,14 @@ mod tests {
             fetch: { configurable: true, value: fetch },
             showDirectoryPicker: { configurable: true, value: async () => {
                 picks.push(true);
-                return { async *values() { yield { name: 'folder', kind: 'directory' }; } };
+                return directory;
             } }
         });
         const restore = () => names.forEach((name, i) => {
             if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
             else delete globalThis[name];
         });
-        return [restore, requests, picks];
+        return [restore, requests, picks, directory];
         "#,
         )
         .call0(&JsValue::UNDEFINED)
@@ -497,6 +400,7 @@ mod tests {
             fixture.get(0).unchecked_into(),
             fixture.get(1).unchecked_into(),
             fixture.get(2).unchecked_into(),
+            fixture.get(3),
         )
     }
 
@@ -533,7 +437,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn fresh_page_signs_in_once_and_reads_onedrive() {
-        let (restore, requests, picks) = install_browser_globals();
+        let (restore, requests, picks, directory) = install_browser_globals();
         assert_eq!(
             error_name(
                 JsStorageConnector::new(
@@ -553,7 +457,7 @@ mod tests {
         };
         let page = api();
         assert_eq!(
-            error_name(page.open().await.expect_err("sign-in required")),
+            error_name(page.connect().await.err().expect("sign-in required")),
             "SignInRequiredError"
         );
         assert!(
@@ -631,40 +535,77 @@ mod tests {
 
         let current_callback = callback(&current);
         navigate_to_callback(&current_callback);
-        let storage =
-            page.complete_redirect().await.expect("matching callback");
+        page.complete_redirect().await.expect("matching callback");
         assert!(page.begin_redirect(REDIRECT).await.is_err());
+        let driver = BrowserDriverApi::new();
+        driver
+            .mount_workspace("drive".into(), "drive".into(), &page)
+            .await
+            .expect("open and mount OneDrive");
+        assert!(driver.is_connected("drive".into()).expect("drive status"));
         drop(page);
         navigate_to_callback(&current_callback);
         assert!(api().complete_redirect().await.is_err());
         assert_eq!(requests.length(), 1);
 
-        let listing: Value = serde_json::from_str(
-            &storage.read_dir("").await.expect("list root"),
-        )
-        .expect("entry JSON");
         assert_eq!(
-            listing,
-            json!([{"name": "bytes.dat", "is_dir": false, "size": 3}])
-        );
-        assert_eq!(
-            storage
-                .read_file("bytes.dat", 0, 3)
+            driver
+                .read_text("drive".into(), "bytes.dat".into())
                 .await
-                .expect("read bytes"),
-            [0, 1, 255]
+                .expect("read mounted text"),
+            "abc"
         );
-        assert!(storage.read_file("../bytes.dat", 0, 3).await.is_err());
-        assert!(storage.read_file("bytes.dat", 0, 65_537).await.is_err());
-        assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
-        assert_eq!(requests.length(), 4);
+        assert_eq!(requests.length(), 3);
 
-        let local =
-            JsStorageConnector::new(r#"{"type":"browser"}"#, "local".into())
-                .expect("browser storage config");
+        let (restore_directory_store, handles) = mock_directory_handle_store();
+        let browser_config = r#"{"type":"browser"}"#;
+        for identity in [String::new(), "a".repeat(257)] {
+            assert_eq!(
+                error_name(
+                    JsStorageConnector::new(browser_config, identity)
+                        .expect_err("invalid identity"),
+                ),
+                "SetupError"
+            );
+        }
+        let local = |identity: &str| {
+            JsStorageConnector::new(browser_config, identity.into())
+                .expect("browser storage config")
+        };
+        let config = Config {
+            driver: None,
+            mount: MountConfig {
+                name: "local".into(),
+                path: "local".into(),
+                storage: serde_json::from_str(browser_config)
+                    .expect("registered browser storage"),
+            },
+        };
+        let missing = local("local")
+            .connect()
+            .await
+            .err()
+            .expect("directory handle required")
+            .dyn_into::<js_sys::Error>()
+            .expect("JavaScript error");
+        assert_eq!(String::from(missing.name()), "SetupError");
+        assert_eq!(
+            String::from(missing.message()),
+            "missing input for browser storage: directory handle"
+        );
+        assert!(matches!(
+            crate::mount(&config).await,
+            Err(crate::MountError::CannotMount(
+                crate::domain::MountError::CannotMountAtPath { path, message }
+            )) if path == config.mount.path
+                && message == "missing input for browser storage: directory handle"
+        ));
+        assert_eq!(picks.length(), 0);
+
+        let first = local("local");
         assert_eq!(
             error_name(
-                local
+                first
                     .begin_redirect(REDIRECT)
                     .await
                     .expect_err("no redirect")
@@ -673,24 +614,58 @@ mod tests {
         );
         assert_eq!(
             error_name(
-                local.complete_redirect().await.expect_err("no redirect")
+                first.complete_redirect().await.expect_err("no redirect")
             ),
             "NotSupportedError"
         );
         assert_eq!(picks.length(), 0);
-        let storage = local.open().await.expect("open local storage");
-        drop(local);
-        let (first, second) =
-            futures::join!(storage.read_dir(""), storage.read_dir(""));
-        let expected =
-            json!([{"name": "folder", "is_dir": true, "size": null}]);
-        for listing in [first, second] {
-            let listing: Value =
-                serde_json::from_str(&listing.expect("list local root"))
-                    .expect("entry JSON");
-            assert_eq!(listing, expected);
-        }
-        assert_eq!(picks.length(), 1);
+        assert_eq!(
+            error_name(
+                driver
+                    .mount_workspace(
+                        "drive".into(),
+                        "drive".into(),
+                        &local("unavailable")
+                    )
+                    .await
+                    .expect_err("saved handle read failed")
+            ),
+            "StorageConnectionError"
+        );
+        assert!(driver.is_connected("drive".into()).expect("original drive"));
+        handles.set(&JsValue::from_str("local"), &directory);
+        driver
+            .mount_workspace("local".into(), "local".into(), &first)
+            .await
+            .expect("open selected directory");
+        drop(first);
+        drop(driver);
+        let mount = crate::mount(&config)
+            .await
+            .expect("mount saved directory via generic config");
+        mount.connect().await.expect("connect saved directory");
+
+        assert_eq!(
+            error_name(
+                local("other")
+                    .connect()
+                    .await
+                    .err()
+                    .expect("different identity")
+            ),
+            "SetupError"
+        );
+        let restored = local("local");
+        assert!(
+            BrowserDriverApi::new()
+                .restore_workspace("local".into(), "local".into(), &restored)
+                .await
+                .expect("restore workspace from saved directory")
+        );
+        assert_eq!(picks.length(), 0);
+        restore_directory_store
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB global");
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");

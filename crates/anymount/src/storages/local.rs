@@ -3,6 +3,8 @@ mod file_system_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_system_native;
 #[cfg(target_arch = "wasm32")]
+mod open_directory_handle;
+#[cfg(target_arch = "wasm32")]
 mod write_session_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod write_session_native;

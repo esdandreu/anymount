@@ -29,6 +29,8 @@ web-sys = { version = "0.3", features = [
     "Window", "Request", "RequestInit", "RequestMode", "RequestRedirect",
     "RequestCredentials", "Headers", "Response", "ReadableStream",
     "ReadableStreamDefaultReader",
+    "IdbFactory", "IdbOpenDbRequest", "IdbDatabase", "IdbRequest",
+    "IdbTransaction", "IdbTransactionMode", "IdbObjectStore",
 ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

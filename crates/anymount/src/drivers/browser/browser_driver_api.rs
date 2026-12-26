@@ -1,12 +1,10 @@
 use super::{BrowserDriver, BrowserMount, BrowserWorkspace};
 use crate::domain::{
-    Mount, MountError, StartWriteFileError, Storage, StorageAccessError,
-    StoragePath, WriteFileError,
+    Mount, StartWriteFileError, Storage, StorageAccessError, StoragePath,
+    WriteFileError,
 };
-use crate::storages::LocalStorage;
+use crate::drivers::adapters::JsStorageConnector;
 use futures::io::AsyncWriteExt;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -15,66 +13,55 @@ use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 /// Exposes the browser driver to a static JavaScript application.
 pub struct BrowserDriverApi {
     driver: BrowserDriver,
-    handles: RefCell<HashMap<String, JsValue>>,
 }
 
 #[wasm_bindgen]
 impl BrowserDriverApi {
-    #[wasm_bindgen(constructor)]
     /// Creates a browser driver instance.
+    #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self {
             driver: BrowserDriver::default(),
-            handles: RefCell::default(),
         }
     }
 
-    /// Selects a directory and registers it as a browser workspace.
+    /// Opens a connector and mounts its storage as a workspace.
     ///
     /// # Errors
     ///
-    /// Returns an error if the picker or permission check fails.
+    /// Returns an error if the connector cannot open or access is not granted.
     pub async fn mount_workspace(
         &self,
         name: String,
         path: String,
+        connector: &JsStorageConnector,
     ) -> Result<(), JsValue> {
-        let path = PathBuf::from(path);
-        let handle = LocalStorage::pick_directory().await.map_err(|error| {
-            JsValue::from_str(
-                &MountError::CannotMountAtPath {
-                    path: path.clone(),
-                    message: error.to_string(),
-                }
-                .to_string(),
-            )
-        })?;
-        let mount = directory_mount(name, path, &handle);
+        let mount = Self::open_workspace(name, path, connector).await?;
         mount
             .connect()
             .await
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        self.register_workspace(mount, handle);
+        self.driver.register(mount.name, mount.workspace);
         Ok(())
     }
 
-    /// Restores a workspace from a saved directory handle.
+    /// Opens a connector and restores its workspace without prompting.
     ///
     /// # Errors
     ///
-    /// Returns an error if the browser cannot query the handle's permission.
+    /// Returns an error if the connector cannot open or access cannot be checked.
     pub async fn restore_workspace(
         &self,
         name: String,
         path: String,
-        handle: JsValue,
+        connector: &JsStorageConnector,
     ) -> Result<bool, JsValue> {
-        let mount = directory_mount(name, PathBuf::from(path), &handle);
+        let mount = Self::open_workspace(name, path, connector).await?;
         let connected = mount
             .check_access()
             .await
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        self.register_workspace(mount, handle);
+        self.driver.register(mount.name, mount.workspace);
         Ok(connected)
     }
 
@@ -95,7 +82,7 @@ impl BrowserDriverApi {
             .map_err(connect_js_error)
     }
 
-    /// Disconnects a workspace while keeping its selected handle available.
+    /// Disconnects a workspace without unregistering its storage.
     ///
     /// # Errors
     ///
@@ -111,7 +98,6 @@ impl BrowserDriverApi {
     /// Unregisters a browser workspace.
     pub async fn unmount_workspace(&self, name: String) -> Result<(), JsValue> {
         self.driver.remove_mount(&name);
-        self.handles.borrow_mut().remove(&name);
         Ok(())
     }
     /// Reads UTF-8 text from a file in the connected workspace.
@@ -176,20 +162,6 @@ impl BrowserDriverApi {
         result.map_err(write_js_error)
     }
 
-    /// Returns the browser handle for a mounted workspace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the workspace is not mounted.
-    pub fn directory_handle(&self, name: String) -> Result<JsValue, JsValue> {
-        if !self.driver.mounts.borrow().contains_key(&name) {
-            return Err(JsValue::from_str("browser workspace is not mounted"));
-        }
-        self.handles.borrow().get(&name).cloned().ok_or_else(|| {
-            JsValue::from_str("workspace is not a browser directory")
-        })
-    }
-
     /// Reports whether a browser workspace is connected.
     ///
     /// # Errors
@@ -201,9 +173,17 @@ impl BrowserDriverApi {
 }
 
 impl BrowserDriverApi {
-    fn register_workspace(&self, mount: BrowserMount, handle: JsValue) {
-        self.driver.register(mount.name.clone(), mount.workspace);
-        self.handles.borrow_mut().insert(mount.name, handle);
+    async fn open_workspace(
+        name: String,
+        path: String,
+        connector: &JsStorageConnector,
+    ) -> Result<BrowserMount, JsValue> {
+        let storage = connector.connect().await?;
+        Ok(BrowserMount::new(
+            name,
+            PathBuf::from(path),
+            Rc::from(storage),
+        ))
     }
 
     fn workspace(&self, name: &str) -> Result<BrowserWorkspace, JsValue> {
@@ -216,18 +196,6 @@ impl BrowserDriverApi {
                 JsValue::from_str("browser workspace is not mounted")
             })
     }
-}
-
-fn directory_mount(
-    name: String,
-    path: PathBuf,
-    handle: &JsValue,
-) -> BrowserMount {
-    BrowserMount::new(
-        name,
-        path,
-        Rc::new(LocalStorage::from_directory_handle(handle.clone())),
-    )
 }
 
 fn connect_js_error(error: StorageAccessError) -> JsValue {
@@ -267,48 +235,31 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use js_sys::{Function, Reflect};
+    use crate::test_utils::mocks::FakeStorage;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     #[wasm_bindgen_test]
     async fn saved_handle_queries_without_prompting_until_requested() {
-        let saved = Function::new_no_args(
-            r#"
-            return {
-                permission: 'prompt',
-                requests: 0,
-                queryPermission: async function () { return this.permission; },
-                requestPermission: async function () {
-                    this.requests++;
-                    return this.permission = 'granted';
-                }
-            };
-            "#,
-        )
-        .call0(&JsValue::NULL)
-        .expect("create saved handle");
-        let requests = || {
-            Reflect::get(&saved, &JsValue::from_str("requests"))
-                .expect("permission request count")
-                .as_f64()
-        };
+        let storage = FakeStorage::default();
+        storage.0.permission.set(Some(false));
+        let connector =
+            JsStorageConnector::from_test_connector(Box::new(storage.clone()));
         let api = BrowserDriverApi::new();
         let name = "workspace".to_owned();
 
         assert!(
-            !api.restore_workspace(name.clone(), name.clone(), saved.clone())
+            !api.restore_workspace(name.clone(), name.clone(), &connector)
                 .await
-                .expect("restore ungranted handle")
+                .expect("restore ungranted storage")
         );
-        assert_eq!(api.directory_handle(name.clone()).expect("handle"), saved);
         assert!(
             !api.connect_workspace(name.clone(), false)
                 .await
                 .expect("query without prompting")
         );
         assert!(!api.is_connected(name.clone()).expect("disconnected"));
-        assert_eq!(requests(), Some(0.0));
+        assert_eq!(storage.0.permission_requests.get(), 0);
 
         assert!(
             api.connect_workspace(name.clone(), true)
@@ -316,7 +267,7 @@ mod tests {
                 .expect("request permission")
         );
         assert!(api.is_connected(name).expect("connected"));
-        assert_eq!(requests(), Some(1.0));
+        assert_eq!(storage.0.permission_requests.get(), 1);
     }
 
     #[wasm_bindgen_test]

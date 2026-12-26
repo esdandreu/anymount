@@ -221,13 +221,17 @@ fn closed() -> WriteFileError {
 #[cfg(test)]
 mod tests {
     use super::{WRITE_CHUNK_SIZE, WriteSession};
-    use crate::domain::{Storage, StoragePath, WriteFileSession};
+    use crate::domain::{
+        StartWriteFileError, Storage, StoragePath, WriteFileError,
+        WriteFileSession,
+    };
     use crate::storages::LocalStorage;
     use crate::test_utils::mocks::FakeBrowserDirectoryHandle;
     use futures::{FutureExt, io::AsyncWriteExt};
-    use js_sys::{Array, Function, Reflect, Uint8Array};
+    use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
     use std::path::PathBuf;
     use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     fn get(handle: &JsValue, key: &str) -> JsValue {
@@ -249,6 +253,48 @@ mod tests {
 
     fn path() -> StoragePath {
         StoragePath::try_from(PathBuf::from("file.bin")).expect("path")
+    }
+
+    #[wasm_bindgen_test]
+    async fn browser_start_failures_map_dom_errors() {
+        for phase in ["rejectGetFileHandle", "rejectCreateWritable"] {
+            for name in [
+                "NotAllowedError",
+                "NotFoundError",
+                "TypeMismatchError",
+                "OperationError",
+            ] {
+                let handle =
+                    JsValue::from(FakeBrowserDirectoryHandle::default());
+                set(&handle, phase, JsValue::from_str(name));
+                let storage =
+                    LocalStorage::from_directory_handle(handle.clone());
+                let error = storage
+                    .start_write_file(path())
+                    .await
+                    .err()
+                    .expect("start failure");
+                match error {
+                    StartWriteFileError::PermissionDenied => {
+                        assert_eq!(name, "NotAllowedError")
+                    }
+                    StartWriteFileError::NotFound => {
+                        assert_eq!(name, "NotFoundError")
+                    }
+                    StartWriteFileError::NotAFile => {
+                        assert_eq!(name, "TypeMismatchError")
+                    }
+                    StartWriteFileError::Failed { message } => {
+                        assert_eq!(name, "OperationError");
+                        assert_eq!(message, "denied");
+                    }
+                    error => panic!("unexpected start error: {error:?}"),
+                }
+                assert_eq!(get(&handle, "writes").as_f64(), Some(0.0));
+                assert_eq!(get(&handle, "closes").as_f64(), Some(0.0));
+                assert_eq!(get(&handle, "aborts").as_f64(), Some(0.0));
+            }
+        }
     }
 
     #[wasm_bindgen_test]
@@ -318,6 +364,78 @@ mod tests {
         drop(dropped);
         assert_eq!(get(&handle, "closes").as_f64(), Some(0.0));
         assert!(get(&handle, "committed").is_null());
+    }
+
+    #[wasm_bindgen_test]
+    async fn pending_write_denial_survives_abandoned_abort() {
+        for (hold, resume) in
+            [("holdWrite", "releaseWrite"), ("holdAbort", "releaseAbort")]
+        {
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
+            let storage = LocalStorage::from_directory_handle(handle.clone());
+            let mut session =
+                storage.start_write_file(path()).await.expect("start");
+            set(&handle, "rejectWrite", JsValue::from_str("NotAllowedError"));
+            set(&handle, hold, JsValue::TRUE);
+            session.write_all(b"discard").await.expect("accept write");
+
+            assert!(session.abort().now_or_never().is_none());
+            assert_eq!(get(&handle, "aborts").as_f64(), Some(1.0));
+            JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
+                .await
+                .expect("settle ready promises");
+            assert!(session.abort().now_or_never().is_none());
+            assert!(session.finish().await.is_err());
+            release(&handle, resume);
+            assert!(matches!(
+                session.abort().await,
+                Err(WriteFileError::PermissionDenied)
+            ));
+            assert_eq!(Array::from(&get(&handle, "chunks")).length(), 0);
+            assert!(get(&handle, "committed").is_null());
+            session.abort().await.expect("repeat completed cleanup");
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn pending_write_denial_survives_cleanup_failure() {
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
+        let storage = LocalStorage::from_directory_handle(handle.clone());
+        let mut session =
+            storage.start_write_file(path()).await.expect("start");
+        set(&handle, "rejectWrite", JsValue::from_str("NotAllowedError"));
+        set(&handle, "rejectAbort", JsValue::from_str("OperationError"));
+        session.write_all(b"discard").await.expect("accept write");
+
+        assert!(matches!(
+            session.abort().await,
+            Err(WriteFileError::PermissionDenied)
+        ));
+        set(&handle, "rejectAbort", JsValue::UNDEFINED);
+        session.abort().await.expect("retry failed cleanup");
+        assert_eq!(get(&handle, "aborts").as_f64(), Some(2.0));
+        assert!(get(&handle, "committed").is_null());
+    }
+
+    #[wasm_bindgen_test]
+    async fn close_waits_for_pending_output_without_committing() {
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
+        let storage = LocalStorage::from_directory_handle(handle.clone());
+        let mut session =
+            storage.start_write_file(path()).await.expect("start");
+        set(&handle, "holdWrite", JsValue::TRUE);
+        session.write_all(b"data").await.expect("accept input");
+        assert!(session.close().now_or_never().is_none());
+        assert!(session.write(b"late").await.is_err());
+        assert_eq!(get(&handle, "closes").as_f64(), Some(0.0));
+        release(&handle, "releaseWrite");
+        session.close().await.expect("resume close");
+        assert!(get(&handle, "committed").is_null());
+        session.finish().await.expect("finish sealed session");
+        assert_eq!(
+            Uint8Array::new(&get(&handle, "committed")).to_vec(),
+            b"data"
+        );
     }
 
     #[wasm_bindgen_test]

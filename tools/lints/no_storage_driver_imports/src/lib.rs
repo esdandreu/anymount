@@ -13,6 +13,7 @@ use std::{fs, path::Path};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use syn::{
     Ident, ItemUse, UseTree,
+    ext::IdentExt,
     visit::{self, Visit},
 };
 
@@ -21,11 +22,11 @@ dylint_linting::dylint_library!();
 rustc_lint_defs::declare_lint!(
     pub NO_STORAGE_DRIVER_IMPORTS,
     Deny,
-    "storage implementations must not depend on drivers"
+    "storages and drivers must not depend on each other"
 );
 rustc_lint_defs::declare_lint_pass!(NoStorageDriverImports => [NO_STORAGE_DRIVER_IMPORTS]);
 
-const STORAGES_DIR: &str = "crates/anymount/src/storages";
+const SOURCE_DIR: &str = "crates/anymount/src";
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
@@ -51,10 +52,20 @@ impl<'tcx> LateLintPass<'tcx> for NoStorageDriverImports {
             return;
         };
         let mut issues = Vec::new();
-        if let Err(error) =
-            scan_dir(root, &root.join(STORAGES_DIR), &mut issues)
+        for (layer, dependency) in
+            [("storages", "drivers"), ("drivers", "storages")]
         {
-            issues.push(format!("could not scan {STORAGES_DIR}: {error}"));
+            let path = root.join(SOURCE_DIR).join(layer);
+            for path in [&path, &path.with_extension("rs")] {
+                if let Err(error) =
+                    scan_path(root, path, layer, dependency, &mut issues)
+                {
+                    issues.push(format!(
+                        "could not scan {}: {error}",
+                        path.display()
+                    ));
+                }
+            }
         }
         for issue in issues {
             cx.opt_span_lint(
@@ -68,64 +79,64 @@ impl<'tcx> LateLintPass<'tcx> for NoStorageDriverImports {
     }
 }
 
-fn scan_dir(
+fn scan_path(
     root: &Path,
-    dir: &Path,
+    path: &Path,
+    layer: &str,
+    dependency: &str,
     issues: &mut Vec<String>,
 ) -> std::io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            scan_dir(root, &path, issues)?;
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let relative = path.strip_prefix(root).unwrap_or(&path);
-            let count = fs::read_to_string(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|source| {
-                    count_references(&source).map_err(|error| error.to_string())
-                });
-            match count {
-                Ok(0) => {}
-                Ok(count) => issues.push(format!(
-                    "{}: {count} reference(s) to `crate::drivers`; storages must not depend on drivers",
-                    relative.display()
-                )),
-                Err(error) => issues.push(format!(
-                    "could not inspect {}: {error}",
-                    relative.display()
-                )),
-            }
+    if path.is_dir() {
+        for entry in fs::read_dir(path)? {
+            scan_path(root, &entry?.path(), layer, dependency, issues)?;
+        }
+    } else if path.extension().is_some_and(|extension| extension == "rs") {
+        let relative = path.strip_prefix(root).unwrap_or(path).display();
+        let source = fs::read_to_string(path)?;
+        match count_references(&source, dependency) {
+            Ok(0) => {}
+            Ok(count) => issues.push(format!(
+                "{relative}: {count} reference(s) to `{dependency}`; {layer} must not depend on {dependency}"
+            )),
+            Err(error) => issues.push(format!("could not inspect {relative}: {error}")),
         }
     }
     Ok(())
 }
 
-fn count_references(source: &str) -> syn::Result<usize> {
+fn count_references(source: &str, dependency: &str) -> syn::Result<usize> {
     let syntax = syn::parse_file(source)?;
-    let mut checker = DriverReferences { count: 0 };
+    let mut checker = LayerReferences {
+        dependency,
+        count: 0,
+    };
     checker.visit_file(&syntax);
     Ok(checker.count)
 }
 
-struct DriverReferences {
+struct LayerReferences<'a> {
+    dependency: &'a str,
     count: usize,
 }
 
-impl<'ast> Visit<'ast> for DriverReferences {
+impl<'ast> Visit<'ast> for LayerReferences<'_> {
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
-        self.count += usize::from(imports_drivers(&item.tree, false));
+        self.count +=
+            usize::from(imports_layer(&item.tree, self.dependency, None));
         visit::visit_item_use(self, item);
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
         let mut segments = path.segments.iter();
-        if segments
-            .next()
-            .is_some_and(|segment| segment.ident == "crate")
-            && segments
-                .next()
-                .is_some_and(|segment| is_drivers(&segment.ident))
+        let target = match segments.next() {
+            Some(root) if root.ident == "crate" => segments.next(),
+            Some(root) if root.ident == "super" => {
+                segments.find(|segment| segment.ident != "super")
+            }
+            _ => None,
+        };
+        if target
+            .is_some_and(|segment| segment.ident.unraw() == self.dependency)
         {
             self.count += 1;
         }
@@ -133,24 +144,29 @@ impl<'ast> Visit<'ast> for DriverReferences {
     }
 }
 
-fn imports_drivers(tree: &UseTree, at_crate: bool) -> bool {
+fn imports_layer(tree: &UseTree, layer: &str, root: Option<&Ident>) -> bool {
     match tree {
         UseTree::Group(group) => group
             .items
             .iter()
-            .any(|tree| imports_drivers(tree, at_crate)),
-        UseTree::Path(path) if !at_crate => {
-            path.ident == "crate" && imports_drivers(&path.tree, true)
+            .any(|tree| imports_layer(tree, layer, root)),
+        UseTree::Path(path) if root.is_none() => {
+            (path.ident == "crate" || path.ident == "super")
+                && imports_layer(&path.tree, layer, Some(&path.ident))
         }
-        UseTree::Path(path) => is_drivers(&path.ident),
-        UseTree::Name(name) => at_crate && is_drivers(&name.ident),
-        UseTree::Rename(rename) => at_crate && is_drivers(&rename.ident),
-        UseTree::Glob(_) => at_crate,
+        UseTree::Path(path)
+            if path.ident == "super"
+                && root.is_some_and(|root| root == "super") =>
+        {
+            imports_layer(&path.tree, layer, root)
+        }
+        UseTree::Path(path) => path.ident.unraw() == layer,
+        UseTree::Name(name) => root.is_some() && name.ident.unraw() == layer,
+        UseTree::Rename(rename) => {
+            root.is_some() && rename.ident.unraw() == layer
+        }
+        UseTree::Glob(_) => root.is_some_and(|root| root == "crate"),
     }
-}
-
-fn is_drivers(ident: &Ident) -> bool {
-    ident == "drivers" || ident == "r#drivers"
 }
 
 #[test]
@@ -167,8 +183,15 @@ fn rejects_driver_imports_in_all_use_tree_forms() {
         "use crate::{domain::Storage, drivers::{*}};",
         "use crate::*;",
         "use crate::r#drivers::Adapter;",
+        "use super::super::{drivers::Adapter, Storage};",
     ] {
-        assert_eq!(count_references(source).unwrap(), 1, "{source}");
+        assert_eq!(count_references(source, "drivers").unwrap(), 1, "{source}");
+        let source = source.replace("drivers", "storages");
+        assert_eq!(
+            count_references(&source, "storages").unwrap(),
+            1,
+            "{source}"
+        );
     }
 }
 
@@ -183,9 +206,11 @@ fn rejects_imports_and_qualified_paths_in_inactive_code() {
                 crate::r#drivers::init();
             }
             type Port = crate::drivers::Port;
+            type Storage = super::super::r#storages::LocalStorage;
         }
     "#;
-    assert_eq!(count_references(source).unwrap(), 3);
+    assert_eq!(count_references(source, "drivers").unwrap(), 3);
+    assert_eq!(count_references(source, "storages").unwrap(), 1);
 }
 
 #[test]
@@ -199,7 +224,12 @@ fn permits_other_paths_comments_and_strings() {
         use crate::{domain::drivers, storages::*, drivers_config::Settings};
         use self::drivers::Adapter as Local;
         use crate::domain as drivers;
+        use super::*;
         fn open() { crate::storages::drivers::init(); }
     "#;
-    assert_eq!(count_references(source).unwrap(), 0);
+    assert_eq!(count_references(source, "drivers").unwrap(), 0);
+    let source = source
+        .replace("storages", "other")
+        .replace("drivers", "storages");
+    assert_eq!(count_references(&source, "storages").unwrap(), 0);
 }

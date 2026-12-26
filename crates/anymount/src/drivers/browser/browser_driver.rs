@@ -269,23 +269,37 @@ impl Mount for BrowserMount {
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::{Config, MountConfig, Storage, StorageConfig};
+    use crate::domain::{Config, Mount, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
+        adapters::JsStorageConnector,
         browser::{BrowserDriver, BrowserDriverConfig},
         init_driver,
     };
-    use crate::storages::LocalStorage;
-    use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
+    use crate::test_utils::mocks::{FakeStorage, FakeWriter, TestDirEntry};
     use futures::io::AsyncWriteExt;
     use js_sys::{Function, Reflect};
     use std::{path::PathBuf, rc::Rc};
     use wasm_bindgen::JsValue;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    fn workspace(handle: JsValue) -> super::BrowserWorkspace {
-        super::BrowserWorkspace::new(Rc::new(
-            LocalStorage::from_directory_handle(handle),
-        ))
+    fn workspace(storage: &FakeStorage) -> super::BrowserWorkspace {
+        super::BrowserWorkspace::new(Rc::new(storage.clone()))
+    }
+
+    fn connector(storage: &FakeStorage) -> JsStorageConnector {
+        JsStorageConnector::from_test_connector(Box::new(storage.clone()))
+    }
+
+    fn entry(
+        name: &str,
+        is_directory: bool,
+    ) -> Box<dyn crate::domain::DirEntry> {
+        Box::new(TestDirEntry {
+            name: name.into(),
+            is_directory,
+            size: None,
+            accessed: None,
+        })
     }
 
     #[wasm_bindgen_test]
@@ -337,85 +351,30 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    async fn shared_mount_uses_registered_browser_driver_and_storage_config() {
-        let storage: Box<dyn StorageConfig> =
-            serde_json::from_str(r#"{"type":"browser"}"#)
-                .expect("browser storage configuration is registered");
-        let global = js_sys::global();
-        let handle = Function::new_no_args(
-            r#"
-            return {
-                permission: 'prompt',
-                picks: 0,
-                async queryPermission() {
-                    if (this.permission === 'denied') {
-                        throw new DOMException('denied', 'NotAllowedError');
-                    }
-                    return this.permission;
-                }
-            };
-            "#,
-        )
-        .call0(&JsValue::NULL)
-        .expect("create handle");
-        let picker = Function::new_with_args(
-            "handle",
-            "return () => { handle.picks++; return Promise.resolve(handle); }",
-        )
-        .call1(&JsValue::NULL, &handle)
-        .expect("create picker");
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
-        )
-        .expect("install directory picker");
-
-        let config = Config {
-            driver: None,
-            mount: MountConfig {
-                name: "workspace".to_owned(),
-                path: PathBuf::from("workspace"),
-                storage,
-            },
-        };
-        let mount = crate::mount(&config).await.expect("mount workspace");
-        assert_eq!(
-            Reflect::get(&handle, &JsValue::from_str("picks"))
-                .expect("picker count")
-                .as_f64(),
-            Some(1.0)
+    async fn browser_mount_checks_root_access() {
+        let storage = FakeStorage::default();
+        storage.0.permission.set(Some(false));
+        let mount = super::BrowserMount::new(
+            "workspace".into(),
+            "workspace".into(),
+            Rc::new(storage.clone()),
         );
-
         assert_eq!(mount.name(), "workspace");
         assert!(!mount.is_connected());
-        let set_permission = |permission| {
-            Reflect::set(
-                &handle,
-                &JsValue::from_str("permission"),
-                &JsValue::from_str(permission),
-            )
-            .expect("set permission");
-        };
         let error = mount.connect().await.expect_err("permission is pending");
         assert_eq!(
             error.message,
             "browser workspace permission is not granted"
         );
-        set_permission("denied");
+        storage.0.permission.set(None);
         let error = mount.connect().await.expect_err("permission denied");
         assert_eq!(error.message, "storage permission denied");
         assert!(!mount.is_connected());
-        set_permission("granted");
+        storage.0.permission.set(Some(true));
         mount.connect().await.expect("connect");
         assert!(mount.is_connected());
         mount.disconnect().await.expect("disconnect");
         assert!(!mount.is_connected());
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove directory picker");
     }
 
     #[wasm_bindgen_test]
@@ -502,31 +461,10 @@ mod tests {
     #[wasm_bindgen_test]
     async fn browser_storage_round_trips_bytes_and_reconnects() {
         use crate::domain::{ReadFileAtError, StoragePath};
-        let create_handle = Function::new_no_args(
-            r#"
-            let data;
-            let permission = 'prompt';
-            return {
-                queryPermission: async () => permission,
-                requestPermission: async () => { permission = 'granted'; return permission; },
-                revoke: () => { permission = 'denied'; },
-                getFileHandle: async (name, options) => {
-                    if (permission !== 'granted') throw new DOMException('denied', 'NotAllowedError');
-                    if (data === undefined && !options.create) throw new DOMException('missing', 'NotFoundError');
-                    return {
-                        getFile: async () => ({ slice: (start, end) => ({ arrayBuffer: async () => data.slice(start, end).buffer }) }),
-                        createWritable: async () => ({
-                            write: async bytes => { data = new Uint8Array(bytes); },
-                            close: async () => {}, abort: async () => {}
-                        })
-                    };
-                }
-            };
-        "#,
-        );
-        let handle =
-            create_handle.call0(&JsValue::NULL).expect("create handle");
-        let storage = workspace(handle.clone());
+
+        let fake = FakeStorage::default();
+        fake.0.permission.set(Some(false));
+        let storage = workspace(&fake);
         let path =
             StoragePath::try_from(PathBuf::from("note.bin")).expect("path");
         let mut writer = Vec::new();
@@ -564,16 +502,6 @@ mod tests {
                 .expect("EOF"),
             0
         );
-        assert!(
-            storage
-                .read_file_at(
-                    path.clone(),
-                    &mut writer,
-                    9_007_199_254_740_991..9_007_199_254_740_992
-                )
-                .await
-                .is_err()
-        );
         assert_eq!(
             storage
                 .read_file_at(path.clone(), &mut writer, 0..65537)
@@ -593,9 +521,8 @@ mod tests {
             3
         );
         assert_eq!(writer, [0, 255, 42]);
-        Function::new_with_args("handle", "handle.revoke()")
-            .call1(&JsValue::NULL, &handle)
-            .expect("revoke permission");
+        fake.0.read_denied.set(true);
+        fake.0.permission.set(Some(false));
         assert!(matches!(
             storage
                 .read_file_at(path.clone(), &mut writer, 0..65536)
@@ -604,6 +531,7 @@ mod tests {
         ));
         assert!(!storage.is_connected());
         assert!(storage.connect(true).await.expect("request again"));
+        fake.0.read_denied.set(false);
         writer.clear();
         assert_eq!(
             storage
@@ -619,7 +547,9 @@ mod tests {
     async fn browser_ranges_await_partial_pending_sinks_at_current_position() {
         use crate::domain::StoragePath;
 
-        let storage = workspace(FakeBrowserDirectoryHandle::default().into());
+        let fake = FakeStorage::default();
+        fake.0.source.set(Some(&[0, 1, 2, 3, 4, 5, 6]));
+        let storage = workspace(&fake);
         storage.connect(false).await.expect("connect");
         let path = StoragePath::try_from(PathBuf::from("file")).expect("path");
         let mut writer = FakeWriter::new();
@@ -641,8 +571,9 @@ mod tests {
         use crate::domain::{ReadFileAtError, StoragePath};
 
         for zero in [false, true] {
-            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
-            let storage = workspace(handle.clone());
+            let fake = FakeStorage::default();
+            fake.0.source.set(Some(&[0, 1, 2, 3, 4, 5, 6]));
+            let storage = workspace(&fake);
             storage.connect(false).await.expect("connect");
             let path =
                 StoragePath::try_from(PathBuf::from("file")).expect("path");
@@ -671,12 +602,7 @@ mod tests {
             assert_eq!(writer.bytes, [1, 2]);
             assert_eq!((writer.flushes, writer.closes), (0, 0));
             assert!(storage.is_connected());
-            assert_eq!(
-                Reflect::get(&handle, &JsValue::from_str("reads"))
-                    .expect("read count")
-                    .as_f64(),
-                Some(1.0)
-            );
+            assert_eq!(fake.0.reads.get(), 1);
         }
     }
 
@@ -686,8 +612,9 @@ mod tests {
         use crate::domain::StoragePath;
 
         for abort in [false, true] {
-            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
-            let storage = workspace(handle.clone());
+            let fake = FakeStorage::default();
+            fake.0.source.set(Some(&[0, 1, 2, 3, 4, 5, 6]));
+            let storage = workspace(&fake);
             storage.connect(false).await.expect("connect");
             let path =
                 StoragePath::try_from(PathBuf::from("file")).expect("path");
@@ -701,41 +628,26 @@ mod tests {
                     .expect("copy directly into session"),
                 4
             );
-            for key in ["closes", "aborts"] {
-                assert_eq!(
-                    Reflect::get(&handle, &JsValue::from_str(key))
-                        .expect("lifecycle count")
-                        .as_f64(),
-                    Some(0.0)
-                );
-            }
-            assert!(
-                Reflect::get(&handle, &JsValue::from_str("committed"))
-                    .expect("commit state")
-                    .is_null()
-            );
+            assert!(fake.0.writes.borrow().committed.is_none());
+            assert!(!fake.0.writes.borrow().events.contains(&"abort"));
             session.write_all(&[8]).await.expect("sink stays open");
             if abort {
                 session.abort().await.expect("caller abort");
-                assert!(
-                    Reflect::get(&handle, &JsValue::from_str("committed"))
-                        .expect("commit state")
-                        .is_null()
-                );
+                let state = fake.0.writes.borrow();
+                assert!(state.committed.is_none());
                 assert_eq!(
-                    Reflect::get(&handle, &JsValue::from_str("aborts"))
-                        .expect("abort count")
-                        .as_f64(),
-                    Some(1.0)
+                    state
+                        .events
+                        .iter()
+                        .filter(|&&event| event == "abort")
+                        .count(),
+                    1
                 );
             } else {
                 session.finish().await.expect("caller commit");
-                let bytes =
-                    Reflect::get(&handle, &JsValue::from_str("committed"))
-                        .expect("committed bytes");
                 assert_eq!(
-                    js_sys::Uint8Array::new(&bytes).to_vec(),
-                    [9, 2, 3, 4, 5, 8]
+                    fake.0.writes.borrow().committed.as_deref(),
+                    Some(&[9, 2, 3, 4, 5, 8][..])
                 );
             }
         }
@@ -743,30 +655,23 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_storage_lists_root_and_nested_directories() {
-        use crate::domain::{ReadDirError, Storage, StoragePath};
-        use futures::StreamExt;
+        use crate::domain::{ReadDirError, StoragePath};
+        use futures::{StreamExt, stream};
 
-        let handle = Function::new_no_args(
-            r#"
-            const listing = entries => ({
-                values: () => {
-                    let index = 0;
-                    return { next: async () => index < entries.length
-                        ? { value: entries[index++], done: false }
-                        : { done: true } };
-                }
-            });
-            const child = listing([{ name: 'note.txt', kind: 'file' }]);
-            return Object.assign(listing([{ name: 'notes', kind: 'directory' }]), {
-                queryPermission: async () => 'granted',
-                getDirectoryHandle: async name => {
-                    if (name === 'notes') return child;
-                    throw new DOMException('missing', 'NotFoundError');
-                }
-            });
-        "#,
-        ).call0(&JsValue::NULL).expect("create handle");
-        let storage = workspace(handle);
+        let fake = FakeStorage::default();
+        let path = StoragePath::try_from(PathBuf::from("notes")).expect("path");
+        fake.0.directories.borrow_mut().extend([
+            (
+                StoragePath::root(),
+                Box::pin(stream::iter([Ok(entry("notes", true))]))
+                    as crate::domain::DirStream,
+            ),
+            (
+                path.clone(),
+                Box::pin(stream::iter([Ok(entry("note.txt", false))])),
+            ),
+        ]);
+        let storage = workspace(&fake);
         assert!(matches!(
             storage.read_dir(StoragePath::root()).await,
             Err(ReadDirError::Disconnected)
@@ -780,7 +685,6 @@ mod tests {
         assert_eq!(entry.size(), None);
         assert_eq!(entry.accessed(), None);
         assert!(root.next().await.is_none());
-        let path = StoragePath::try_from(PathBuf::from("notes")).expect("path");
         let mut nested = storage.read_dir(path).await.expect("nested");
         let entry = nested.next().await.expect("entry").expect("valid entry");
         assert_eq!(entry.file_name(), "note.txt");
@@ -836,32 +740,33 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_directory_stream_is_lazy_and_reports_permission_errors() {
-        use crate::domain::{ReadDirError, Storage, StoragePath};
-        use futures::StreamExt;
+        use crate::domain::{ReadDirError, StoragePath};
+        use futures::{StreamExt, stream};
+        use std::{cell::Cell, task::Poll};
 
-        let handle = Function::new_no_args(
-            r#"
-            const handle = { calls: 0, queryPermission: async () => 'granted' };
-            handle.values = () => ({ next: async () => {
-                handle.calls++;
-                if (handle.calls === 1) return { value: { name: 'first', kind: 'file' }, done: false };
-                throw new DOMException('denied', 'NotAllowedError');
-            }});
-            return handle;
-            "#,
-        ).call0(&JsValue::NULL).expect("create handle");
-        let storage = workspace(handle.clone());
+        let fake = FakeStorage::default();
+        let calls = Rc::new(Cell::new(0));
+        let observed = calls.clone();
+        let stream = stream::poll_fn(move |_| {
+            let item = match observed.get() {
+                0 => Ok(entry("first", false)),
+                1 => Err(ReadDirError::PermissionDenied),
+                _ => return Poll::Ready(None),
+            };
+            observed.set(observed.get() + 1);
+            Poll::Ready(Some(item))
+        });
+        fake.0
+            .directories
+            .borrow_mut()
+            .insert(StoragePath::root(), Box::pin(stream));
+        let storage = workspace(&fake);
         assert!(storage.connect(false).await.expect("connect"));
         let mut entries = storage
             .read_dir(StoragePath::root())
             .await
             .expect("listing");
-        let calls = || {
-            Reflect::get(&handle, &JsValue::from_str("calls"))
-                .expect("calls")
-                .as_f64()
-        };
-        assert_eq!(calls(), Some(0.0));
+        assert_eq!(calls.get(), 0);
         assert_eq!(
             entries
                 .next()
@@ -871,24 +776,25 @@ mod tests {
                 .file_name(),
             "first"
         );
-        assert_eq!(calls(), Some(1.0));
+        assert_eq!(calls.get(), 1);
         assert!(matches!(
             entries.next().await,
             Some(Err(ReadDirError::PermissionDenied))
         ));
         assert!(!storage.is_connected());
         assert!(entries.next().await.is_none());
-        assert_eq!(calls(), Some(2.0));
+        assert_eq!(calls.get(), 2);
     }
 
     #[wasm_bindgen_test]
     async fn browser_write_permission_failure_disconnects_storage() {
         use crate::domain::{StartWriteFileError, Storage, StoragePath};
 
-        let handle = Function::new_no_args(
-            "return { queryPermission: async () => 'granted', getFileHandle: async () => { throw new DOMException('denied', 'NotAllowedError'); } }",
-        ).call0(&JsValue::NULL).expect("create handle");
-        let storage = workspace(handle);
+        let fake = FakeStorage::default();
+        let storage = workspace(&fake);
+        fake.0
+            .start_error
+            .set(Some(StartWriteFileError::PermissionDenied));
         let path =
             StoragePath::try_from(PathBuf::from("note.bin")).expect("path");
         assert!(matches!(
@@ -908,46 +814,14 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    async fn browser_api_restores_saved_handle_with_a_new_driver() {
+    async fn browser_api_restores_storage_with_a_new_driver() {
         use super::BrowserDriverApi;
-        let handle = Function::new_no_args(
-            r#"
-            let data = new Uint8Array();
-            return {
-                permission: 'granted',
-                async queryPermission() { return this.permission; },
-                async requestPermission() {
-                    this.permission = 'granted';
-                    return this.permission;
-                },
-                getFileHandle: async () => ({
-                    getFile: async () => ({ slice: (start, end) => ({ arrayBuffer: async () => data.slice(start, end).buffer }) }),
-                    createWritable: async () => ({
-                        write: async value => { data = new Uint8Array(value); },
-                        close: async () => {}, abort: async () => {}
-                    })
-                })
-            };
-        "#,
-        )
-        .call0(&JsValue::NULL)
-        .expect("create handle");
-        let picker = Function::new_with_args(
-            "handle",
-            "return () => Promise.resolve(handle)",
-        )
-        .call1(&JsValue::NULL, &handle)
-        .expect("create picker");
-        let global = js_sys::global();
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
-        )
-        .expect("install picker");
+
+        let storage = FakeStorage::default();
+        let connector = connector(&storage);
         let first = BrowserDriverApi::new();
         first
-            .mount_workspace("workspace".into(), "workspace".into())
+            .mount_workspace("workspace".into(), "workspace".into(), &connector)
             .await
             .expect("mount");
         first
@@ -958,14 +832,8 @@ mod tests {
             )
             .await
             .expect("write");
-        let saved = first.directory_handle("workspace".into()).expect("handle");
-        assert_eq!(saved, handle);
-        Reflect::set(
-            &handle,
-            &JsValue::from_str("permission"),
-            &JsValue::from_str("prompt"),
-        )
-        .expect("clear permission");
+        drop(first);
+        storage.0.permission.set(Some(false));
 
         let restored = BrowserDriverApi::new();
         assert!(
@@ -973,18 +841,12 @@ mod tests {
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    saved.clone()
+                    &connector,
                 )
                 .await
                 .expect("restore")
         );
         assert!(!restored.is_connected("workspace".into()).expect("status"));
-        assert_eq!(
-            restored
-                .directory_handle("workspace".into())
-                .expect("handle"),
-            saved
-        );
         assert!(
             restored
                 .connect_workspace("workspace".into(), true)
@@ -1003,12 +865,6 @@ mod tests {
             .await
             .expect("disconnect");
         assert!(!restored.is_connected("workspace".into()).expect("status"));
-        assert_eq!(
-            restored
-                .directory_handle("workspace".into())
-                .expect("handle"),
-            saved
-        );
         assert!(
             restored
                 .read_text("workspace".into(), "note.txt".into())
@@ -1032,50 +888,23 @@ mod tests {
             .unmount_workspace("workspace".into())
             .await
             .expect("unmount");
-        assert!(restored.directory_handle("workspace".into()).is_err());
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove picker");
+        assert!(restored.is_connected("workspace".into()).is_err());
     }
 
     #[wasm_bindgen_test]
     async fn failed_workspace_replacement_keeps_existing_storage() {
         use super::BrowserDriverApi;
 
-        let picker = Function::new_no_args(
-            r#"
-            let data = new Uint8Array();
-            let selected = 0;
-            const first = {
-                queryPermission: async () => 'granted',
-                getFileHandle: async () => ({
-                    getFile: async () => ({ slice: (start, end) => ({ arrayBuffer: async () => data.slice(start, end).buffer }) }),
-                    createWritable: async () => ({
-                        write: async value => { data = new Uint8Array(value); },
-                        close: async () => {}, abort: async () => {}
-                    })
-                })
-            };
-            const second = { queryPermission: async () => 'prompt' };
-            return () => Promise.resolve(selected++ === 0 ? first : second);
-        "#,
-        ).call0(&JsValue::NULL).expect("create picker");
-        let global = js_sys::global();
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
-        )
-        .expect("install picker");
+        let original = FakeStorage::default();
         let driver = BrowserDriverApi::new();
         driver
-            .mount_workspace("workspace".into(), "workspace".into())
+            .mount_workspace(
+                "workspace".into(),
+                "workspace".into(),
+                &connector(&original),
+            )
             .await
             .expect("mount");
-        let original =
-            driver.directory_handle("workspace".into()).expect("handle");
         driver
             .write_text(
                 "workspace".into(),
@@ -1085,27 +914,29 @@ mod tests {
             .await
             .expect("write");
 
+        let pending = FakeStorage::default();
+        pending.0.permission.set(Some(false));
         assert!(
             driver
-                .mount_workspace("workspace".into(), "workspace".into())
+                .mount_workspace(
+                    "workspace".into(),
+                    "workspace".into(),
+                    &connector(&pending),
+                )
                 .await
                 .is_err()
         );
-        let broken = Function::new_no_args("return { queryPermission: async () => { throw new Error('unavailable'); } }")
-            .call0(&JsValue::NULL).expect("create broken handle");
+        let broken = FakeStorage::default();
+        broken.0.permission.set(None);
         assert!(
             driver
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    broken
+                    &connector(&broken),
                 )
                 .await
                 .is_err()
-        );
-        assert_eq!(
-            driver.directory_handle("workspace".into()).expect("handle"),
-            original
         );
         assert!(driver.is_connected("workspace".into()).expect("connected"));
         assert_eq!(
@@ -1115,34 +946,18 @@ mod tests {
                 .expect("read"),
             "saved note"
         );
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove picker");
     }
 
     #[wasm_bindgen_test]
     async fn failed_browser_write_aborts_the_stream() {
-        use crate::domain::{Storage, StoragePath};
+        use crate::domain::{StoragePath, WriteFileError};
 
-        let handle = Function::new_no_args(
-            r#"
-            let handle = { aborts: 0 };
-            handle.queryPermission = async () => 'granted';
-            handle.getFileHandle = async () => ({
-                createWritable: async () => ({
-                    write: async () => {},
-                    close: async () => { throw new Error('close failed'); },
-                    abort: async () => { handle.aborts += 1; }
-                })
+        let fake = FakeStorage::default();
+        fake.0.writes.borrow_mut().finish_error =
+            Some(WriteFileError::Failed {
+                message: "close failed".into(),
             });
-            return handle;
-        "#,
-        )
-        .call0(&JsValue::NULL)
-        .expect("create handle");
-        let storage = workspace(handle.clone());
+        let storage = workspace(&fake);
         assert!(storage.connect(false).await.expect("connect"));
         let path =
             StoragePath::try_from(PathBuf::from("note.bin")).expect("path");
@@ -1150,11 +965,15 @@ mod tests {
         session.write_all(&[1, 2]).await.expect("write");
         assert!(session.finish().await.is_err());
         session.abort().await.expect("abort failed write");
+        let state = fake.0.writes.borrow();
         assert_eq!(
-            Reflect::get(&handle, &JsValue::from_str("aborts"))
-                .expect("abort count")
-                .as_f64(),
-            Some(1.0)
+            state
+                .events
+                .iter()
+                .filter(|&&event| event == "abort")
+                .count(),
+            1
         );
+        assert!(state.committed.is_none());
     }
 }
