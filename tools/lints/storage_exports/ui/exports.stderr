@@ -1,0 +1,40 @@
+error: `storages` cannot export `FakeStorage`: only types implementing `domain::Storage` may be exported
+  --> $DIR/exports.rs:20:24
+   |
+LL |     pub use provider::{Config as FakeStorage, RealStorage as Renamed};
+   |                        ^^^^^^
+   |
+   = note: `#[deny(storage_exports)]` on by default
+
+error: `storages` cannot export `NotStorage`: only types implementing `domain::Storage` may be exported
+  --> $DIR/exports.rs:22:14
+   |
+LL |     pub type NotStorage = u32;
+   |              ^^^^^^^^^^
+
+error: `storages` cannot export `public_provider`: only types implementing `domain::Storage` may be exported
+  --> $DIR/exports.rs:25:13
+   |
+LL |     pub mod public_provider {}
+   |             ^^^^^^^^^^^^^^^
+
+error: `storages` cannot export `construct`: only types implementing `domain::Storage` may be exported
+  --> $DIR/exports.rs:26:12
+   |
+LL |     pub fn construct() -> Renamed {
+   |            ^^^^^^^^^
+
+error: `storages` cannot export `Helper`: only types implementing `domain::Storage` may be exported
+  --> $DIR/exports.rs:35:13
+   |
+LL |     pub use globbed::*;
+   |             ^^^^^^^
+
+error: `storages` cannot export `StaticOnly`: only types implementing `domain::Storage` may be exported
+  --> $DIR/exports.rs:40:16
+   |
+LL |     pub struct StaticOnly<'a> {
+   |                ^^^^^^^^^^
+
+error: aborting due to 6 previous errors
+

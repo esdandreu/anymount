@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["rt", "macros"] }
 [dev-dependencies]
 anymount-test = { path = "../anymount-test" }
 insta = "1.47.2"
+serde_json = "1.0"
 
 [lints.clippy]
 unwrap_used = "deny"

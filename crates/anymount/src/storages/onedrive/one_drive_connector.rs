@@ -578,9 +578,8 @@ mod tests {
     use super::{AuthorizationError, with_runtime};
     use crate::domain::{Storage, StoragePath};
     use crate::storages::onedrive::test_utils::{
-        config, connector, credential_field, snapshot, token,
+        FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
     };
-    use crate::test_utils::mocks::FakeOAuthRuntime;
     use futures::FutureExt;
     use serde_json::json;
 
