@@ -6,7 +6,7 @@ mod native_file_system;
 #[cfg(target_arch = "wasm32")]
 pub use browser_file_system::BrowserStorageConfig;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_file_system::{DEFAULT_LOCAL_CHUNK_SIZE, LocalDirEntry};
+pub use native_file_system::DEFAULT_LOCAL_CHUNK_SIZE;
 
 #[cfg(target_arch = "wasm32")]
 use browser_file_system::BrowserFileSystem as PlatformFileSystem;
@@ -14,11 +14,12 @@ use browser_file_system::BrowserFileSystem as PlatformFileSystem;
 use native_file_system::NativeFileSystem as PlatformFileSystem;
 
 use crate::domain::{
-    DirStream, ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StorageAccess, StoragePath, WriteFileSession,
+    DirEntry, DirStream, ReadDirError, ReadFileAtError, StartWriteFileError,
+    Storage, StorageAccess, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use std::ops::Range;
+use std::time::SystemTime;
 
 trait LocalFileSystem {
     fn access(&self) -> Option<&dyn StorageAccess> {
@@ -41,6 +42,31 @@ trait LocalFileSystem {
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError>;
+}
+
+struct LocalDirEntry {
+    file_name: String,
+    is_dir: bool,
+    size: Option<u64>,
+    accessed: Option<SystemTime>,
+}
+
+impl DirEntry for LocalDirEntry {
+    fn file_name(&self) -> String {
+        self.file_name.clone()
+    }
+
+    fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+
+    fn size(&self) -> Option<u64> {
+        self.size
+    }
+
+    fn accessed(&self) -> Option<SystemTime> {
+        self.accessed
+    }
 }
 
 /// Provides storage rooted at a local directory.

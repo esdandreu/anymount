@@ -2,7 +2,7 @@
 
 mod browser_write_session;
 
-use super::{LocalFileSystem, LocalStorage};
+use super::{LocalDirEntry, LocalFileSystem, LocalStorage};
 use browser_write_session::BrowserWriteSession;
 
 use crate::domain::{
@@ -22,29 +22,6 @@ use wasm_bindgen_futures::JsFuture;
 #[derive(Clone)]
 pub struct BrowserFileSystem {
     handle: JsValue,
-}
-
-struct FileSystemAccessDirEntry {
-    name: String,
-    is_directory: bool,
-}
-
-impl DirEntry for FileSystemAccessDirEntry {
-    fn file_name(&self) -> String {
-        self.name.clone()
-    }
-
-    fn is_dir(&self) -> bool {
-        self.is_directory
-    }
-
-    fn size(&self) -> Option<u64> {
-        None
-    }
-
-    fn accessed(&self) -> Option<std::time::SystemTime> {
-        None
-    }
 }
 
 impl LocalStorage {
@@ -120,9 +97,11 @@ impl LocalFileSystem for BrowserFileSystem {
                             });
                         }
                     };
-                    Ok(Some(Box::new(FileSystemAccessDirEntry {
-                        name,
-                        is_directory,
+                    Ok(Some(Box::new(LocalDirEntry {
+                        file_name: name,
+                        is_dir: is_directory,
+                        size: None,
+                        accessed: None,
                     }) as Box<dyn DirEntry>))
                 }
                 .await;

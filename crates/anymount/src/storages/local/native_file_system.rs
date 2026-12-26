@@ -1,7 +1,7 @@
 #[path = "native_file_write/start.rs"]
 mod native_file_write;
 
-use super::{LocalFileSystem, LocalStorage};
+use super::{LocalDirEntry, LocalFileSystem, LocalStorage};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -26,13 +26,6 @@ pub struct NativeFileSystem {
 struct RootOpenError {
     kind: std::io::ErrorKind,
     message: String,
-}
-
-pub struct LocalDirEntry {
-    file_name: String,
-    is_dir: bool,
-    size: u64,
-    accessed: SystemTime,
 }
 
 impl LocalStorage {
@@ -77,21 +70,6 @@ fn read_dir_error(source: std::io::Error) -> ReadDirError {
     }
 }
 
-impl DirEntry for LocalDirEntry {
-    fn file_name(&self) -> String {
-        self.file_name.clone()
-    }
-    fn is_dir(&self) -> bool {
-        self.is_dir
-    }
-    fn size(&self) -> Option<u64> {
-        Some(self.size)
-    }
-    fn accessed(&self) -> Option<SystemTime> {
-        Some(self.accessed)
-    }
-}
-
 impl NativeFileSystem {
     fn read_dir_entries(
         &self,
@@ -118,8 +96,8 @@ impl NativeFileSystem {
             Ok(Box::new(LocalDirEntry {
                 file_name: entry.file_name().to_string_lossy().into_owned(),
                 is_dir: meta.is_dir(),
-                size: meta.len(),
-                accessed,
+                size: Some(meta.len()),
+                accessed: Some(accessed),
             }) as Box<dyn DirEntry>)
         })))
     }
@@ -266,6 +244,7 @@ mod tests {
             .find(|entry| entry.file_name() == "note")
             .expect("entry");
         assert_eq!(entry.size(), Some(4));
+        assert!(entry.accessed().is_some());
         let path = storage_path("note");
         let mut writer = FakeWriter::new();
         let count =
