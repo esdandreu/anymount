@@ -4,4 +4,4 @@ pub mod onedrive;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use local::{LocalDirEntry, LocalStorage};
-pub use onedrive::{OneDriveConfig, OneDriveConnector, OneDriveStorage};
+pub use onedrive::{OneDriveConfig, OneDriveStorage};

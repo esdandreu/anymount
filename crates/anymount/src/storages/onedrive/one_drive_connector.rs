@@ -86,11 +86,10 @@ enum Attempt {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OneDriveStatus {
-    pub stage: &'static str,
-    pub generation: u64,
-    pub outcome: Option<AuthorizationError>,
+#[cfg(all(test, not(target_arch = "wasm32")))]
+struct OneDriveStatus {
+    stage: &'static str,
+    outcome: Option<AuthorizationError>,
 }
 #[derive(Clone)]
 pub struct RequestCredential {
@@ -207,7 +206,8 @@ impl OneDriveConnector {
         Ok(one_drive_storage::new(&state.config, self.clone()))
     }
 
-    pub fn status(&self) -> OneDriveStatus {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    fn status(&self) -> OneDriveStatus {
         let state = self.0.state.lock().expect("session state");
         let (stage, outcome) = match &state.attempt {
             Some(Attempt::Redirect(_)) => ("redirect.awaiting_callback", None),
@@ -221,16 +221,7 @@ impl OneDriveConnector {
                 (None, None) => ("credentials.ready", None),
             },
         };
-        OneDriveStatus {
-            stage,
-            generation: state.config.credential_generation,
-            outcome,
-        }
-    }
-
-    /// Returns the host-owned configuration identity, not a token identifier.
-    pub fn identity(&self) -> &str {
-        &self.0.identity
+        OneDriveStatus { stage, outcome }
     }
 
     /// Retains a provider-confirmed terminal rejection for this generation.

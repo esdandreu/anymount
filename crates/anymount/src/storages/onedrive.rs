@@ -5,9 +5,6 @@ mod one_drive_connector;
 mod one_drive_storage;
 mod one_drive_write_session;
 
-pub use one_drive_connector::{
-    OneDriveConnector, OneDriveStatus, RequestCredential,
-};
 pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
@@ -15,6 +12,7 @@ use crate::domain::{
     StorageConnector,
 };
 use oauth_runtime::OAuthRuntime;
+use one_drive_connector::{OneDriveConnector, RequestCredential};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
@@ -73,7 +71,7 @@ impl OneDriveConfig {
     ///
     /// Rejects unsupported resource endpoints and mismatched grant bindings,
     /// or returns a setup error if the HTTP runtime cannot initialize.
-    pub fn into_connector(
+    fn into_connector(
         self,
         identity: String,
     ) -> Result<OneDriveConnector, AuthorizationError> {
