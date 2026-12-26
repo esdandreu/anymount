@@ -8,7 +8,7 @@ mod one_drive_write_session;
 pub use one_drive_connector::{
     OneDriveConnector, OneDriveStatus, RequestCredential,
 };
-pub use one_drive_storage::{OneDriveDirEntry, OneDriveStorage};
+pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,

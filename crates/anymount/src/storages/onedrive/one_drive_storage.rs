@@ -166,7 +166,7 @@ struct DownloadMetadata {
 }
 
 #[derive(Debug)]
-pub struct OneDriveDirEntry {
+struct OneDriveDirEntry {
     file_name: String,
     is_dir: bool,
     size: u64,
