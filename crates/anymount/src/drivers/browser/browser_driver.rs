@@ -285,7 +285,7 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     fn workspace(handle: JsValue) -> super::BrowserWorkspace {
-        super::BrowserWorkspace::new(browser_storage(handle))
+        super::BrowserWorkspace::new(Rc::from(browser_storage(handle)))
     }
 
     #[wasm_bindgen_test]
@@ -402,7 +402,7 @@ mod tests {
         let mount = super::BrowserMount::new(
             config.mount.name,
             config.mount.path,
-            browser_storage(handle.clone()),
+            Rc::from(browser_storage(handle.clone())),
         );
         assert_eq!(mount.name(), "workspace");
         assert!(!mount.is_connected());
@@ -920,7 +920,7 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    async fn browser_api_restores_saved_handle_with_a_new_driver() {
+    async fn browser_api_restores_reopened_storage_with_a_new_driver() {
         use super::BrowserDriverApi;
         let handle = Function::new_no_args(
             r#"
@@ -944,22 +944,13 @@ mod tests {
         )
         .call0(&JsValue::NULL)
         .expect("create handle");
-        let picker = Function::new_with_args(
-            "handle",
-            "return () => Promise.resolve(handle)",
-        )
-        .call1(&JsValue::NULL, &handle)
-        .expect("create picker");
-        let global = js_sys::global();
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
-        )
-        .expect("install picker");
         let first = BrowserDriverApi::new();
         first
-            .mount_workspace("workspace".into(), "workspace".into())
+            .mount_workspace(
+                "workspace".into(),
+                "workspace".into(),
+                browser_storage(handle.clone()).into(),
+            )
             .await
             .expect("mount");
         first
@@ -970,8 +961,7 @@ mod tests {
             )
             .await
             .expect("write");
-        let saved = first.directory_handle("workspace".into()).expect("handle");
-        assert_eq!(saved, handle);
+        drop(first);
         Reflect::set(
             &handle,
             &JsValue::from_str("permission"),
@@ -985,18 +975,12 @@ mod tests {
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    saved.clone()
+                    browser_storage(handle).into(),
                 )
                 .await
                 .expect("restore")
         );
         assert!(!restored.is_connected("workspace".into()).expect("status"));
-        assert_eq!(
-            restored
-                .directory_handle("workspace".into())
-                .expect("handle"),
-            saved
-        );
         assert!(
             restored
                 .connect_workspace("workspace".into(), true)
@@ -1015,12 +999,6 @@ mod tests {
             .await
             .expect("disconnect");
         assert!(!restored.is_connected("workspace".into()).expect("status"));
-        assert_eq!(
-            restored
-                .directory_handle("workspace".into())
-                .expect("handle"),
-            saved
-        );
         assert!(
             restored
                 .read_text("workspace".into(), "note.txt".into())
@@ -1044,23 +1022,17 @@ mod tests {
             .unmount_workspace("workspace".into())
             .await
             .expect("unmount");
-        assert!(restored.directory_handle("workspace".into()).is_err());
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove picker");
+        assert!(restored.is_connected("workspace".into()).is_err());
     }
 
     #[wasm_bindgen_test]
     async fn failed_workspace_replacement_keeps_existing_storage() {
         use super::BrowserDriverApi;
 
-        let picker = Function::new_no_args(
+        let first = Function::new_no_args(
             r#"
             let data = new Uint8Array();
-            let selected = 0;
-            const first = {
+            return {
                 queryPermission: async () => 'granted',
                 getFileHandle: async () => ({
                     getFile: async () => ({ slice: (start, end) => ({ arrayBuffer: async () => data.slice(start, end).buffer }) }),
@@ -1070,28 +1042,19 @@ mod tests {
                     })
                 })
             };
-            const second = { queryPermission: async () => 'prompt' };
-            return async ({ mode }) => {
-                if (mode !== 'readwrite') throw new Error('expected writable picker');
-                if (selected === 2) throw new DOMException('picker canceled', 'AbortError');
-                return selected++ === 0 ? first : second;
-            };
         "#,
-        ).call0(&JsValue::NULL).expect("create picker");
-        let global = js_sys::global();
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
         )
-        .expect("install picker");
+        .call0(&JsValue::NULL)
+        .expect("create initial handle");
         let driver = BrowserDriverApi::new();
         driver
-            .mount_workspace("workspace".into(), "workspace".into())
+            .mount_workspace(
+                "workspace".into(),
+                "workspace".into(),
+                browser_storage(first).into(),
+            )
             .await
             .expect("mount");
-        let original =
-            driver.directory_handle("workspace".into()).expect("handle");
         driver
             .write_text(
                 "workspace".into(),
@@ -1101,21 +1064,20 @@ mod tests {
             .await
             .expect("write");
 
+        let pending = Function::new_no_args(
+            "return { queryPermission: async () => 'prompt' }",
+        )
+        .call0(&JsValue::NULL)
+        .expect("create pending handle");
         assert!(
             driver
-                .mount_workspace("workspace".into(), "workspace".into())
+                .mount_workspace(
+                    "workspace".into(),
+                    "workspace".into(),
+                    browser_storage(pending).into(),
+                )
                 .await
                 .is_err()
-        );
-        let canceled = driver
-            .mount_workspace("workspace".into(), "workspace".into())
-            .await
-            .expect_err("picker canceled");
-        assert_eq!(
-            canceled.as_string().as_deref(),
-            Some(
-                "failed to mount at workspace: failed to connect browser storage: picker canceled"
-            )
         );
         let broken = Function::new_no_args("return { queryPermission: async () => { throw new Error('unavailable'); } }")
             .call0(&JsValue::NULL).expect("create broken handle");
@@ -1124,14 +1086,10 @@ mod tests {
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    broken
+                    browser_storage(broken).into(),
                 )
                 .await
                 .is_err()
-        );
-        assert_eq!(
-            driver.directory_handle("workspace".into()).expect("handle"),
-            original
         );
         assert!(driver.is_connected("workspace".into()).expect("connected"));
         assert_eq!(
@@ -1141,11 +1099,6 @@ mod tests {
                 .expect("read"),
             "saved note"
         );
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove picker");
     }
 
     #[wasm_bindgen_test]

@@ -1,14 +1,14 @@
 # Browser workspace driver
 
-The browser driver exposes a user-selected directory as a logical workspace.
-It uses the File System Access API rather than creating an OS mount.
+The browser driver mounts opened storage as a logical workspace. It does not
+choose a storage provider or create an OS mount.
 
 ## States
 
 - **Unmounted:** The workspace is not registered with the driver.
-- **Mounted:** The driver holds a directory handle for the workspace.
-  - **Connected:** Permission is granted and workspace file operations are enabled.
-  - **Disconnected:** The handle remains registered but file operations are disabled.
+- **Mounted:** The driver holds opened storage for the workspace.
+  - **Connected:** Access is granted and workspace file operations are enabled.
+  - **Disconnected:** Storage remains mounted but file operations are disabled.
 
 The driver manages workspace connections and browser permissions. Permission
 denials disconnect the workspace.
@@ -18,7 +18,9 @@ to discard staged changes. Dropping a session does not guarantee cleanup.
 
 Create a `JsStorageConnector` with tagged storage JSON, such as
 `{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.
-Call `await connector.open()` to get a `JsStorage` read handle.
+Call `await connector.open()` to get a `JsStorage`. Pass it to
+`await driver.mount_workspace(name, path, storage)` to mount it. Mounting
+takes ownership of the `JsStorage`.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
 `await connector.beginRedirect(redirectUri)`. On the callback page, recreate
@@ -30,8 +32,8 @@ or replacement. If callback cleanup fails, start sign-in again. The grant
 remains in memory, so reloading after completion can require sign-in again.
 Start a fresh connector before signing in again after its credentials change.
 
-Use the returned handle for all reads; it does not need the JavaScript
-connector to stay alive. `readDir(path)` returns JSON entries with `name`,
+To read directly without mounting, use the `JsStorage` on its own. It does not
+need the connector to stay alive. `readDir(path)` returns JSON entries with `name`,
 `is_dir`, and `size`. `readFile(path, offset, length)` returns a `Uint8Array`;
 pass `offset` as a JavaScript `bigint` and request at most 65,536 bytes.
 Paths are storage-relative. For `{"type":"browser"}`, pick a directory from a
@@ -41,7 +43,9 @@ identity. Recreate the connector with the same identity and call `open()`
 after a reload or browser restart. The browser may require permission again
 for the saved directory, but the connector never opens the picker. If no
 handle was saved or the site's data was cleared, `open()` returns `SetupError`.
-The browser workspace API still opens the picker when mounting a new directory.
+Pass reopened storage to `await driver.restore_workspace(name, path, storage)`.
+If it returns `false`, the workspace is mounted but needs permission; call
+`await driver.connect_workspace(name, true)` from a user gesture to reconnect.
 
 For OneDrive, register the exact same-origin redirect URI as a Microsoft
 single-page application (SPA) redirect. The token, Graph, and download endpoints

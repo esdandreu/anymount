@@ -2,147 +2,73 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  DirectoryHandleStore,
+  mountSelectedWorkspace,
   supportsBrowserWorkspace,
 } from "./driver.mjs";
 
-function installIndexedDbMock() {
-  const handles = new Map();
-  const database = {
-    createObjectStore() {},
-    transaction() {
-      const transaction = {
-        objectStore() {
-          return {
-            get(name) {
-              const request = {};
-              queueMicrotask(() => {
-                request.result = handles.get(name);
-                request.onsuccess?.();
-                transaction.oncomplete?.();
-              });
-              return request;
-            },
-            put(handle, name) {
-              const request = {};
-              queueMicrotask(() => {
-                handles.set(name, handle);
-                request.result = name;
-                request.onsuccess?.();
-                transaction.oncomplete?.();
-              });
-              return request;
-            },
-          };
-        },
-      };
-      return transaction;
-    },
-  };
-  globalThis.indexedDB = {
-    open() {
-      const request = {};
-      queueMicrotask(() => {
-        request.result = database;
-        request.onupgradeneeded?.();
-        request.onsuccess?.();
-      });
-      return request;
-    },
-  };
-}
-
-test("directory handles persist through the site handle store", async () => {
-  installIndexedDbMock();
-  const store = new DirectoryHandleStore();
-  const handle = { name: "chosen folder" };
-
-  await store.put("workspace", handle);
-
-  assert.equal(await new DirectoryHandleStore().get("workspace"), handle);
-});
-
-test("browser workspace feature detection requires a secure supported API", () => {
-  const previous = {
-    secure: globalThis.isSecureContext,
-    picker: globalThis.showDirectoryPicker,
-    indexedDB: globalThis.indexedDB,
-  };
-  Object.defineProperty(globalThis, "isSecureContext", {
-    configurable: true,
-    value: true,
-  });
-  globalThis.showDirectoryPicker = () => {};
-  globalThis.indexedDB = {};
-
+test("browser workspace requires a secure context, picker, and IndexedDB", (t) => {
+  for (const [name, value] of Object.entries({
+    isSecureContext: true,
+    showDirectoryPicker: () => {},
+    indexedDB: {},
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
   assert.equal(supportsBrowserWorkspace(), true);
 
-  Object.defineProperty(globalThis, "isSecureContext", {
-    configurable: true,
-    value: false,
-  });
-  assert.equal(supportsBrowserWorkspace(), false);
-
-  Object.defineProperty(globalThis, "isSecureContext", {
-    configurable: true,
-    value: previous.secure,
-  });
-  if (previous.picker === undefined) {
-    delete globalThis.showDirectoryPicker;
-  } else {
-    globalThis.showDirectoryPicker = previous.picker;
-  }
-  if (previous.indexedDB === undefined) {
-    delete globalThis.indexedDB;
-  } else {
-    globalThis.indexedDB = previous.indexedDB;
+  for (const [name, unavailable] of [
+    ["isSecureContext", false],
+    ["showDirectoryPicker", undefined],
+    ["indexedDB", undefined],
+  ]) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    if (unavailable === undefined) delete globalThis[name];
+    else Object.defineProperty(globalThis, name, { configurable: true, value: unavailable });
+    assert.equal(supportsBrowserWorkspace(), false, name);
+    Object.defineProperty(globalThis, name, previous);
   }
 });
 
-function installAbortingIndexedDb(error) {
-  globalThis.indexedDB = {
-    open() {
-      const request = {};
-      queueMicrotask(() => {
-        request.result = {
-          transaction() {
-            const transaction = {
-              error,
-              objectStore() {
-                return {
-                  put() {
-                    const request = {};
-                    queueMicrotask(() => {
-                      request.onsuccess?.();
-                      transaction.onabort?.();
-                    });
-                    return request;
-                  },
-                };
-              },
-            };
-            return transaction;
-          },
-        };
-        request.onsuccess?.();
-      });
-      return request;
+test("canceled or ungranted selections do not replace saved storage", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "showDirectoryPicker");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "showDirectoryPicker", previous);
+    else delete globalThis.showDirectoryPicker;
+  });
+  const original = { name: "old location" };
+  let saved = original;
+  let mounted = original;
+  const driver = { async mount_workspace(_name, _path, storage) { mounted = storage; } };
+  const connector = { async open(handle) { saved = handle; return { handle }; } };
+  let permission = "prompt";
+  const handle = {
+    async queryPermission({ mode }) {
+      assert.equal(mode, "readwrite");
+      return permission;
     },
   };
-}
+  Object.defineProperty(globalThis, "showDirectoryPicker", {
+    configurable: true,
+    async value({ mode }) {
+      assert.equal(mode, "readwrite");
+      if (permission === "canceled") throw new DOMException("Canceled", "AbortError");
+      return handle;
+    },
+  });
 
-test("handle writes reject if the transaction aborts after the request", async () => {
-  installAbortingIndexedDb(new Error("commit failed"));
-  await assert.rejects(
-    new DirectoryHandleStore().put("workspace", {}),
-    /commit failed/,
-  );
-});
+  await assert.rejects(mountSelectedWorkspace(driver, connector, "workspace"), /permission is needed/);
+  permission = "canceled";
+  await assert.rejects(mountSelectedWorkspace(driver, connector, "workspace"), { name: "AbortError" });
+  assert.equal(saved, original);
+  assert.equal(mounted, original);
 
-test("handle writes report an abort without a transaction error", async () => {
-  installAbortingIndexedDb(null);
-  await assert.rejects(
-    new DirectoryHandleStore().put("workspace", {}),
-    /Handle store transaction aborted/,
-  );
+  permission = "granted";
+  await mountSelectedWorkspace(driver, connector, "workspace");
+  assert.equal(saved, handle);
+  assert.deepEqual(mounted, { handle });
 });

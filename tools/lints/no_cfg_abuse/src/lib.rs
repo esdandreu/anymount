@@ -95,6 +95,8 @@ fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
     let mut syntax = syn::parse_file(source)?;
     let path = path.to_string_lossy().replace('\\', "/");
     let selects_platform: Option<fn(&Meta) -> bool> = match path.as_str() {
+        "crates/anymount/src/lib.rs"
+        | "crates/anymount/src/test_utils/mod.rs" => Some(is_wasm),
         "crates/anymount/src/storages/local.rs"
         | "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
             Some(|meta| is_wasm(meta) || is_not_wasm(meta))
@@ -351,7 +353,15 @@ fn allows_platform_selection_in_oauth_runtime_and_native_provider_tests() {
 #[test]
 fn shared_platform_selection_requires_top_level_modules_or_imports() {
     for (path, platform) in [
-        ("crates/anymount/src/storages/local.rs", r#"target_arch = "wasm32""#),
+        ("crates/anymount/src/lib.rs", r#"target_arch = "wasm32""#),
+        (
+            "crates/anymount/src/test_utils/mod.rs",
+            r#"target_arch = "wasm32""#,
+        ),
+        (
+            "crates/anymount/src/storages/local.rs",
+            r#"target_arch = "wasm32""#,
+        ),
         (
             "crates/anymount/src/storages/onedrive/oauth_runtime.rs",
             r#"target_arch = "wasm32""#,

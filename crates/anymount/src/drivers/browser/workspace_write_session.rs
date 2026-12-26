@@ -155,7 +155,7 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     fn workspace(handle: &JsValue) -> BrowserWorkspace {
-        BrowserWorkspace::new(browser_storage(handle.clone()))
+        BrowserWorkspace::new(Rc::from(browser_storage(handle.clone())))
     }
 
     fn get(handle: &JsValue, key: &str) -> JsValue {
@@ -442,7 +442,7 @@ mod tests {
                     api.restore_workspace(
                         "workspace".into(),
                         "workspace".into(),
-                        handle.clone(),
+                        browser_storage(handle.clone()).into(),
                     )
                     .await
                     .expect("restore workspace")
@@ -483,7 +483,7 @@ mod tests {
                 api.restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    handle.clone(),
+                    browser_storage(handle.clone()).into(),
                 )
                 .await
                 .expect("restore workspace")

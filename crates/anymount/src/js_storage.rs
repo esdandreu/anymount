@@ -6,6 +6,7 @@ use crate::domain::{
     RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
     StoragePath,
 };
+use crate::storages::LocalStorage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
 use open_directory_handle::open_directory_handle;
@@ -17,13 +18,11 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
-type DirectoryConnector = fn(JsValue) -> Box<dyn StorageConnector>;
-
 /// Opens storage and handles optional redirect sign-in for JavaScript.
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
-    directory: Option<(JsValue, DirectoryConnector)>,
+    directory_identity: Option<JsValue>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
     redirect_sequence: Cell<u64>,
     storage_key: JsValue,
@@ -35,38 +34,33 @@ impl fmt::Debug for JsStorageConnector {
     }
 }
 
+#[wasm_bindgen]
 impl JsStorageConnector {
-    /// Creates a JavaScript storage connector with directory-handle support.
+    /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
     /// # Errors
     ///
     /// Returns `SetupError` for missing or invalid input.
-    pub fn with_directory_connector(
-        config_json: &str,
-        identity: String,
-        directory_connector: DirectoryConnector,
-    ) -> Result<Self, JsValue> {
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         if identity.is_empty() || identity.len() > 256 {
             return Err(authorization_error(AuthorizationError::Setup));
         }
-        let directory = (config.kind() == "browser")
-            .then(|| (JsValue::from_str(&identity), directory_connector));
+        let directory_identity =
+            (config.kind() == "browser").then(|| JsValue::from_str(&identity));
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
         Ok(Self {
             connector: config.create_connector(identity),
-            directory,
+            directory_identity,
             continuation: RefCell::new(None),
             redirect_sequence: Cell::new(0),
             storage_key,
         })
     }
-}
 
-#[wasm_bindgen]
-impl JsStorageConnector {
     /// Opens storage without prompting. Browser storage saves an optional
     /// directory handle and reuses it on subsequent opens.
     ///
@@ -80,7 +74,7 @@ impl JsStorageConnector {
     ) -> Result<JsStorage, JsValue> {
         let directory_handle = directory_handle
             .filter(|handle| !handle.is_null() && !handle.is_undefined());
-        let storage = if let Some((identity, connector)) = &self.directory {
+        let storage = if let Some(identity) = &self.directory_identity {
             if let Some(handle) = &directory_handle
                 && (!handle.is_object()
                     || Reflect::get(handle, &"kind".into())? != "directory"
@@ -96,7 +90,9 @@ impl JsStorageConnector {
                         "could not read or save the directory handle in IndexedDB",
                     )
                 })?;
-            connector(handle).connect().await
+            LocalStorage::connector_from_directory_handle(handle)
+                .connect()
+                .await
         } else {
             if directory_handle.is_some() {
                 return Err(js_error(
@@ -117,7 +113,7 @@ impl JsStorageConnector {
                 js_error("SetupError", &error.to_string())
             }
         })?;
-        Ok(JsStorage { storage })
+        Ok(storage.into())
     }
 
     /// Stores the continuation in this tab and returns the sign-in URL.
@@ -214,10 +210,23 @@ impl JsStorageConnector {
     }
 }
 
-/// Exposes direct reads from an opened storage handle to JavaScript.
+/// Exposes an opened storage handle to JavaScript.
 #[wasm_bindgen]
 pub struct JsStorage {
     storage: Box<dyn Storage>,
+}
+
+impl From<Box<dyn Storage>> for JsStorage {
+    fn from(storage: Box<dyn Storage>) -> Self {
+        Self { storage }
+    }
+}
+
+impl JsStorage {
+    /// Takes ownership of the opened storage.
+    pub fn into_storage(self) -> Box<dyn Storage> {
+        self.storage
+    }
 }
 
 impl fmt::Debug for JsStorage {
@@ -467,6 +476,7 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 #[cfg(test)]
 mod tests {
     use super::JsStorageConnector;
+    use crate::drivers::browser::BrowserDriverApi;
     use js_sys::{Array, Function, Object, Reflect};
     use serde_json::{Value, json};
     use wasm_bindgen::{JsCast, JsValue};
@@ -756,6 +766,13 @@ mod tests {
         assert!(storage.read_file("bytes.dat", 0, 65_537).await.is_err());
         assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
         assert_eq!(requests.length(), 4);
+
+        let driver = BrowserDriverApi::new();
+        driver
+            .mount_workspace("drive".into(), "drive".into(), storage)
+            .await
+            .expect("mount opened OneDrive storage");
+        assert!(driver.is_connected("drive".into()).expect("drive status"));
 
         let browser_config = r#"{"type":"browser"}"#;
         for identity in [String::new(), "a".repeat(257)] {
