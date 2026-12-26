@@ -1,5 +1,3 @@
-//! Implements the browser workspace driver.
-
 #[path = "browser_driver_api.rs"]
 mod browser_driver_api;
 #[path = "workspace_write_session.rs"]

@@ -1,5 +1,3 @@
-//! Accesses local files through browser-authorized directory handles.
-
 use super::{LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession};
 
 use crate::domain::{
