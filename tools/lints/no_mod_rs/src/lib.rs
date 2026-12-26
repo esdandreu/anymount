@@ -17,7 +17,7 @@ dylint_linting::dylint_library!();
 rustc_lint_defs::declare_lint!(
     pub NO_MOD_RS,
     Deny,
-    "Rust source files must not be named `mod.rs`"
+    "Enforces `mod.rs` placement and export-only test utility indexes"
 );
 
 rustc_lint_defs::declare_lint_pass!(NoModRs => [NO_MOD_RS]);
@@ -59,12 +59,27 @@ impl<'tcx> LateLintPass<'tcx> for NoModRs {
 
         files.sort();
         for file in files {
-            let display_path =
-                file.strip_prefix(workspace_root).unwrap_or(&file).display();
+            let relative_path =
+                file.strip_prefix(workspace_root).unwrap_or(&file);
+            let display_path = relative_path.display();
             let issue = if let Some(module) = flat_module_name(&file) {
                 format!(
                     "module `{module}` must use `{module}/mod.rs`, not `{display_path}`"
                 )
+            } else if has_ancestor(relative_path, "test_utils") {
+                match fs::read_to_string(&file)
+                    .and_then(|source| has_only_exports(&source))
+                {
+                    Ok(true) => continue,
+                    Ok(false) => format!(
+                        "`{display_path}` may only contain `mod name;` declarations and non-private `use` re-exports; move other items to separate files"
+                    ),
+                    Err(error) => {
+                        format!("could not inspect `{display_path}`: {error}")
+                    }
+                }
+            } else if has_ancestor(relative_path, "mocks") {
+                continue;
             } else {
                 format!("Rust source file `{display_path}` is named `mod.rs`")
             };
@@ -87,26 +102,35 @@ fn find_mod_rs_files(
                 continue;
             }
             find_mod_rs_files(&path, files)?;
-        } else if file_type.is_file() {
-            if path.file_name().is_some_and(|name| name == "mod.rs")
-                && !is_allowed_mod_rs(&path)
-            {
-                files.push(path);
-            } else if flat_module_name(&path).is_some() {
-                files.push(path);
-            }
+        } else if file_type.is_file()
+            && (path.file_name().is_some_and(|name| name == "mod.rs")
+                || flat_module_name(&path).is_some())
+        {
+            files.push(path);
         }
     }
 
     Ok(())
 }
 
-fn is_allowed_mod_rs(path: &Path) -> bool {
-    path.ancestors().any(|ancestor| {
-        ancestor
-            .file_name()
-            .is_some_and(|name| name == "test_utils" || name == "mocks")
+fn has_ancestor(path: &Path, directory: &str) -> bool {
+    path.ancestors().skip(1).any(|ancestor| {
+        ancestor.file_name().is_some_and(|name| name == directory)
     })
+}
+
+fn has_only_exports(source: &str) -> std::io::Result<bool> {
+    let syntax = syn::parse_file(source).map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+    })?;
+
+    Ok(syntax.items.iter().all(|item| match item {
+        syn::Item::Mod(module) => module.content.is_none(),
+        syn::Item::Use(reexport) => {
+            !matches!(reexport.vis, syn::Visibility::Inherited)
+        }
+        _ => false,
+    }))
 }
 
 fn flat_module_name(path: &Path) -> Option<&'static str> {
@@ -125,4 +149,33 @@ fn emit_issue(cx: &LateContext<'_>, issue: String) {
             diagnostic.primary_message(issue);
         }),
     );
+}
+
+#[test]
+fn accepts_module_declarations_and_reexports() {
+    let source = r#"
+        mod helpers;
+        #[cfg(test)]
+        pub mod mocks;
+
+        pub use helpers::{fake, Fixture};
+    "#;
+    assert!(has_only_exports(source).unwrap());
+}
+
+#[test]
+fn rejects_items_other_than_module_declarations_and_reexports() {
+    for source in [
+        "fn helper() {}",
+        "pub fn helper() {}",
+        "#[cfg(unix)] fn helper() {}",
+        "impl Fixture {}",
+        "struct Fixture;",
+        "const VALUE: usize = 0;",
+        "mod inline { pub use super::Fixture; }",
+        "use helpers::Fixture;",
+        "include!(\"helpers.rs\");",
+    ] {
+        assert!(!has_only_exports(source).unwrap(), "{source}");
+    }
 }
