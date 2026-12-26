@@ -1,10 +1,6 @@
 //! Accesses local files through browser-authorized directory handles.
 
-#[path = "write_session_browser.rs"]
-mod write_session;
-
-use super::{LocalDirEntry, LocalFileSystem, LocalStorage};
-use write_session::WriteSession;
+use super::{LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession};
 
 use crate::domain::{
     ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
@@ -225,7 +221,7 @@ impl FileSystem {
         }
     }
 
-    fn write_error(&self, error: JsValue) -> WriteFileError {
+    pub fn write_error(&self, error: JsValue) -> WriteFileError {
         match self.error_name(&error).as_deref() {
             Some("NotFoundError") => WriteFileError::NotFound,
             Some("NotAllowedError") => WriteFileError::PermissionDenied,
@@ -344,7 +340,7 @@ async fn call_async(
     JsFuture::from(promise).await
 }
 
-fn call(
+pub fn call(
     receiver: &JsValue,
     method: &str,
     args: &Array,

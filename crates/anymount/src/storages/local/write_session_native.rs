@@ -22,52 +22,57 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 const STAGED_FILE: &str = "content";
 
-/// Stages a file replacement under a native directory capability.
-///
-/// # Errors
-///
-/// Returns an error if the target or staging file cannot be opened.
-pub async fn start(
-    root: Result<&Arc<Dir>, io::Error>,
-    path: StoragePath,
-) -> Result<WriteSession, StartWriteFileError> {
-    let root = root.map_err(start_error)?.clone();
-    let (root, path, dir, parent_metadata, file) =
-        tokio::task::spawn_blocking(move || {
-            let (parent, name) = target_path(&path)?;
-            let parent = root.open_dir(parent)?;
-            let parent_metadata = parent.dir_metadata()?;
-            target_file(&parent, name)?;
-            let dir = TempDir::new_in(&parent)?;
-            #[cfg(unix)]
-            {
-                use cap_std::fs::PermissionsExt;
-                dir.set_permissions(
-                    ".",
-                    cap_std::fs::Permissions::from_mode(0o700),
-                )?;
-            }
-            let file = dir
-                .open_with(STAGED_FILE, &file_permissions::staging_options())?
-                .into_std();
-            file_permissions::prepare_staging(&file)?;
-            Ok::<_, io::Error>((root, path, dir, parent_metadata, file))
+impl WriteSession {
+    /// Stages a file replacement under a native directory capability.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the target or staging file cannot be opened.
+    pub async fn start(
+        root: Result<&Arc<Dir>, io::Error>,
+        path: StoragePath,
+    ) -> Result<Self, StartWriteFileError> {
+        let root = root.map_err(start_error)?.clone();
+        let (root, path, dir, parent_metadata, file) =
+            tokio::task::spawn_blocking(move || {
+                let (parent, name) = target_path(&path)?;
+                let parent = root.open_dir(parent)?;
+                let parent_metadata = parent.dir_metadata()?;
+                target_file(&parent, name)?;
+                let dir = TempDir::new_in(&parent)?;
+                #[cfg(unix)]
+                {
+                    use cap_std::fs::PermissionsExt;
+                    dir.set_permissions(
+                        ".",
+                        cap_std::fs::Permissions::from_mode(0o700),
+                    )?;
+                }
+                let file = dir
+                    .open_with(
+                        STAGED_FILE,
+                        &file_permissions::staging_options(),
+                    )?
+                    .into_std();
+                file_permissions::prepare_staging(&file)?;
+                Ok::<_, io::Error>((root, path, dir, parent_metadata, file))
+            })
+            .await
+            .map_err(|error| start_error(io::Error::other(error)))?
+            .map_err(start_error)?;
+        let file = AsyncFile::from_std(file);
+        Ok(Self {
+            staging: Some(Staging {
+                root,
+                path,
+                parent_metadata,
+                dir,
+                file: file.compat_write(),
+            }),
+            state: State::Open,
+            failure: None,
         })
-        .await
-        .map_err(|error| start_error(io::Error::other(error)))?
-        .map_err(start_error)?;
-    let file = AsyncFile::from_std(file);
-    Ok(WriteSession {
-        staging: Some(Staging {
-            root,
-            path,
-            parent_metadata,
-            dir,
-            file: file.compat_write(),
-        }),
-        state: State::Open,
-        failure: None,
-    })
+    }
 }
 
 fn target_path(path: &StoragePath) -> io::Result<(&Path, &OsStr)> {
