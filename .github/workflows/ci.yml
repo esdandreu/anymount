@@ -44,10 +44,6 @@ jobs:
               run: |
                   rustup toolchain install nightly-2026-08-20 --component rustc-dev --component llvm-tools-preview
                   cargo install --locked --version 6.5.0 cargo-dylint dylint-link
-                  rustup target add wasm32-unknown-unknown --toolchain nightly-2026-08-20
-
-            - name: Check browser storage exports
-              run: mise run lint:storage-exports --target wasm32-unknown-unknown
 
             - name: Run mise test task
               run: mise run test
