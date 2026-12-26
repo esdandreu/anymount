@@ -21,7 +21,7 @@ enum State {
     Aborted,
 }
 
-pub struct BrowserWriteSession<'a> {
+pub struct WriteSession<'a> {
     storage: &'a FileSystem,
     writable: JsValue,
     pending: Option<JsFuture>,
@@ -30,7 +30,7 @@ pub struct BrowserWriteSession<'a> {
     failure: Option<WriteFileError>,
 }
 
-impl<'a> BrowserWriteSession<'a> {
+impl<'a> WriteSession<'a> {
     pub fn new(storage: &'a FileSystem, writable: JsValue) -> Self {
         Self {
             storage,
@@ -80,7 +80,7 @@ impl<'a> BrowserWriteSession<'a> {
     }
 }
 
-impl AsyncWrite for BrowserWriteSession<'_> {
+impl AsyncWrite for WriteSession<'_> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -135,7 +135,7 @@ impl AsyncWrite for BrowserWriteSession<'_> {
 }
 
 #[async_trait(?Send)]
-impl WriteFileSession for BrowserWriteSession<'_> {
+impl WriteFileSession for WriteSession<'_> {
     async fn finish(&mut self) -> Result<(), WriteFileError> {
         if self.state == State::Finished {
             return Ok(());
@@ -220,7 +220,7 @@ fn closed() -> WriteFileError {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserWriteSession, FileSystem, WRITE_CHUNK_SIZE};
+    use super::{FileSystem, WRITE_CHUNK_SIZE, WriteSession};
     use crate::domain::{StoragePath, WriteFileSession};
     use crate::storages::local::LocalFileSystem;
     use crate::test_utils::mocks::handle;
@@ -342,7 +342,7 @@ mod tests {
             Function::new_no_args("return { abort: async () => {} }")
                 .call0(&JsValue::NULL)
                 .expect("malformed writable");
-        let mut malformed = BrowserWriteSession::new(&storage, writable);
+        let mut malformed = WriteSession::new(&storage, writable);
         assert!(malformed.write_all(b"data").await.is_err());
         assert!(malformed.finish().await.is_err());
         malformed.abort().await.expect("abort malformed writer");

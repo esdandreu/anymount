@@ -1,10 +1,10 @@
 //! Accesses local files through browser-authorized directory handles.
 
-#[path = "file_system_browser/browser_write_session.rs"]
-mod browser_write_session;
+#[path = "write_session_browser.rs"]
+mod write_session;
 
 use super::{LocalDirEntry, LocalFileSystem, LocalStorage};
-use browser_write_session::BrowserWriteSession;
+use write_session::WriteSession;
 
 use crate::domain::{
     ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
@@ -180,7 +180,7 @@ impl LocalFileSystem for FileSystem {
             call_async(&file_handle, "createWritable", &Array::new())
                 .await
                 .map_err(|error| self.start_write_file_error(error))?;
-        Ok(Box::new(BrowserWriteSession::new(self, writable)))
+        Ok(Box::new(WriteSession::new(self, writable)))
     }
 }
 

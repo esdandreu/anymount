@@ -1,5 +1,5 @@
-#[path = "native_file_write/start.rs"]
-mod native_file_write;
+#[path = "write_session_native.rs"]
+mod write_session;
 
 use super::{LocalDirEntry, LocalFileSystem, LocalStorage};
 use std::path::PathBuf;
@@ -207,11 +207,12 @@ impl LocalFileSystem for FileSystem {
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
-        native_file_write::start(
+        let session = write_session::start(
             self.root.as_ref().map_err(root_io_error),
             path,
         )
-        .await
+        .await?;
+        Ok(Box::new(session))
     }
 }
 

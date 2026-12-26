@@ -1,4 +1,4 @@
-#[path = "file_permissions/preserve.rs"]
+#[path = "native_file_write/file_permissions/preserve.rs"]
 mod file_permissions;
 
 use crate::domain::{
@@ -30,7 +30,7 @@ const STAGED_FILE: &str = "content";
 pub async fn start(
     root: Result<&Arc<Dir>, io::Error>,
     path: StoragePath,
-) -> Result<Box<dyn WriteFileSession>, StartWriteFileError> {
+) -> Result<WriteSession, StartWriteFileError> {
     let root = root.map_err(start_error)?.clone();
     let (root, path, dir, parent_metadata, file) =
         tokio::task::spawn_blocking(move || {
@@ -57,7 +57,7 @@ pub async fn start(
         .map_err(|error| start_error(io::Error::other(error)))?
         .map_err(start_error)?;
     let file = AsyncFile::from_std(file);
-    Ok(Box::new(LocalFileWriteSession {
+    Ok(WriteSession {
         staging: Some(Staging {
             root,
             path,
@@ -67,7 +67,7 @@ pub async fn start(
         }),
         state: State::Open,
         failure: None,
-    }))
+    })
 }
 
 fn target_path(path: &StoragePath) -> io::Result<(&Path, &OsStr)> {
@@ -173,13 +173,13 @@ enum State {
     Done(Operation, Result<(), WriteFileError>),
 }
 
-struct LocalFileWriteSession {
+pub struct WriteSession {
     staging: Option<Staging>,
     state: State,
     failure: Option<WriteFileError>,
 }
 
-impl LocalFileWriteSession {
+impl WriteSession {
     fn latch<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
         result.map_err(|error| {
             let error = write_error(error);
@@ -218,7 +218,7 @@ impl LocalFileWriteSession {
     }
 }
 
-impl AsyncWrite for LocalFileWriteSession {
+impl AsyncWrite for WriteSession {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -270,7 +270,7 @@ impl AsyncWrite for LocalFileWriteSession {
 }
 
 #[async_trait::async_trait(?Send)]
-impl WriteFileSession for LocalFileWriteSession {
+impl WriteFileSession for WriteSession {
     async fn finish(&mut self) -> Result<(), WriteFileError> {
         self.finalize(Operation::Commit).await
     }

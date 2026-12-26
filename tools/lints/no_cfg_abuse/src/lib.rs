@@ -203,7 +203,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                 is_native_file_platform(&predicate)
             }
             "crates/anymount/src/storages/local/file_system_native.rs"
-            | "crates/anymount/src/storages/local/native_file_write/start.rs"
+            | "crates/anymount/src/storages/local/write_session_native.rs"
             | "crates/anymount/src/config_repositories/config_dir.rs"
             | "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
