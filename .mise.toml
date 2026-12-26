@@ -4,9 +4,6 @@ rust = "latest"
 [env]
 _.file = [".env.default", ".env"]
 
-[task_config]
-includes = [".mise/tasks", ".mise/tasks/lint.toml"]
-
 [tasks.fmt]
 description = "Format code"
 run = "cargo fmt"
