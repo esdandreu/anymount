@@ -2,7 +2,7 @@
 name = "no_mod_rs"
 version = "0.1.0"
 authors = ["esdandreu"]
-description = "Dylint lint that forbids mod.rs files"
+description = "Dylint lint for mod.rs placement and test utility exports"
 edition = "2024"
 publish = false
 
@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 dylint_linting = "=6.0.4"
+syn = { version = "2", features = ["full"] }
 
 [dev-dependencies]
 dylint_testing = "=6.0.4"
