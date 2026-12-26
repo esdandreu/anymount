@@ -34,8 +34,12 @@ Use the returned handle for all reads; it does not need the JavaScript
 connector to stay alive. `readDir(path)` returns JSON entries with `name`,
 `is_dir`, and `size`. `readFile(path, offset, length)` returns a `Uint8Array`;
 pass `offset` as a JavaScript `bigint` and request at most 65,536 bytes.
-Paths are storage-relative. For local browser storage, call `open()` from a
-user gesture to show the directory picker once.
+Paths are storage-relative. For local browser storage, pick a directory from a
+user gesture or restore a saved handle, then call
+`JsStorageConnector.fromBrowserDirectory(handle, identity)` and `open()`.
+Opening a JSON-only `{"type":"browser"}` connector returns `SetupError` for
+the missing handle without showing a picker. The browser workspace API still
+opens the picker when mounting a new directory.
 
 For OneDrive, register the exact same-origin redirect URI as a Microsoft
 single-page application (SPA) redirect. The token, Graph, and download endpoints

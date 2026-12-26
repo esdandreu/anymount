@@ -4,6 +4,7 @@ use crate::domain::{
     RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
     StoragePath,
 };
+use crate::storages::LocalStorage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
 use serde_json::json;
@@ -40,16 +41,24 @@ impl JsStorageConnector {
     pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
-        if identity.is_empty() || identity.len() > 256 {
-            return Err(authorization_error(AuthorizationError::Setup));
-        }
-        let storage_key =
-            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        Ok(Self {
-            connector: config.create_connector(identity),
-            continuation: RefCell::new(None),
-            redirect_sequence: Cell::new(0),
-            storage_key,
+        Self::with_connector(identity, |identity| {
+            config.create_connector(identity)
+        })
+    }
+
+    /// Creates a connector from a browser directory handle without prompting.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SetupError` if the identity is invalid. A missing handle is
+    /// reported by `open`.
+    #[wasm_bindgen(js_name = fromBrowserDirectory)]
+    pub fn from_browser_directory(
+        handle: JsValue,
+        identity: String,
+    ) -> Result<Self, JsValue> {
+        Self::with_connector(identity, |_| {
+            Box::new(LocalStorage::connector_from_directory_handle(handle))
         })
     }
 
@@ -60,14 +69,21 @@ impl JsStorageConnector {
     /// Returns an error if sign-in is required or the provider cannot open
     /// storage.
     pub async fn open(&self) -> Result<JsStorage, JsValue> {
-        let storage = self.connector.connect().await.map_err(|error| {
-            authorization_error(match error {
-                ConnectStorageError::NotAuthenticated { .. } => {
-                    AuthorizationError::SignInRequired
-                }
-                ConnectStorageError::Failed { .. } => AuthorizationError::Setup,
-            })
-        })?;
+        let storage =
+            self.connector
+                .connect()
+                .await
+                .map_err(|error| match error {
+                    ConnectStorageError::NotAuthenticated { .. } => {
+                        authorization_error(AuthorizationError::SignInRequired)
+                    }
+                    ConnectStorageError::Failed { .. } => {
+                        authorization_error(AuthorizationError::Setup)
+                    }
+                    ConnectStorageError::MissingInput { .. } => {
+                        js_error("SetupError", &error.to_string())
+                    }
+                })?;
         Ok(JsStorage { storage })
     }
 
@@ -234,6 +250,23 @@ impl JsStorage {
 }
 
 impl JsStorageConnector {
+    fn with_connector(
+        identity: String,
+        create_connector: impl FnOnce(String) -> Box<dyn StorageConnector>,
+    ) -> Result<Self, JsValue> {
+        if identity.is_empty() || identity.len() > 256 {
+            return Err(authorization_error(AuthorizationError::Setup));
+        }
+        let storage_key =
+            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
+        Ok(Self {
+            connector: create_connector(identity),
+            continuation: RefCell::new(None),
+            redirect_sequence: Cell::new(0),
+            storage_key,
+        })
+    }
+
     fn redirect_flow(
         &self,
     ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
@@ -425,7 +458,7 @@ mod tests {
 
     const REDIRECT: &str = "https://host.example/callback";
 
-    fn install_browser_globals() -> (Function, Array, Array) {
+    fn install_browser_globals() -> (Function, Array, Array, JsValue) {
         let fixture: Array = Function::new_no_args(
             r#"
         const names = [
@@ -435,6 +468,7 @@ mod tests {
         const entries = new Map();
         const requests = [];
         const picks = [];
+        const directory = { async *values() { yield { name: 'folder', kind: 'directory' }; } };
         const location = { href: 'https://host.example/' };
         const storage = {
             getItem(key) { return entries.get(key) ?? null; },
@@ -480,14 +514,14 @@ mod tests {
             fetch: { configurable: true, value: fetch },
             showDirectoryPicker: { configurable: true, value: async () => {
                 picks.push(true);
-                return { async *values() { yield { name: 'folder', kind: 'directory' }; } };
+                return directory;
             } }
         });
         const restore = () => names.forEach((name, i) => {
             if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
             else delete globalThis[name];
         });
-        return [restore, requests, picks];
+        return [restore, requests, picks, directory];
         "#,
         )
         .call0(&JsValue::UNDEFINED)
@@ -497,6 +531,7 @@ mod tests {
             fixture.get(0).unchecked_into(),
             fixture.get(1).unchecked_into(),
             fixture.get(2).unchecked_into(),
+            fixture.get(3),
         )
     }
 
@@ -533,7 +568,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn fresh_page_signs_in_once_and_reads_onedrive() {
-        let (restore, requests, picks) = install_browser_globals();
+        let (restore, requests, picks, directory) = install_browser_globals();
         assert_eq!(
             error_name(
                 JsStorageConnector::new(
@@ -659,9 +694,59 @@ mod tests {
         assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
         assert_eq!(requests.length(), 4);
 
-        let local =
-            JsStorageConnector::new(r#"{"type":"browser"}"#, "local".into())
-                .expect("browser storage config");
+        let browser_config = r#"{"type":"browser"}"#;
+        for identity in [String::new(), "a".repeat(257)] {
+            assert_eq!(
+                error_name(
+                    JsStorageConnector::new(browser_config, identity.clone())
+                        .expect_err("invalid identity"),
+                ),
+                "SetupError"
+            );
+            assert_eq!(
+                error_name(
+                    JsStorageConnector::from_browser_directory(
+                        directory.clone(),
+                        identity,
+                    )
+                    .expect_err("invalid identity"),
+                ),
+                "SetupError"
+            );
+        }
+        for local in [
+            JsStorageConnector::new(browser_config, "local".into())
+                .expect("browser storage config"),
+            JsStorageConnector::from_browser_directory(
+                JsValue::NULL,
+                "local".into(),
+            )
+            .expect("null handle checked on open"),
+            JsStorageConnector::from_browser_directory(
+                JsValue::UNDEFINED,
+                "local".into(),
+            )
+            .expect("undefined handle checked on open"),
+        ] {
+            let error = local
+                .open()
+                .await
+                .expect_err("directory handle required")
+                .dyn_into::<js_sys::Error>()
+                .expect("JavaScript error");
+            assert_eq!(String::from(error.name()), "SetupError");
+            assert_eq!(
+                String::from(error.message()),
+                "missing input for browser storage: directory handle"
+            );
+        }
+        assert_eq!(picks.length(), 0);
+
+        let local = JsStorageConnector::from_browser_directory(
+            directory,
+            "local".into(),
+        )
+        .expect("browser directory connector");
         assert_eq!(
             error_name(
                 local
@@ -690,7 +775,7 @@ mod tests {
                     .expect("entry JSON");
             assert_eq!(listing, expected);
         }
-        assert_eq!(picks.length(), 1);
+        assert_eq!(picks.length(), 0);
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");

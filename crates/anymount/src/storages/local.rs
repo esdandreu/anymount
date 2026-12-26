@@ -7,8 +7,6 @@ mod write_session_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod write_session_native;
 
-#[cfg(target_arch = "wasm32")]
-pub use file_system_browser::BrowserStorageConfig;
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_system_native::DEFAULT_LOCAL_CHUNK_SIZE;
 
