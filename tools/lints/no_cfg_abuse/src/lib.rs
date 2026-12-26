@@ -202,7 +202,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs" => {
                 is_native_file_platform(&predicate)
             }
-            "crates/anymount/src/storages/local/native_file_system.rs"
+            "crates/anymount/src/storages/local/file_system_native.rs"
             | "crates/anymount/src/storages/local/native_file_write/start.rs"
             | "crates/anymount/src/config_repositories/config_dir.rs"
             | "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
@@ -268,7 +268,7 @@ fn native_write_permissions_allow_only_filesystem_platform_selection() {
     );
     assert_eq!(check_source(path, source).unwrap(), 1);
     assert_eq!(
-        check_source(Path::new("crates/anymount/src/storages/local/native_file_system.rs"), source).unwrap(),
+        check_source(Path::new("crates/anymount/src/storages/local/file_system_native.rs"), source).unwrap(),
         3
     );
 }
@@ -410,7 +410,7 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/storages/local/native_file_system.rs"),
+            Path::new("crates/anymount/src/storages/local/file_system_native.rs"),
             "fn f() { #[cfg(unix)] {} #[cfg(windows)] {} }"
         )
         .unwrap(),

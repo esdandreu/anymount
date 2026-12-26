@@ -20,7 +20,7 @@ use wasm_bindgen_futures::JsFuture;
 
 /// Stores files in a browser-authorized directory.
 #[derive(Clone)]
-pub struct BrowserFileSystem {
+pub struct FileSystemBrowser {
     handle: JsValue,
 }
 
@@ -28,18 +28,18 @@ impl LocalStorage {
     /// Uses an existing browser-authorized directory handle.
     pub fn from_directory_handle(handle: JsValue) -> Self {
         Self {
-            file_system: BrowserFileSystem::new(handle),
+            file_system: FileSystemBrowser::new(handle),
         }
     }
 }
 
-impl BrowserFileSystem {
+impl FileSystemBrowser {
     fn new(handle: JsValue) -> Self {
         Self { handle }
     }
 }
 
-impl LocalFileSystem for BrowserFileSystem {
+impl LocalFileSystem for FileSystemBrowser {
     fn access(&self) -> Option<&dyn StorageAccess> {
         Some(self)
     }
@@ -183,7 +183,7 @@ impl LocalFileSystem for BrowserFileSystem {
     }
 }
 
-impl BrowserFileSystem {
+impl FileSystemBrowser {
     fn error_name(&self, error: &JsValue) -> Option<String> {
         let name = Reflect::get(error, &JsValue::from_str("name"))
             .ok()
@@ -378,7 +378,7 @@ fn js_message(error: &JsValue) -> String {
 }
 
 #[async_trait(?Send)]
-impl StorageAccess for BrowserFileSystem {
+impl StorageAccess for FileSystemBrowser {
     async fn check(
         &self,
         request_permission: bool,

@@ -1,4 +1,4 @@
-use super::{BrowserFileSystem, call};
+use super::{FileSystemBrowser, call};
 use crate::domain::{WriteFileError, WriteFileSession};
 use async_trait::async_trait;
 use futures::{Future, future::poll_fn, io::AsyncWrite};
@@ -22,7 +22,7 @@ enum State {
 }
 
 pub struct BrowserWriteSession<'a> {
-    storage: &'a BrowserFileSystem,
+    storage: &'a FileSystemBrowser,
     writable: JsValue,
     pending: Option<JsFuture>,
     aborting_write: Option<JsFuture>,
@@ -31,7 +31,7 @@ pub struct BrowserWriteSession<'a> {
 }
 
 impl<'a> BrowserWriteSession<'a> {
-    pub fn new(storage: &'a BrowserFileSystem, writable: JsValue) -> Self {
+    pub fn new(storage: &'a FileSystemBrowser, writable: JsValue) -> Self {
         Self {
             storage,
             writable,
@@ -220,7 +220,7 @@ fn closed() -> WriteFileError {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserFileSystem, BrowserWriteSession, WRITE_CHUNK_SIZE};
+    use super::{BrowserWriteSession, FileSystemBrowser, WRITE_CHUNK_SIZE};
     use crate::domain::{StoragePath, WriteFileSession};
     use crate::storages::local::LocalFileSystem;
     use crate::test_utils::mocks::handle;
@@ -256,7 +256,7 @@ mod tests {
      {
         let handle = handle();
         set(&handle, "holdWrite", JsValue::TRUE);
-        let storage = BrowserFileSystem::new(handle.clone());
+        let storage = FileSystemBrowser::new(handle.clone());
         let mut session =
             storage.start_write_file(path()).await.expect("start");
         let input = vec![42; WRITE_CHUNK_SIZE * 3];
@@ -298,7 +298,7 @@ mod tests {
     async fn abort_waits_for_cleanup_and_drop_does_not_close() {
         let handle = handle();
         set(&handle, "holdAbort", JsValue::TRUE);
-        let storage = BrowserFileSystem::new(handle.clone());
+        let storage = FileSystemBrowser::new(handle.clone());
         let mut session =
             storage.start_write_file(path()).await.expect("start");
         session.write_all(b"discard").await.expect("write");
@@ -323,7 +323,7 @@ mod tests {
     #[wasm_bindgen_test]
     async fn empty_file_finishes_without_a_write() {
         let handle = handle();
-        let storage = BrowserFileSystem::new(handle.clone());
+        let storage = FileSystemBrowser::new(handle.clone());
         let mut session =
             storage.start_write_file(path()).await.expect("start");
         assert_eq!(session.write(&[]).await.expect("empty write"), 0);
@@ -335,7 +335,7 @@ mod tests {
     #[wasm_bindgen_test]
     async fn synchronous_browser_failures_are_latched_without_committing() {
         let handle = handle();
-        let storage = BrowserFileSystem::new(handle.clone());
+        let storage = FileSystemBrowser::new(handle.clone());
         let mut session =
             storage.start_write_file(path()).await.expect("start");
         let writable =

@@ -1,17 +1,17 @@
 #[cfg(target_arch = "wasm32")]
-mod browser_file_system;
+mod file_system_browser;
 #[cfg(not(target_arch = "wasm32"))]
-mod native_file_system;
+mod file_system_native;
 
 #[cfg(target_arch = "wasm32")]
-pub use browser_file_system::BrowserStorageConfig;
+pub use file_system_browser::BrowserStorageConfig;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_file_system::DEFAULT_LOCAL_CHUNK_SIZE;
+pub use file_system_native::DEFAULT_LOCAL_CHUNK_SIZE;
 
 #[cfg(target_arch = "wasm32")]
-use browser_file_system::BrowserFileSystem as PlatformFileSystem;
+use file_system_browser::FileSystemBrowser as PlatformFileSystem;
 #[cfg(not(target_arch = "wasm32"))]
-use native_file_system::NativeFileSystem as PlatformFileSystem;
+use file_system_native::FileSystemNative as PlatformFileSystem;
 
 use crate::domain::{
     DirEntry, DirStream, ReadDirError, ReadFileAtError, StartWriteFileError,
