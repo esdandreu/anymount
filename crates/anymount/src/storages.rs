@@ -1,9 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
-pub mod local;
-pub mod onedrive;
+mod local;
+mod onedrive;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use local::{LocalDirEntry, LocalStorage};
-pub use onedrive::{
-    OneDriveConfig, OneDriveConnector, OneDriveDirEntry, OneDriveStorage,
-};
+pub use local::LocalStorage;
+pub use onedrive::OneDriveStorage;

@@ -1,20 +1,18 @@
 //! Implements OneDrive storage and authorization.
 
-pub mod oauth_runtime;
+mod oauth_runtime;
 mod one_drive_connector;
 mod one_drive_storage;
 mod one_drive_write_session;
 
-pub use one_drive_connector::{
-    OneDriveConnector, OneDriveStatus, RequestCredential,
-};
-pub use one_drive_storage::{OneDriveDirEntry, OneDriveStorage};
+pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,
     StorageConnector,
 };
 use oauth_runtime::OAuthRuntime;
+use one_drive_connector::{OneDriveConnector, RequestCredential};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
@@ -22,7 +20,7 @@ const DEFAULT_TOKEN_EXPIRY_BUFFER_SECS: u64 = 60;
 
 /// Records the registration and resource to which the provider grant belongs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GrantBinding {
+struct GrantBinding {
     pub provider: String,
     pub client_id: String,
     pub authority: String,
@@ -34,7 +32,7 @@ pub struct GrantBinding {
 /// Set `client_id` to the public app registration used for sign-in.
 /// Access tokens are opaque. Unknown expiry and absent refresh tokens are valid.
 #[derive(Clone, Deserialize, Serialize)]
-pub struct OneDriveConfig {
+struct OneDriveConfig {
     #[serde(default)]
     pub root: PathBuf,
     #[serde(default = "default_endpoint")]
@@ -73,7 +71,7 @@ impl OneDriveConfig {
     ///
     /// Rejects unsupported resource endpoints and mismatched grant bindings,
     /// or returns a setup error if the HTTP runtime cannot initialize.
-    pub fn into_connector(
+    fn into_connector(
         self,
         identity: String,
     ) -> Result<OneDriveConnector, AuthorizationError> {
@@ -141,11 +139,14 @@ impl StorageConnector for FailedOneDriveConnector {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_utils {
+    mod fake_oauth_runtime;
+
+    pub use fake_oauth_runtime::FakeOAuthRuntime;
+
     use super::{
         OneDriveConfig, OneDriveConnector, one_drive_connector::with_runtime,
     };
     use crate::domain::CredentialUpdate;
-    use crate::test_utils::mocks::FakeOAuthRuntime;
     use serde_json::json;
 
     pub fn config() -> OneDriveConfig {
@@ -205,10 +206,9 @@ mod tests {
     use super::{
         OneDriveConfig,
         one_drive_connector::with_runtime,
-        test_utils::{config, connector},
+        test_utils::{FakeOAuthRuntime, config, connector},
     };
     use crate::domain::AuthorizationError;
-    use crate::test_utils::mocks::FakeOAuthRuntime;
     use serde_json::json;
 
     #[test]

@@ -186,6 +186,7 @@ dependencies = [
  "crossterm 0.28.1",
  "insta",
  "ratatui",
+ "serde_json",
  "tokio",
 ]
 

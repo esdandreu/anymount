@@ -9,7 +9,7 @@ use crate::domain::{
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
-pub const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
+const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
 
 #[derive(Clone)]
 pub struct LocalStorage {
@@ -23,7 +23,7 @@ struct RootOpenError {
     message: String,
 }
 
-pub struct LocalDirEntry {
+struct LocalDirEntry {
     file_name: String,
     is_dir: bool,
     size: u64,

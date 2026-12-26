@@ -1,10 +1,8 @@
-use crate::{
-    domain::AuthorizationError,
-    storages::onedrive::oauth_runtime::{
-        DownloadBody, DownloadResponse, OAuthRuntime, OAuthRuntimePort,
-        RuntimeFuture,
-    },
+use super::super::oauth_runtime::{
+    DownloadBody, DownloadResponse, OAuthRuntime, OAuthRuntimePort,
+    RuntimeFuture,
 };
+use crate::domain::AuthorizationError;
 use futures::channel::oneshot;
 use std::{
     collections::VecDeque,
