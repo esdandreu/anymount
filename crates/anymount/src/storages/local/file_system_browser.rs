@@ -1,5 +1,6 @@
 //! Accesses local files through browser-authorized directory handles.
 
+#[path = "file_system_browser/browser_write_session.rs"]
 mod browser_write_session;
 
 use super::{LocalDirEntry, LocalFileSystem, LocalStorage};
@@ -20,7 +21,7 @@ use wasm_bindgen_futures::JsFuture;
 
 /// Stores files in a browser-authorized directory.
 #[derive(Clone)]
-pub struct FileSystemBrowser {
+pub struct FileSystem {
     handle: JsValue,
 }
 
@@ -28,18 +29,18 @@ impl LocalStorage {
     /// Uses an existing browser-authorized directory handle.
     pub fn from_directory_handle(handle: JsValue) -> Self {
         Self {
-            file_system: FileSystemBrowser::new(handle),
+            file_system: FileSystem::new(handle),
         }
     }
 }
 
-impl FileSystemBrowser {
+impl FileSystem {
     fn new(handle: JsValue) -> Self {
         Self { handle }
     }
 }
 
-impl LocalFileSystem for FileSystemBrowser {
+impl LocalFileSystem for FileSystem {
     fn access(&self) -> Option<&dyn StorageAccess> {
         Some(self)
     }
@@ -183,7 +184,7 @@ impl LocalFileSystem for FileSystemBrowser {
     }
 }
 
-impl FileSystemBrowser {
+impl FileSystem {
     fn error_name(&self, error: &JsValue) -> Option<String> {
         let name = Reflect::get(error, &JsValue::from_str("name"))
             .ok()
@@ -378,7 +379,7 @@ fn js_message(error: &JsValue) -> String {
 }
 
 #[async_trait(?Send)]
-impl StorageAccess for FileSystemBrowser {
+impl StorageAccess for FileSystem {
     async fn check(
         &self,
         request_permission: bool,

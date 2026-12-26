@@ -17,7 +17,7 @@ use futures::io::{AsyncWrite, AsyncWriteExt};
 pub const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
 
 #[derive(Clone)]
-pub struct FileSystemNative {
+pub struct FileSystem {
     root: Result<std::sync::Arc<Dir>, RootOpenError>,
     chunk_size: usize,
 }
@@ -32,7 +32,7 @@ impl LocalStorage {
     /// Uses the filesystem directory at `root`.
     pub fn new(root: PathBuf) -> Self {
         Self {
-            file_system: FileSystemNative::new(root),
+            file_system: FileSystem::new(root),
         }
     }
 
@@ -43,7 +43,7 @@ impl LocalStorage {
     }
 }
 
-impl FileSystemNative {
+impl FileSystem {
     fn new(root: PathBuf) -> Self {
         let root = Dir::open_ambient_dir(root, ambient_authority())
             .map(std::sync::Arc::new)
@@ -70,7 +70,7 @@ fn read_dir_error(source: std::io::Error) -> ReadDirError {
     }
 }
 
-impl FileSystemNative {
+impl FileSystem {
     fn read_dir_entries(
         &self,
         path: StoragePath,
@@ -103,7 +103,7 @@ impl FileSystemNative {
     }
 }
 
-impl LocalFileSystem for FileSystemNative {
+impl LocalFileSystem for FileSystem {
     async fn read_dir(
         &self,
         path: StoragePath,

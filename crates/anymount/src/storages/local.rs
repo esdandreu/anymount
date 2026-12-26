@@ -1,17 +1,16 @@
 #[cfg(target_arch = "wasm32")]
-mod file_system_browser;
+#[path = "local/file_system_browser.rs"]
+mod platform;
 #[cfg(not(target_arch = "wasm32"))]
-mod file_system_native;
+#[path = "local/file_system_native.rs"]
+mod platform;
 
 #[cfg(target_arch = "wasm32")]
-pub use file_system_browser::BrowserStorageConfig;
+pub use platform::BrowserStorageConfig;
 #[cfg(not(target_arch = "wasm32"))]
-pub use file_system_native::DEFAULT_LOCAL_CHUNK_SIZE;
+pub use platform::DEFAULT_LOCAL_CHUNK_SIZE;
 
-#[cfg(target_arch = "wasm32")]
-use file_system_browser::FileSystemBrowser as PlatformFileSystem;
-#[cfg(not(target_arch = "wasm32"))]
-use file_system_native::FileSystemNative as PlatformFileSystem;
+use platform::FileSystem;
 
 use crate::domain::{
     DirEntry, DirStream, ReadDirError, ReadFileAtError, StartWriteFileError,
@@ -72,7 +71,7 @@ impl DirEntry for LocalDirEntry {
 /// Provides storage rooted at a local directory.
 #[derive(Clone)]
 pub struct LocalStorage {
-    file_system: PlatformFileSystem,
+    file_system: FileSystem,
 }
 
 impl std::fmt::Debug for LocalStorage {

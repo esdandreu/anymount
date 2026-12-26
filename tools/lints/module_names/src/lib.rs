@@ -100,9 +100,11 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
 
         let expected = expected_file_names(&file, &public_items);
         let actual_file_name = file.file_name().unwrap_or_default().to_string_lossy();
-        let platform_base = ["_unix.rs", "_windows.rs", "_linux.rs", "_macos.rs"]
-            .into_iter()
-            .find_map(|suffix| actual_file_name.strip_suffix(suffix));
+        let platform_base = [
+            "_unix.rs", "_windows.rs", "_linux.rs", "_macos.rs", "_browser.rs", "_native.rs",
+        ]
+        .into_iter()
+        .find_map(|suffix| actual_file_name.strip_suffix(suffix));
         if !expected.iter().any(|name| {
             name == &actual_file_name
                 || platform_base.is_some_and(|base| name.strip_suffix(".rs") == Some(base))
@@ -494,7 +496,7 @@ fn accepts_module_name_that_matches_public_function() {
 
 #[test]
 fn platform_suffix_still_requires_a_matching_export() {
-    for platform in ["unix", "windows", "linux", "macos"] {
+    for platform in ["unix", "windows", "linux", "macos", "browser", "native"] {
         let temp_dir = tempfile::tempdir().expect("temporary directory");
         let matching = format!("open_config_file_{platform}.rs");
         let unrelated = format!("unrelated_{platform}.rs");
