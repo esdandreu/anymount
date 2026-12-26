@@ -1,6 +1,7 @@
 import init, {
   BrowserDriverApi,
   JsStorageConnector,
+  remember_directory_handle,
 } from "./pkg/anymount_browser.js";
 import {
   mountSelectedWorkspace,
@@ -51,7 +52,7 @@ function showError(error) {
 
 workspaceButton.addEventListener("click", async () => {
   try {
-    await mountSelectedWorkspace(driver, connector, workspace);
+    await mountSelectedWorkspace(driver, connector, workspace, remember_directory_handle);
     setWorkspace(browserMount());
     await loadNote();
   } catch (error) {

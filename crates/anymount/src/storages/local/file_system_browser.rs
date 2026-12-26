@@ -6,6 +6,7 @@ use crate::domain::{
     StorageConfig, StorageConnector, StoragePath, WriteFileError,
     WriteFileSession,
 };
+use crate::open_directory_handle::open_directory_handle;
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
@@ -24,15 +25,6 @@ impl LocalStorage {
     pub fn from_directory_handle(handle: JsValue) -> Self {
         Self {
             file_system: FileSystem::new(handle),
-        }
-    }
-
-    /// Creates a connector for an existing browser directory handle.
-    pub fn connector_from_directory_handle(
-        handle: JsValue,
-    ) -> impl StorageConnector {
-        BrowserStorageConnector {
-            directory: Some(handle),
         }
     }
 }
@@ -295,29 +287,36 @@ impl StorageConfig for BrowserStorageConfig {
         "browser"
     }
 
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(BrowserStorageConnector { directory: None })
+    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
+        Box::new(BrowserStorageConnector {
+            identity: JsValue::from_str(&identity),
+        })
     }
 }
 
 struct BrowserStorageConnector {
-    directory: Option<JsValue>,
+    identity: JsValue,
 }
 
 #[async_trait(?Send)]
 impl StorageConnector for BrowserStorageConnector {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        let directory = self
-            .directory
-            .as_ref()
-            .filter(|handle| !handle.is_null() && !handle.is_undefined())
-            .ok_or(ConnectStorageError::MissingInput {
+        let directory = open_directory_handle(&self.identity, None)
+            .await
+            .map_err(|error| ConnectStorageError::Failed {
+                kind: "browser",
+                message: format!(
+                    "could not read saved directory handle: {}",
+                    js_message(&error)
+                ),
+            })?;
+        if directory.is_null() || directory.is_undefined() {
+            return Err(ConnectStorageError::MissingInput {
                 kind: "browser",
                 input: "directory handle",
-            })?;
-        Ok(Box::new(LocalStorage::from_directory_handle(
-            directory.clone(),
-        )))
+            });
+        }
+        Ok(Box::new(LocalStorage::from_directory_handle(directory)))
     }
 }
 

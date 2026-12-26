@@ -41,12 +41,17 @@ test("canceled or ungranted selections do not replace the workspace", async (t) 
     else delete globalThis.showDirectoryPicker;
   });
   const original = { name: "old location" };
+  let saved = original;
   let mounted = original;
   const connector = {};
+  const rememberDirectory = async (identity, handle) => {
+    assert.equal(identity, "workspace");
+    saved = handle;
+  };
   const driver = {
-    async mount_workspace(_name, _path, source, input) {
+    async mount_workspace(_name, _path, source) {
       assert.equal(source, connector);
-      mounted = input;
+      mounted = saved;
     },
   };
   let permission = "prompt";
@@ -65,12 +70,15 @@ test("canceled or ungranted selections do not replace the workspace", async (t) 
     },
   });
 
-  await assert.rejects(mountSelectedWorkspace(driver, connector, "workspace"), /permission is needed/);
+  const select = () => mountSelectedWorkspace(driver, connector, "workspace", rememberDirectory);
+  await assert.rejects(select(), /permission is needed/);
   permission = "canceled";
-  await assert.rejects(mountSelectedWorkspace(driver, connector, "workspace"), { name: "AbortError" });
+  await assert.rejects(select(), { name: "AbortError" });
+  assert.equal(saved, original);
   assert.equal(mounted, original);
 
   permission = "granted";
-  await mountSelectedWorkspace(driver, connector, "workspace");
+  await select();
+  assert.equal(saved, handle);
   assert.equal(mounted, handle);
 });

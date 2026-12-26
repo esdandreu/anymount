@@ -1,9 +1,9 @@
 use super::{BrowserDriver, BrowserMount, BrowserWorkspace};
-use crate::JsStorageConnector;
 use crate::domain::{
     Mount, StartWriteFileError, Storage, StorageAccessError, StoragePath,
     WriteFileError,
 };
+use crate::drivers::adapters::JsStorageConnector;
 use futures::io::AsyncWriteExt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -27,8 +27,6 @@ impl BrowserDriverApi {
 
     /// Opens a connector and mounts its storage as a workspace.
     ///
-    /// Optional input goes to the connector unchanged.
-    ///
     /// # Errors
     ///
     /// Returns an error if the connector cannot open or access is not granted.
@@ -37,9 +35,8 @@ impl BrowserDriverApi {
         name: String,
         path: String,
         connector: &JsStorageConnector,
-        input: Option<JsValue>,
     ) -> Result<(), JsValue> {
-        let mount = Self::open_workspace(name, path, connector, input).await?;
+        let mount = Self::open_workspace(name, path, connector).await?;
         mount
             .connect()
             .await
@@ -59,7 +56,7 @@ impl BrowserDriverApi {
         path: String,
         connector: &JsStorageConnector,
     ) -> Result<bool, JsValue> {
-        let mount = Self::open_workspace(name, path, connector, None).await?;
+        let mount = Self::open_workspace(name, path, connector).await?;
         let connected = mount
             .check_access()
             .await
@@ -180,9 +177,8 @@ impl BrowserDriverApi {
         name: String,
         path: String,
         connector: &JsStorageConnector,
-        input: Option<JsValue>,
     ) -> Result<BrowserMount, JsValue> {
-        let storage = connector.open(input).await?.into_storage();
+        let storage = connector.open().await?.into_storage();
         Ok(BrowserMount::new(
             name,
             PathBuf::from(path),

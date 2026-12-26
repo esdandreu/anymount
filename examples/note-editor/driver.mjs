@@ -6,11 +6,12 @@ export function supportsBrowserWorkspace() {
   );
 }
 
-export async function mountSelectedWorkspace(driver, connector, workspace) {
+export async function mountSelectedWorkspace(driver, connector, workspace, rememberDirectory) {
   const options = { mode: "readwrite" };
   const handle = await globalThis.showDirectoryPicker(options);
   if ((await handle.queryPermission(options)) !== "granted") {
     throw new Error("Workspace permission is needed.");
   }
-  await driver.mount_workspace(workspace, workspace, connector, handle);
+  await rememberDirectory(workspace, handle);
+  await driver.mount_workspace(workspace, workspace, connector);
 }

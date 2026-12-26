@@ -37,10 +37,10 @@ returned `JsStorage`. It does not need the connector to stay alive.
 `is_dir`, and `size`. `readFile(path, offset, length)` returns a `Uint8Array`;
 pass `offset` as a JavaScript `bigint` and request at most 65,536 bytes.
 Paths are storage-relative. For `{"type":"browser"}`, pick a directory from a
-user gesture and call `await driver.mount_workspace(name, path, connector, handle)`.
-The driver passes the handle to the connector, which saves it in IndexedDB
-under the configuration identity. For direct reads without mounting, pass the
-handle to `await connector.open(handle)` instead.
+user gesture and call `await remember_directory_handle(identity, handle)`.
+This saves the handle in IndexedDB under the configuration identity. Use the
+same identity when creating the connector. `mount_workspace` and `open()` use
+the saved handle without taking a directory handle argument.
 After a reload or browser restart, recreate the connector with the same
 identity and call `await driver.restore_workspace(name, path, connector)`.
 No picker opens. If no handle was saved or site data was cleared, it returns

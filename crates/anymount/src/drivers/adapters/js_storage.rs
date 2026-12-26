@@ -1,15 +1,11 @@
-mod open_directory_handle;
-
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, ReadDirError, ReadFileAtError,
     RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
     StoragePath,
 };
-use crate::storages::LocalStorage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
-use open_directory_handle::open_directory_handle;
 use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
@@ -22,7 +18,6 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
-    directory_identity: Option<JsValue>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
     redirect_sequence: Cell<u64>,
     storage_key: JsValue,
@@ -48,69 +43,35 @@ impl JsStorageConnector {
         if identity.is_empty() || identity.len() > 256 {
             return Err(authorization_error(AuthorizationError::Setup));
         }
-        let directory_identity =
-            (config.kind() == "browser").then(|| JsValue::from_str(&identity));
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
         Ok(Self::with_connector(
             config.create_connector(identity),
-            directory_identity,
             storage_key,
         ))
     }
 
-    /// Opens storage without prompting. Browser storage saves an optional
-    /// directory handle and reuses it on subsequent opens.
+    /// Opens storage through the configured connector.
     ///
     /// # Errors
     ///
-    /// Returns an error if sign-in is required, the directory handle is
-    /// missing or cannot be saved, or the provider cannot open storage.
-    pub async fn open(
-        &self,
-        directory_handle: Option<JsValue>,
-    ) -> Result<JsStorage, JsValue> {
-        let directory_handle = directory_handle
-            .filter(|handle| !handle.is_null() && !handle.is_undefined());
-        let storage = if let Some(identity) = &self.directory_identity {
-            if let Some(handle) = &directory_handle
-                && (!handle.is_object()
-                    || Reflect::get(handle, &"kind".into())? != "directory"
-                    || !Reflect::get(handle, &"values".into())?.is_function())
-            {
-                return Err(js_error("SetupError", "expected a directory handle"));
-            }
-            let handle = open_directory_handle(identity, directory_handle)
-                .await
-                .map_err(|_| {
-                    js_error(
-                        "DirectoryHandleStorageError",
-                        "could not read or save the directory handle in IndexedDB",
-                    )
-                })?;
-            LocalStorage::connector_from_directory_handle(handle)
+    /// Returns an error if sign-in or input is required, or connection fails.
+    pub async fn open(&self) -> Result<JsStorage, JsValue> {
+        let storage =
+            self.connector
                 .connect()
                 .await
-        } else {
-            if directory_handle.is_some() {
-                return Err(js_error(
-                    "SetupError",
-                    "directory handles are only supported by browser storage",
-                ));
-            }
-            self.connector.connect().await
-        }
-        .map_err(|error| match error {
-            ConnectStorageError::NotAuthenticated { .. } => {
-                authorization_error(AuthorizationError::SignInRequired)
-            }
-            ConnectStorageError::Failed { .. } => {
-                authorization_error(AuthorizationError::Setup)
-            }
-            ConnectStorageError::MissingInput { .. } => {
-                js_error("SetupError", &error.to_string())
-            }
-        })?;
+                .map_err(|error| match error {
+                    ConnectStorageError::NotAuthenticated { .. } => {
+                        authorization_error(AuthorizationError::SignInRequired)
+                    }
+                    ConnectStorageError::Failed { .. } => {
+                        js_error("StorageConnectionError", &error.to_string())
+                    }
+                    ConnectStorageError::MissingInput { .. } => {
+                        js_error("SetupError", &error.to_string())
+                    }
+                })?;
         Ok(storage.into())
     }
 
@@ -204,7 +165,7 @@ impl JsStorageConnector {
         self.call_session_storage("removeItem", None)?;
         clear_result?;
         exchange.await.map_err(authorization_error)?;
-        self.open(None).await
+        self.open().await
     }
 }
 
@@ -292,12 +253,10 @@ impl JsStorage {
 impl JsStorageConnector {
     fn with_connector(
         connector: Box<dyn StorageConnector>,
-        directory_identity: Option<JsValue>,
         storage_key: JsValue,
     ) -> Self {
         Self {
             connector,
-            directory_identity,
             continuation: RefCell::new(None),
             redirect_sequence: Cell::new(0),
             storage_key,
@@ -306,7 +265,7 @@ impl JsStorageConnector {
 
     #[cfg(test)]
     pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
-        Self::with_connector(connector, None, JsValue::UNDEFINED)
+        Self::with_connector(connector, JsValue::UNDEFINED)
     }
 
     fn redirect_flow(
@@ -493,7 +452,11 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 #[cfg(test)]
 mod tests {
     use super::JsStorageConnector;
-    use crate::drivers::browser::BrowserDriverApi;
+    use crate::{
+        domain::{Config, MountConfig},
+        drivers::browser::BrowserDriverApi,
+        remember_directory_handle,
+    };
     use js_sys::{Array, Function, Object, Reflect};
     use serde_json::{Value, json};
     use wasm_bindgen::{JsCast, JsValue};
@@ -531,6 +494,7 @@ mod tests {
                             if (mode !== 'readonly') throw new Error('wrong mode for get');
                             const request = {};
                             queueMicrotask(() => {
+                                if (key === 'unavailable') return transaction.onabort();
                                 request.result = handles.get(key);
                                 transaction.oncomplete();
                             });
@@ -679,7 +643,7 @@ mod tests {
         };
         let page = api();
         assert_eq!(
-            error_name(page.open(None).await.expect_err("sign-in required")),
+            error_name(page.open().await.expect_err("sign-in required")),
             "SignInRequiredError"
         );
         assert!(
@@ -762,7 +726,7 @@ mod tests {
         assert!(page.begin_redirect(REDIRECT).await.is_err());
         let driver = BrowserDriverApi::new();
         driver
-            .mount_workspace("drive".into(), "drive".into(), &page, None)
+            .mount_workspace("drive".into(), "drive".into(), &page)
             .await
             .expect("open and mount OneDrive");
         assert!(driver.is_connected("drive".into()).expect("drive status"));
@@ -805,19 +769,33 @@ mod tests {
             JsStorageConnector::new(browser_config, identity.into())
                 .expect("browser storage config")
         };
-        for input in [None, Some(JsValue::NULL), Some(JsValue::UNDEFINED)] {
-            let error = local("local")
-                .open(input)
-                .await
-                .expect_err("directory handle required")
-                .dyn_into::<js_sys::Error>()
-                .expect("JavaScript error");
-            assert_eq!(String::from(error.name()), "SetupError");
-            assert_eq!(
-                String::from(error.message()),
-                "missing input for browser storage: directory handle"
-            );
-        }
+        let config = Config {
+            driver: None,
+            mount: MountConfig {
+                name: "local".into(),
+                path: "local".into(),
+                storage: serde_json::from_str(browser_config)
+                    .expect("registered browser storage"),
+            },
+        };
+        let missing = local("local")
+            .open()
+            .await
+            .expect_err("directory handle required")
+            .dyn_into::<js_sys::Error>()
+            .expect("JavaScript error");
+        assert_eq!(String::from(missing.name()), "SetupError");
+        assert_eq!(
+            String::from(missing.message()),
+            "missing input for browser storage: directory handle"
+        );
+        assert!(matches!(
+            crate::mount(&config).await,
+            Err(crate::MountError::CannotMount(
+                crate::domain::MountError::CannotMountAtPath { path, message }
+            )) if path == config.mount.path
+                && message == "missing input for browser storage: directory handle"
+        ));
         assert_eq!(picks.length(), 0);
 
         let first = local("local");
@@ -839,53 +817,52 @@ mod tests {
         assert_eq!(picks.length(), 0);
         assert_eq!(
             error_name(
-                api()
-                    .open(Some(directory.clone()))
+                remember_directory_handle("aborted", directory.clone())
                     .await
-                    .expect_err("unexpected handle")
+                    .expect_err("transaction aborted")
+            ),
+            "DirectoryHandleStorageError"
+        );
+        assert_eq!(
+            error_name(
+                local("aborted")
+                    .open()
+                    .await
+                    .expect_err("no committed handle")
             ),
             "SetupError"
         );
-        let aborted = local("aborted");
         assert_eq!(
             error_name(
                 driver
                     .mount_workspace(
                         "drive".into(),
                         "drive".into(),
-                        &aborted,
-                        Some(directory.clone()),
+                        &local("unavailable")
                     )
                     .await
-                    .expect_err("transaction aborted")
+                    .expect_err("saved handle read failed")
             ),
-            "DirectoryHandleStorageError"
+            "StorageConnectionError"
         );
         assert!(driver.is_connected("drive".into()).expect("original drive"));
-        assert_eq!(
-            error_name(
-                aborted.open(None).await.expect_err("no committed handle")
-            ),
-            "SetupError"
-        );
+        remember_directory_handle("local", directory)
+            .await
+            .expect("save selected directory");
         driver
-            .mount_workspace(
-                "local".into(),
-                "local".into(),
-                &first,
-                Some(directory),
-            )
+            .mount_workspace("local".into(), "local".into(), &first)
             .await
             .expect("open selected directory");
         drop(first);
         drop(driver);
+        let mount = crate::mount(&config)
+            .await
+            .expect("mount saved directory via generic config");
+        mount.connect().await.expect("connect saved directory");
 
         assert_eq!(
             error_name(
-                local("other")
-                    .open(None)
-                    .await
-                    .expect_err("different identity")
+                local("other").open().await.expect_err("different identity")
             ),
             "SetupError"
         );
@@ -898,15 +875,13 @@ mod tests {
         );
         assert_eq!(
             error_name(
-                restored
-                    .open(Some(Object::new().into()))
+                remember_directory_handle("local", Object::new().into())
                     .await
                     .expect_err("invalid replacement")
             ),
             "SetupError"
         );
-        let storage =
-            restored.open(None).await.expect("restore saved directory");
+        let storage = restored.open().await.expect("restore saved directory");
         drop(restored);
         let (first, second) =
             futures::join!(storage.read_dir(""), storage.read_dir(""));

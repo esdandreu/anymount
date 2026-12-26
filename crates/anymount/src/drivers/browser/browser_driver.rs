@@ -337,16 +337,11 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    async fn shared_mount_uses_registered_browser_driver_and_storage_config() {
-        let storage: Box<dyn StorageConfig> =
-            serde_json::from_str(r#"{"type":"browser"}"#)
-                .expect("browser storage configuration is registered");
-        let global = js_sys::global();
+    async fn browser_mount_checks_root_access() {
         let handle = Function::new_no_args(
             r#"
             return {
                 permission: 'prompt',
-                picks: 0,
                 async queryPermission() {
                     if (this.permission === 'denied') {
                         throw new DOMException('denied', 'NotAllowedError');
@@ -358,50 +353,9 @@ mod tests {
         )
         .call0(&JsValue::NULL)
         .expect("create handle");
-        let picker = Function::new_with_args(
-            "handle",
-            "return () => { handle.picks++; return Promise.resolve(handle); }",
-        )
-        .call1(&JsValue::NULL, &handle)
-        .expect("create picker");
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
-        )
-        .expect("install directory picker");
-
-        let config = Config {
-            driver: None,
-            mount: MountConfig {
-                name: "workspace".to_owned(),
-                path: PathBuf::from("workspace"),
-                storage,
-            },
-        };
-        let result = crate::mount(&config).await;
-        assert!(matches!(
-            result,
-            Err(crate::MountError::CannotMount(
-                crate::domain::MountError::CannotMountAtPath { path, message }
-            )) if path == config.mount.path
-                && message == "missing input for browser storage: directory handle"
-        ));
-        assert_eq!(
-            Reflect::get(&handle, &JsValue::from_str("picks"))
-                .expect("picker count")
-                .as_f64(),
-            Some(0.0)
-        );
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove directory picker");
-
         let mount = super::BrowserMount::new(
-            config.mount.name,
-            config.mount.path,
+            "workspace".into(),
+            "workspace".into(),
             Rc::from(browser_storage(handle.clone())),
         );
         assert_eq!(mount.name(), "workspace");
@@ -950,7 +904,6 @@ mod tests {
                 "workspace".into(),
                 "workspace".into(),
                 &browser_connector(handle.clone()),
-                None,
             )
             .await
             .expect("mount");
@@ -1053,7 +1006,6 @@ mod tests {
                 "workspace".into(),
                 "workspace".into(),
                 &browser_connector(first),
-                None,
             )
             .await
             .expect("mount");
@@ -1077,7 +1029,6 @@ mod tests {
                     "workspace".into(),
                     "workspace".into(),
                     &browser_connector(pending),
-                    None,
                 )
                 .await
                 .is_err()
