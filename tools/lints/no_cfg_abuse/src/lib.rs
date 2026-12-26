@@ -168,8 +168,10 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
         }
         return match path {
             "crates/anymount/src/lib.rs"
-            | "crates/anymount/src/config_repositories.rs"
-            | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
+            | "crates/anymount/src/config_repositories.rs" => is_not_wasm(&predicate),
+            "crates/anymount/src/test_utils/mocks/mod.rs" => {
+                is_wasm(&predicate) || is_not_wasm(&predicate)
+            }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
             "crates/anymount/src/storages/onedrive.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_storage.rs"
@@ -195,7 +197,7 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
                     || is_wasm(&predicate)
             }
             "crates/anymount/src/drivers/adapters.rs" => {
-                if is_wasm(&predicate) {
+                if is_wasm(&predicate) || is_not_wasm(&predicate) {
                     return true;
                 }
                 let Meta::List(list) = &predicate else {
@@ -214,14 +216,17 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
                                 })
                         })
             }
-            "crates/anymount/src/test_utils/mocks/mod.rs" => {
-                is_not_wasm(&predicate)
-            }
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
-            "crates/anymount/src/storages/local.rs"
-            | "crates/anymount/src/config_repositories/config_dir.rs" => is_unix_or_windows(&predicate),
+            "crates/anymount/src/storages/local/file_permissions/preserve.rs" => {
+                is_native_file_platform(&predicate)
+            }
+            "crates/anymount/src/storages/local/file_system_native.rs"
+            | "crates/anymount/src/storages/local/write_session_native.rs"
+            | "crates/anymount/src/config_repositories/config_dir.rs" => {
+                is_unix_or_windows(&predicate)
+            }
             _ => false,
         };
     }
@@ -249,12 +254,61 @@ fn is_wasm(meta: &Meta) -> bool {
     has_value(meta, "target_arch", "wasm32")
 }
 
+fn is_native_file_platform(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(_) => is_unix_or_windows(meta),
+        Meta::List(list)
+            if list.path.is_ident("any") || list.path.is_ident("not") =>
+        {
+            Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .is_ok_and(|args| {
+                    !args.is_empty() && args.iter().all(is_native_file_platform)
+                })
+        }
+        _ => has_value(meta, "target_os", "linux")
+            || has_value(meta, "target_os", "macos"),
+    }
+}
+
 fn is_unix_or_windows(meta: &Meta) -> bool {
     matches!(meta, Meta::Path(path) if path.is_ident("unix") || path.is_ident("windows"))
 }
 
 fn is_not_wasm(meta: &Meta) -> bool {
     matches!(meta, Meta::List(list) if list.path.is_ident("not") && syn::parse2::<Meta>(list.tokens.clone()).is_ok_and(|inner| is_wasm(&inner)))
+}
+
+#[test]
+fn native_write_permissions_allow_only_filesystem_platform_selection() {
+    let source = r#"
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))] fn unsupported() {}
+        #[cfg(not(windows))] fn unix_publish() {}
+        #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
+    "#;
+    let path = Path::new(
+        "crates/anymount/src/storages/local/file_permissions/preserve.rs",
+    );
+    assert_eq!(check_source(path, source).unwrap(), 1);
+    assert_eq!(
+        check_source(Path::new("crates/anymount/src/storages/local/file_system_native.rs"), source).unwrap(),
+        3
+    );
+}
+
+#[test]
+fn local_storage_and_shared_mocks_allow_only_wasm_selection() {
+    let source = r#"
+        #[cfg(target_arch = "wasm32")] mod browser;
+        #[cfg(not(target_arch = "wasm32"))] mod native;
+        #[cfg(unix)] mod unix;
+    "#;
+    for file in [
+        "crates/anymount/src/storages/local.rs",
+        "crates/anymount/src/test_utils/mocks/mod.rs",
+    ] {
+        assert_eq!(check_source(Path::new(file), source).unwrap(), 1);
+    }
 }
 
 #[test]
@@ -382,6 +436,7 @@ fn accepts_only_explicit_exceptions() {
             adapters,
             r#"
                 #[cfg(any(target_os = "windows", feature = "fuse"))] mod blocking_storage;
+                #[cfg(not(target_arch = "wasm32"))] mod local;
                 #[cfg(target_arch = "wasm32")] mod js_storage;
                 #[cfg(target_arch = "wasm32")] pub use js_storage::JsStorage;
             "#,
@@ -402,12 +457,12 @@ fn accepts_only_explicit_exceptions() {
     );
     assert_eq!(check_source(Path::new("other.rs"), "#[cfg(feature = \"fuse\")] mod fuse;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/src/drivers.rs"), "#[cfg(target_arch = \"wasm32\")] mod browser; #[cfg(all(unix, feature = \"fuse\"))] mod fuse; #[cfg(target_arch = \"arm\")] mod other;").unwrap(), 2);
-    assert_eq!(check_source(Path::new("crates/anymount/src/storages.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod local; #[cfg(not(target_arch = \"arm\"))] mod other;").unwrap(), 1);
+    assert_eq!(check_source(Path::new("crates/anymount/src/storages.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod local; #[cfg(not(target_arch = \"arm\"))] mod other;").unwrap(), 2);
     assert_eq!(check_source(Path::new("crates/anymount/src/config_repositories.rs"), "#[cfg(not(target_arch = \"wasm32\"))] mod config_dir; #[cfg(unix)] mod other;").unwrap(), 1);
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/storages/local.rs"),
+            Path::new("crates/anymount/src/storages/local/file_system_native.rs"),
             "fn f() { #[cfg(unix)] {} #[cfg(windows)] {} }"
         )
         .unwrap(),

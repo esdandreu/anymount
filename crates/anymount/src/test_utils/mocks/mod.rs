@@ -1,6 +1,8 @@
 mod cannot_connect_storage_config;
 mod counting_writer;
 mod empty_storage_config;
+#[cfg(target_arch = "wasm32")]
+mod fake_browser_directory_handle;
 #[cfg(not(target_arch = "wasm32"))]
 mod fake_oauth_runtime;
 mod fake_writer;
@@ -19,6 +21,8 @@ mod test_dir_entry;
 pub use cannot_connect_storage_config::CannotConnectStorageConfig;
 pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;
+#[cfg(target_arch = "wasm32")]
+pub use fake_browser_directory_handle::FakeBrowserDirectoryHandle;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fake_oauth_runtime::{FakeOAuthRuntime, RecordedRequest};
 pub use fake_writer::FakeWriter;

@@ -1,37 +1,25 @@
-//! Implements the browser workspace driver using user-authorized directory handles.
-
 #[path = "browser_driver_api.rs"]
 mod browser_driver_api;
-#[path = "browser_write_session.rs"]
-mod browser_write_session;
-#[cfg(test)]
-#[path = "test_utils/mod.rs"]
-mod test_utils;
+#[path = "workspace_write_session.rs"]
+mod workspace_write_session;
 
 pub use browser_driver_api::BrowserDriverApi;
 
-use browser_write_session::{BrowserWriteSession, WorkspaceWriteSession};
+use workspace_write_session::WorkspaceWriteSession;
 
 use crate::domain::{
-    ConnectMountError, ConnectStorageError, DirEntry, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
-    ReadFileAtError, StartWriteFileError, Storage, StorageConfig,
-    StorageConnector, StoragePath, UnregisterMountError, WriteFileError,
-    WriteFileSession,
+    ConnectMountError, DisconnectMountError, Driver, DriverConfig, Mount,
+    MountConfig, MountError, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StorageAccessError, StoragePath,
+    UnregisterMountError, WriteFileSession,
 };
 use async_trait::async_trait;
-use futures::{
-    StreamExt,
-    io::{AsyncWrite, AsyncWriteExt},
-};
-use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use futures::{StreamExt, io::AsyncWrite};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::JsFuture;
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
 /// Selects the browser workspace driver.
@@ -51,7 +39,7 @@ inventory::submit! {
     }
 }
 
-/// Manages browser workspaces backed by directory handles.
+/// Manages browser workspaces.
 #[derive(Default)]
 pub struct BrowserDriver {
     mounts: RefCell<HashMap<String, BrowserWorkspace>>,
@@ -60,57 +48,24 @@ pub struct BrowserDriver {
 #[derive(Clone)]
 struct BrowserWorkspace {
     storage: Rc<dyn Storage>,
-    handle: Option<JsValue>,
     connected: Rc<Cell<bool>>,
 }
 
-#[derive(Debug, thiserror::Error)]
-enum ConnectPermissionError {
-    #[error("storage permission denied")]
-    PermissionDenied,
-    #[error("storage operation failed: {message}")]
-    Failed { message: String },
-}
-
 impl BrowserWorkspace {
-    fn new(storage: Rc<dyn Storage>, handle: Option<JsValue>) -> Self {
-        let connected = Rc::new(Cell::new(handle.is_none()));
-        Self {
-            storage,
-            handle,
-            connected,
-        }
+    fn new(storage: Rc<dyn Storage>) -> Self {
+        let connected = Rc::new(Cell::new(storage.access().is_none()));
+        Self { storage, connected }
     }
 
     async fn connect(
         &self,
         request_permission: bool,
-    ) -> Result<bool, ConnectPermissionError> {
+    ) -> Result<bool, StorageAccessError> {
         self.connected.set(false);
-        let Some(handle) = &self.handle else {
-            self.connected.set(true);
-            return Ok(true);
+        let connected = match self.storage.access() {
+            Some(access) => access.check(request_permission).await?,
+            None => true,
         };
-        let options = Object::new();
-        Reflect::set(
-            &options,
-            &JsValue::from_str("mode"),
-            &JsValue::from_str("readwrite"),
-        )
-        .map_err(connect_permission_error)?;
-        let mut permission =
-            call_async(handle, "queryPermission", &Array::of1(&options))
-                .await
-                .map_err(connect_permission_error)?;
-        if permission.as_string().as_deref() != Some("granted")
-            && request_permission
-        {
-            permission =
-                call_async(handle, "requestPermission", &Array::of1(&options))
-                    .await
-                    .map_err(connect_permission_error)?;
-        }
-        let connected = permission.as_string().as_deref() == Some("granted");
         self.connected.set(connected);
         Ok(connected)
     }
@@ -134,7 +89,7 @@ impl Storage for BrowserWorkspace {
             return Err(ReadDirError::Disconnected);
         }
         let result = self.storage.read_dir(path).await;
-        if self.handle.is_none() {
+        if self.storage.access().is_none() {
             return result;
         }
         let entries = result.inspect_err(|error| {
@@ -163,13 +118,12 @@ impl Storage for BrowserWorkspace {
         self.storage
             .read_file_at(path, writer, range)
             .await
-            .map_err(|error| {
-                if self.handle.is_some()
-                    && matches!(error, ReadFileAtError::PermissionDenied)
+            .inspect_err(|error| {
+                if matches!(error, ReadFileAtError::PermissionDenied)
+                    && self.storage.access().is_some()
                 {
                     self.disconnect();
                 }
-                error
             })
     }
 
@@ -207,22 +161,8 @@ impl BrowserDriver {
         }
     }
 
-    fn register(
-        &self,
-        name: String,
-        path: PathBuf,
-        storage: Rc<dyn Storage>,
-        handle: Option<JsValue>,
-    ) -> BrowserMount {
-        let workspace = BrowserWorkspace::new(storage, handle);
-        self.mounts
-            .borrow_mut()
-            .insert(name.clone(), workspace.clone());
-        BrowserMount {
-            name,
-            path,
-            workspace,
-        }
+    fn register(&self, name: String, workspace: BrowserWorkspace) {
+        self.mounts.borrow_mut().insert(name, workspace);
     }
 }
 
@@ -245,19 +185,13 @@ impl Driver for BrowserDriver {
                 message: error.to_string(),
             }
         })?;
-        let handle = storage
-            .as_any()
-            .and_then(|storage| {
-                storage.downcast_ref::<FileSystemAccessStorage>()
-            })
-            .map(|storage| storage.handle.clone());
-        let storage = Rc::from(storage);
-        Ok(Box::new(self.register(
+        let mount = BrowserMount::new(
             mount.name.clone(),
             mount.path.clone(),
-            storage,
-            handle,
-        )))
+            Rc::from(storage),
+        );
+        self.register(mount.name.clone(), mount.workspace.clone());
+        Ok(Box::new(mount))
     }
 
     async fn unmount(&self, name: &str) -> Result<(), MountError> {
@@ -270,6 +204,26 @@ struct BrowserMount {
     name: String,
     path: PathBuf,
     workspace: BrowserWorkspace,
+}
+
+impl BrowserMount {
+    fn new(name: String, path: PathBuf, storage: Rc<dyn Storage>) -> Self {
+        Self {
+            name,
+            path,
+            workspace: BrowserWorkspace::new(storage),
+        }
+    }
+
+    async fn check_access(&self) -> Result<bool, ConnectMountError> {
+        self.workspace
+            .connect(false)
+            .await
+            .map_err(|error| ConnectMountError {
+                path: self.path.clone(),
+                message: error.to_string(),
+            })
+    }
 }
 
 #[async_trait(?Send)]
@@ -287,12 +241,7 @@ impl Mount for BrowserMount {
     }
 
     async fn connect(&self) -> Result<(), ConnectMountError> {
-        if self.workspace.connect(false).await.map_err(|error| {
-            ConnectMountError {
-                path: self.path.clone(),
-                message: error.to_string(),
-            }
-        })? {
+        if self.check_access().await? {
             Ok(())
         } else {
             Err(ConnectMountError {
@@ -318,404 +267,25 @@ impl Mount for BrowserMount {
     }
 }
 
-/// Stores files in a browser-authorized directory.
-pub struct FileSystemAccessStorage {
-    handle: JsValue,
-}
-
-struct FileSystemAccessDirEntry {
-    name: String,
-    is_directory: bool,
-}
-
-impl DirEntry for FileSystemAccessDirEntry {
-    fn file_name(&self) -> String {
-        self.name.clone()
-    }
-
-    fn is_dir(&self) -> bool {
-        self.is_directory
-    }
-
-    fn size(&self) -> Option<u64> {
-        None
-    }
-
-    fn accessed(&self) -> Option<std::time::SystemTime> {
-        None
-    }
-}
-
-impl FileSystemAccessStorage {
-    /// Creates a storage provider from a directory handle.
-    pub fn new(handle: JsValue) -> Self {
-        Self { handle }
-    }
-}
-
-impl std::fmt::Debug for FileSystemAccessStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileSystemAccessStorage")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait(?Send)]
-impl Storage for FileSystemAccessStorage {
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-
-    async fn read_dir(
-        &self,
-        path: StoragePath,
-    ) -> Result<crate::domain::DirStream, ReadDirError> {
-        let parts: Vec<_> = path.as_path().iter().collect();
-        let directory = self
-            .directory_handle(&parts)
-            .await
-            .map_err(|error| self.read_dir_error(error))?;
-        let iterator = call(&directory, "values", &Array::new())
-            .map_err(|error| self.read_dir_error(error))?;
-        let storage = Self {
-            handle: self.handle.clone(),
-        };
-        Ok(Box::pin(futures::stream::unfold(
-            Some((iterator, storage)),
-            |state| async move {
-                let (iterator, storage) = state?;
-                let result = async {
-                    let next = call_async(&iterator, "next", &Array::new())
-                        .await
-                        .map_err(|error| storage.read_dir_error(error))?;
-                    let done = Reflect::get(&next, &JsValue::from_str("done"))
-                        .map_err(|error| storage.read_dir_error(error))?;
-                    if done.as_bool().unwrap_or(false) {
-                        return Ok(None);
-                    }
-                    let entry =
-                        Reflect::get(&next, &JsValue::from_str("value"))
-                            .map_err(|error| storage.read_dir_error(error))?;
-                    let name = Reflect::get(&entry, &JsValue::from_str("name"))
-                        .map_err(|error| storage.read_dir_error(error))?
-                        .as_string()
-                        .ok_or_else(|| ReadDirError::Unknown {
-                            message: "directory entry has no name".to_owned(),
-                        })?;
-                    let kind = Reflect::get(&entry, &JsValue::from_str("kind"))
-                        .map_err(|error| storage.read_dir_error(error))?
-                        .as_string()
-                        .ok_or_else(|| ReadDirError::Unknown {
-                            message: "directory entry has no kind".to_owned(),
-                        })?;
-                    let is_directory = match kind.as_str() {
-                        "directory" => true,
-                        "file" => false,
-                        _ => {
-                            return Err(ReadDirError::Unknown {
-                                message: format!(
-                                    "unknown directory entry kind: {kind}"
-                                ),
-                            });
-                        }
-                    };
-                    Ok(Some(Box::new(FileSystemAccessDirEntry {
-                        name,
-                        is_directory,
-                    }) as Box<dyn DirEntry>))
-                }
-                .await;
-                match result {
-                    Ok(Some(entry)) => {
-                        Some((Ok(entry), Some((iterator, storage))))
-                    }
-                    Ok(None) => None,
-                    Err(error) => Some((Err(error), None)),
-                }
-            },
-        )))
-    }
-
-    async fn read_file_at(
-        &self,
-        path: StoragePath,
-        writer: &mut (dyn AsyncWrite + Unpin),
-        range: std::ops::Range<u64>,
-    ) -> Result<u64, ReadFileAtError> {
-        if range.start > range.end || range.end > 9_007_199_254_740_991 {
-            return Err(ReadFileAtError::RangeNotSatisfiable);
-        }
-        let file_handle = self
-            .file_handle(path, false)
-            .await
-            .map_err(|error| self.read_file_error(error))?;
-        let file = call_async(&file_handle, "getFile", &Array::new())
-            .await
-            .map_err(|error| self.read_file_error(error))?;
-        let mut offset = range.start;
-        while offset < range.end {
-            let end = offset
-                + (range.end - offset)
-                    .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64);
-            let slice = call(
-                &file,
-                "slice",
-                &Array::of2(
-                    &JsValue::from_f64(offset as f64),
-                    &JsValue::from_f64(end as f64),
-                ),
-            )
-            .map_err(|error| self.read_file_error(error))?;
-            let buffer = call_async(&slice, "arrayBuffer", &Array::new())
-                .await
-                .map_err(|error| self.read_file_error(error))?;
-            let bytes = Uint8Array::new(&buffer).to_vec();
-            if bytes.is_empty() {
-                break;
-            }
-            if bytes.len() as u64 > end - offset {
-                return Err(ReadFileAtError::Unknown {
-                    message: "provider returned too much data".into(),
-                });
-            }
-            writer
-                .write_all(&bytes)
-                .await
-                .map_err(ReadFileAtError::Write)?;
-            offset += bytes.len() as u64;
-        }
-        Ok(offset - range.start)
-    }
-
-    async fn start_write_file(
-        &self,
-        path: StoragePath,
-    ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
-        let file_handle = self
-            .file_handle(path, true)
-            .await
-            .map_err(|error| self.start_write_file_error(error))?;
-        let writable =
-            call_async(&file_handle, "createWritable", &Array::new())
-                .await
-                .map_err(|error| self.start_write_file_error(error))?;
-        Ok(Box::new(BrowserWriteSession::new(self, writable)))
-    }
-}
-
-impl FileSystemAccessStorage {
-    fn error_name(&self, error: &JsValue) -> Option<String> {
-        let name = Reflect::get(error, &JsValue::from_str("name"))
-            .ok()
-            .and_then(|value| value.as_string());
-        name
-    }
-
-    fn read_dir_error(&self, error: JsValue) -> ReadDirError {
-        match self.error_name(&error).as_deref() {
-            Some("NotFoundError") => ReadDirError::NotFound,
-            Some("NotAllowedError") => ReadDirError::PermissionDenied,
-            Some("TypeMismatchError") => ReadDirError::NotADirectory,
-            _ => ReadDirError::Unknown {
-                message: js_message(&error),
-            },
-        }
-    }
-
-    fn read_file_error(&self, error: JsValue) -> ReadFileAtError {
-        match self.error_name(&error).as_deref() {
-            Some("NotFoundError") => ReadFileAtError::NotFound,
-            Some("NotAllowedError") => ReadFileAtError::PermissionDenied,
-            Some("TypeMismatchError") => ReadFileAtError::NotAFile,
-            _ => ReadFileAtError::Unknown {
-                message: js_message(&error),
-            },
-        }
-    }
-
-    fn start_write_file_error(&self, error: JsValue) -> StartWriteFileError {
-        match self.error_name(&error).as_deref() {
-            Some("NotFoundError") => StartWriteFileError::NotFound,
-            Some("NotAllowedError") => StartWriteFileError::PermissionDenied,
-            Some("TypeMismatchError") => StartWriteFileError::NotAFile,
-            _ => StartWriteFileError::Failed {
-                message: js_message(&error),
-            },
-        }
-    }
-
-    fn write_error(&self, error: JsValue) -> WriteFileError {
-        match self.error_name(&error).as_deref() {
-            Some("NotFoundError") => WriteFileError::NotFound,
-            Some("NotAllowedError") => WriteFileError::PermissionDenied,
-            Some("TypeMismatchError") => WriteFileError::NotAFile,
-            _ => WriteFileError::Failed {
-                message: js_message(&error),
-            },
-        }
-    }
-
-    async fn directory_handle(
-        &self,
-        directories: &[&std::ffi::OsStr],
-    ) -> Result<JsValue, JsValue> {
-        let mut parent = self.handle.clone();
-        for directory in directories {
-            let name = directory
-                .to_str()
-                .ok_or_else(|| JsValue::from_str("path is not UTF-8"))?;
-            parent = call_async(
-                &parent,
-                "getDirectoryHandle",
-                &Array::of1(&JsValue::from_str(name)),
-            )
-            .await?;
-        }
-        Ok(parent)
-    }
-
-    async fn file_handle(
-        &self,
-        path: StoragePath,
-        create: bool,
-    ) -> Result<JsValue, JsValue> {
-        let parts: Vec<_> = path.as_path().iter().collect();
-        let (name, directories) = parts
-            .split_last()
-            .ok_or_else(|| JsValue::from_str("file path is empty"))?;
-        let parent = self.directory_handle(directories).await?;
-        let name = name
-            .to_str()
-            .ok_or_else(|| JsValue::from_str("path is not UTF-8"))?;
-        let options = Object::new();
-        Reflect::set(
-            &options,
-            &JsValue::from_str("create"),
-            &JsValue::from_bool(create),
-        )?;
-        call_async(
-            &parent,
-            "getFileHandle",
-            &Array::of2(&JsValue::from_str(name), &options),
-        )
-        .await
-    }
-}
-
-/// Selects a browser directory as storage.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
-pub struct BrowserStorageConfig;
-
-#[typetag::serde(name = "browser")]
-impl StorageConfig for BrowserStorageConfig {
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(*self)
-    }
-}
-
-#[async_trait(?Send)]
-impl StorageConnector for BrowserStorageConfig {
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        Ok(Box::new(self.pick_directory().await?))
-    }
-}
-
-impl BrowserStorageConfig {
-    async fn pick_directory(
-        &self,
-    ) -> Result<FileSystemAccessStorage, ConnectStorageError> {
-        let options = Object::new();
-        Reflect::set(
-            &options,
-            &JsValue::from_str("mode"),
-            &JsValue::from_str("readwrite"),
-        )
-        .map_err(|error| ConnectStorageError::Failed {
-            kind: self.kind(),
-            message: js_message(&error),
-        })?;
-        let handle = call_async(
-            &js_sys::global(),
-            "showDirectoryPicker",
-            &Array::of1(&options),
-        )
-        .await
-        .map_err(|error| ConnectStorageError::Failed {
-            kind: self.kind(),
-            message: js_message(&error),
-        })?;
-        Ok(FileSystemAccessStorage::new(handle))
-    }
-}
-
-async fn call_async(
-    receiver: &JsValue,
-    method: &str,
-    args: &Array,
-) -> Result<JsValue, JsValue> {
-    let promise: Promise =
-        call(receiver, method, args)?.dyn_into().map_err(|_| {
-            JsValue::from_str("browser API did not return a promise")
-        })?;
-    JsFuture::from(promise).await
-}
-
-fn call(
-    receiver: &JsValue,
-    method: &str,
-    args: &Array,
-) -> Result<JsValue, JsValue> {
-    let function: Function =
-        Reflect::get(receiver, &JsValue::from_str(method))?
-            .dyn_into()
-            .map_err(|_| {
-                JsValue::from_str("browser API method is unavailable")
-            })?;
-    function.apply(receiver, args)
-}
-
-fn connect_permission_error(error: JsValue) -> ConnectPermissionError {
-    match Reflect::get(&error, &JsValue::from_str("name"))
-        .ok()
-        .and_then(|value| value.as_string())
-        .as_deref()
-    {
-        Some("NotAllowedError") => ConnectPermissionError::PermissionDenied,
-        _ => ConnectPermissionError::Failed {
-            message: js_message(&error),
-        },
-    }
-}
-
-fn js_message(error: &JsValue) -> String {
-    Reflect::get(error, &JsValue::from_str("message"))
-        .ok()
-        .and_then(|message| message.as_string())
-        .unwrap_or_else(|| format!("{error:?}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use crate::domain::{Config, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
         init_driver,
     };
+    use crate::storages::local::LocalStorage;
+    use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
+    use futures::io::AsyncWriteExt;
     use js_sys::{Function, Reflect};
+    use std::{path::PathBuf, rc::Rc};
     use wasm_bindgen::JsValue;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use futures::io::AsyncWriteExt;
-
     fn workspace(handle: JsValue) -> super::BrowserWorkspace {
-        super::BrowserWorkspace::new(
-            std::rc::Rc::new(super::FileSystemAccessStorage::new(
-                handle.clone(),
-            )),
-            Some(handle),
-        )
+        super::BrowserWorkspace::new(Rc::new(
+            LocalStorage::from_directory_handle(handle),
+        ))
     }
 
     #[wasm_bindgen_test]
@@ -773,8 +343,21 @@ mod tests {
                 .expect("browser storage configuration is registered");
         let global = js_sys::global();
         let handle = Function::new_no_args(
-            "return { permission: 'prompt', picks: 0, queryPermission: async function() { return this.permission; } }",
-        ).call0(&JsValue::NULL).expect("create handle");
+            r#"
+            return {
+                permission: 'prompt',
+                picks: 0,
+                async queryPermission() {
+                    if (this.permission === 'denied') {
+                        throw new DOMException('denied', 'NotAllowedError');
+                    }
+                    return this.permission;
+                }
+            };
+            "#,
+        )
+        .call0(&JsValue::NULL)
+        .expect("create handle");
         let picker = Function::new_with_args(
             "handle",
             "return () => { handle.picks++; return Promise.resolve(handle); }",
@@ -806,13 +389,24 @@ mod tests {
 
         assert_eq!(mount.name(), "workspace");
         assert!(!mount.is_connected());
-        assert!(mount.connect().await.is_err());
-        Reflect::set(
-            &handle,
-            &JsValue::from_str("permission"),
-            &JsValue::from_str("granted"),
-        )
-        .expect("grant permission");
+        let set_permission = |permission| {
+            Reflect::set(
+                &handle,
+                &JsValue::from_str("permission"),
+                &JsValue::from_str(permission),
+            )
+            .expect("set permission");
+        };
+        let error = mount.connect().await.expect_err("permission is pending");
+        assert_eq!(
+            error.message,
+            "browser workspace permission is not granted"
+        );
+        set_permission("denied");
+        let error = mount.connect().await.expect_err("permission denied");
+        assert_eq!(error.message, "storage permission denied");
+        assert!(!mount.is_connected());
+        set_permission("granted");
         mount.connect().await.expect("connect");
         assert!(mount.is_connected());
         mount.disconnect().await.expect("disconnect");
@@ -932,30 +526,7 @@ mod tests {
         );
         let handle =
             create_handle.call0(&JsValue::NULL).expect("create handle");
-        let picker = Function::new_with_args(
-            "handle",
-            "return () => Promise.resolve(handle)",
-        )
-        .call1(&JsValue::NULL, &handle)
-        .expect("create picker");
-        let global = js_sys::global();
-        Reflect::set(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-            &picker,
-        )
-        .expect("install picker");
-        let config: Box<dyn StorageConfig> =
-            serde_json::from_str(r#"{"type":"browser"}"#).expect("config");
-        let provider = config
-            .create_connector("workspace".to_owned())
-            .connect()
-            .await
-            .expect("select directory");
-        let storage = super::BrowserWorkspace::new(
-            std::rc::Rc::from(provider),
-            Some(handle.clone()),
-        );
+        let storage = workspace(handle.clone());
         let path =
             StoragePath::try_from(PathBuf::from("note.bin")).expect("path");
         let mut writer = Vec::new();
@@ -1042,20 +613,13 @@ mod tests {
             3
         );
         assert_eq!(writer, [0, 255, 42]);
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove picker");
     }
 
     #[wasm_bindgen_test]
     async fn browser_ranges_await_partial_pending_sinks_at_current_position() {
         use crate::domain::StoragePath;
-        use crate::drivers::browser::browser_driver::test_utils::handle;
-        use crate::test_utils::mocks::FakeWriter;
 
-        let storage = workspace(handle());
+        let storage = workspace(FakeBrowserDirectoryHandle::default().into());
         storage.connect(false).await.expect("connect");
         let path = StoragePath::try_from(PathBuf::from("file")).expect("path");
         let mut writer = FakeWriter::new();
@@ -1075,11 +639,9 @@ mod tests {
     #[wasm_bindgen_test]
     async fn browser_sink_errors_do_not_disconnect_or_finalize_the_sink() {
         use crate::domain::{ReadFileAtError, StoragePath};
-        use crate::drivers::browser::browser_driver::test_utils::handle;
-        use crate::test_utils::mocks::FakeWriter;
 
         for zero in [false, true] {
-            let handle = handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let storage = workspace(handle.clone());
             storage.connect(false).await.expect("connect");
             let path =
@@ -1122,10 +684,9 @@ mod tests {
     async fn browser_ranges_stage_directly_into_sessions_until_caller_finishes()
     {
         use crate::domain::StoragePath;
-        use crate::drivers::browser::browser_driver::test_utils::handle;
 
         for abort in [false, true] {
-            let handle = handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let storage = workspace(handle.clone());
             storage.connect(false).await.expect("connect");
             let path =
@@ -1241,7 +802,7 @@ mod tests {
         use crate::domain::{ReadDirError, StoragePath};
         use crate::test_utils::mocks::{MockStorage, TestDirEntry};
         use futures::StreamExt;
-        use std::{path::Path, rc::Rc};
+        use std::path::Path;
 
         let mut storage = MockStorage::new();
         storage
@@ -1259,7 +820,7 @@ mod tests {
                     accessed: None,
                 })])
             });
-        let workspace = BrowserWorkspace::new(Rc::new(storage), None);
+        let workspace = BrowserWorkspace::new(Rc::new(storage));
         let private = StoragePath::try_from(PathBuf::from("private"))
             .expect("private path");
         assert!(matches!(
@@ -1353,7 +914,12 @@ mod tests {
             r#"
             let data = new Uint8Array();
             return {
-                queryPermission: async () => 'granted',
+                permission: 'granted',
+                async queryPermission() { return this.permission; },
+                async requestPermission() {
+                    this.permission = 'granted';
+                    return this.permission;
+                },
                 getFileHandle: async () => ({
                     getFile: async () => ({ slice: (start, end) => ({ arrayBuffer: async () => data.slice(start, end).buffer }) }),
                     createWritable: async () => ({
@@ -1394,9 +960,16 @@ mod tests {
             .expect("write");
         let saved = first.directory_handle("workspace".into()).expect("handle");
         assert_eq!(saved, handle);
+        Reflect::set(
+            &handle,
+            &JsValue::from_str("permission"),
+            &JsValue::from_str("prompt"),
+        )
+        .expect("clear permission");
+
         let restored = BrowserDriverApi::new();
         assert!(
-            restored
+            !restored
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
@@ -1405,11 +978,18 @@ mod tests {
                 .await
                 .expect("restore")
         );
+        assert!(!restored.is_connected("workspace".into()).expect("status"));
         assert_eq!(
             restored
                 .directory_handle("workspace".into())
                 .expect("handle"),
             saved
+        );
+        assert!(
+            restored
+                .connect_workspace("workspace".into(), true)
+                .await
+                .expect("request permission")
         );
         assert_eq!(
             restored

@@ -26,6 +26,6 @@ pub use started_authorization::{AuthStorageError, StartedAuthorization};
 pub use storage::{
     ConnectStorageError, DirStream, InvalidStoragePath,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageConnector, StoragePath,
-    WriteFileError, WriteFileSession,
+    StartWriteFileError, Storage, StorageAccess, StorageAccessError,
+    StorageConnector, StoragePath, WriteFileError, WriteFileSession,
 };
