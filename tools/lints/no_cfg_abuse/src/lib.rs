@@ -14,7 +14,7 @@ use std::path::Path;
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
-use syn::{Attribute, ItemUse, Meta, Token, punctuated::Punctuated};
+use syn::{Attribute, Item, ItemUse, Meta, Token, punctuated::Punctuated};
 
 dylint_linting::dylint_library!();
 
@@ -92,20 +92,45 @@ fn scan_dir(root: &Path, dir: &Path, issues: &mut Vec<String>) {
 }
 
 fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
-    let syntax = syn::parse_file(source)?;
-    let mut checker = Checker { path, count: 0 };
+    let mut syntax = syn::parse_file(source)?;
+    let path = path.to_string_lossy().replace('\\', "/");
+    let selects_platform: Option<fn(&Meta) -> bool> = match path.as_str() {
+        "crates/anymount/src/storages/local.rs"
+        | "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
+            Some(|meta| is_wasm(meta) || is_not_wasm(meta))
+        }
+        "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
+            Some(is_unix_or_windows)
+        }
+        _ => None,
+    };
+    if let Some(selects_platform) = selects_platform {
+        for item in &mut syntax.items {
+            let attrs = match item {
+                Item::Mod(module) if module.content.is_none() => &mut module.attrs,
+                Item::Use(import) => &mut import.attrs,
+                _ => continue,
+            };
+            attrs.retain(|attr| {
+                !attr.path().is_ident("cfg")
+                    || !attr.parse_args::<Meta>().as_ref().is_ok_and(selects_platform)
+            });
+        }
+    }
+
+    let mut checker = Checker { path: &path, count: 0 };
     checker.visit_file(&syntax);
     Ok(checker.count)
 }
 
 struct Checker<'a> {
-    path: &'a Path,
+    path: &'a str,
     count: usize,
 }
 
 impl<'ast> Visit<'ast> for Checker<'_> {
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
-        if self.path != Path::new(DRIVERS_ROOT) {
+        if self.path != DRIVERS_ROOT {
             visit::visit_item_use(self, item);
             return;
         }
@@ -127,7 +152,7 @@ impl<'ast> Visit<'ast> for Checker<'_> {
     }
 }
 
-fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
+fn allowed_attribute(path: &str, meta: &Meta) -> bool {
     let Meta::List(list) = meta else {
         return !meta.path().is_ident("cfg")
             && !meta.path().is_ident("cfg_attr");
@@ -141,15 +166,11 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
         {
             return true;
         }
-        let path = path.to_string_lossy().replace('\\', "/");
-        return match path.as_str() {
+        return match path {
             "crates/anymount/src/lib.rs"
             | "crates/anymount/src/config_repositories.rs"
             | "crates/anymount/src/storages.rs" => is_not_wasm(&predicate),
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
-            "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
-                is_wasm(&predicate) || is_not_wasm(&predicate)
-            }
             "crates/anymount/src/storages/onedrive.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_storage.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_connector.rs"
@@ -200,10 +221,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
             "crates/anymount/src/storages/local.rs"
-            | "crates/anymount/src/config_repositories/config_dir.rs"
-            | "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
-                matches!(&predicate, Meta::Path(p) if p.is_ident("unix") || p.is_ident("windows"))
-            }
+            | "crates/anymount/src/config_repositories/config_dir.rs" => is_unix_or_windows(&predicate),
             _ => false,
         };
     }
@@ -229,6 +247,10 @@ fn has_value(meta: &Meta, key: &str, expected: &str) -> bool {
 
 fn is_wasm(meta: &Meta) -> bool {
     has_value(meta, "target_arch", "wasm32")
+}
+
+fn is_unix_or_windows(meta: &Meta) -> bool {
+    matches!(meta, Meta::Path(path) if path.is_ident("unix") || path.is_ident("windows"))
 }
 
 fn is_not_wasm(meta: &Meta) -> bool {
@@ -270,6 +292,35 @@ fn allows_platform_selection_in_oauth_runtime_and_native_provider_tests() {
     "#;
     assert_eq!(check_source(runtime, source).unwrap(), 1);
     assert_eq!(check_source(provider, source).unwrap(), 2);
+}
+
+#[test]
+fn shared_platform_selection_requires_top_level_modules_or_imports() {
+    for (path, platform) in [
+        ("crates/anymount/src/storages/local.rs", r#"target_arch = "wasm32""#),
+        (
+            "crates/anymount/src/storages/onedrive/oauth_runtime.rs",
+            r#"target_arch = "wasm32""#,
+        ),
+        (
+            "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs",
+            "unix",
+        ),
+    ] {
+        let source = format!(
+            r#"
+                #![cfg({platform})]
+                #[cfg({platform})] mod platform;
+                #[cfg({platform})] use platform::FileSystem;
+                #[cfg({platform})] pub use platform::Config;
+                #[cfg({platform})] fn select() {{}}
+                #[cfg({platform})] mod inline {{}}
+                mod nested {{ #[cfg({platform})] use super::FileSystem; }}
+                fn read() {{ #[cfg({platform})] {{}} }}
+            "#
+        );
+        assert_eq!(check_source(Path::new(path), &source).unwrap(), 5, "{path}");
+    }
 }
 
 #[test]
