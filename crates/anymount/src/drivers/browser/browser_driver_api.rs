@@ -3,7 +3,6 @@ use crate::domain::{
     ConnectStorageError, Mount, MountError, StartWriteFileError, Storage,
     StorageAccessError, StorageConnector, StoragePath, WriteFileError,
 };
-use crate::storages::LocalStorage;
 use futures::io::AsyncWriteExt;
 use js_sys::{Function, Object, Promise, Reflect};
 use std::cell::RefCell;
@@ -13,24 +12,44 @@ use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 
+type DirectoryConnector = fn(JsValue) -> Box<dyn StorageConnector>;
+
 #[wasm_bindgen]
 /// Exposes the browser driver to a static JavaScript application.
 pub struct BrowserDriverApi {
     driver: BrowserDriver,
     handles: RefCell<HashMap<String, JsValue>>,
+    directory_connector: DirectoryConnector,
+}
+
+impl BrowserDriverApi {
+    /// Creates a browser driver with an injected directory connector.
+    pub fn with_directory_connector(
+        directory_connector: DirectoryConnector,
+    ) -> Self {
+        Self {
+            driver: BrowserDriver::default(),
+            handles: RefCell::default(),
+            directory_connector,
+        }
+    }
+
+    async fn directory_mount(
+        &self,
+        name: String,
+        path: PathBuf,
+        handle: JsValue,
+    ) -> Result<BrowserMount, JsValue> {
+        let storage = match (self.directory_connector)(handle).connect().await {
+            Ok(storage) => Rc::from(storage),
+            Err(error) => return Err(mount_js_error(path, error)),
+        };
+        Ok(BrowserMount::new(name, path, storage))
+    }
 }
 
 #[wasm_bindgen]
 impl BrowserDriverApi {
-    #[wasm_bindgen(constructor)]
-    /// Creates a browser driver instance.
-    pub fn new() -> Self {
-        Self {
-            driver: BrowserDriver::default(),
-            handles: RefCell::default(),
-        }
-    }
-
     /// Selects a directory and registers it as a browser workspace.
     ///
     /// # Errors
@@ -59,7 +78,7 @@ impl BrowserDriverApi {
                 ));
             }
         };
-        let mount = directory_mount(name, path, &handle).await?;
+        let mount = self.directory_mount(name, path, handle.clone()).await?;
         mount
             .connect()
             .await
@@ -79,7 +98,9 @@ impl BrowserDriverApi {
         path: String,
         handle: JsValue,
     ) -> Result<bool, JsValue> {
-        let mount = directory_mount(name, PathBuf::from(path), &handle).await?;
+        let mount = self
+            .directory_mount(name, PathBuf::from(path), handle.clone())
+            .await?;
         let connected = mount
             .check_access()
             .await
@@ -247,20 +268,6 @@ async fn pick_directory() -> Result<JsValue, JsValue> {
             JsValue::from_str("browser API did not return a promise")
         })?;
     JsFuture::from(promise).await
-}
-
-async fn directory_mount(
-    name: String,
-    path: PathBuf,
-    handle: &JsValue,
-) -> Result<BrowserMount, JsValue> {
-    let connector =
-        LocalStorage::connector_from_directory_handle(handle.clone());
-    let storage = match connector.connect().await {
-        Ok(storage) => Rc::from(storage),
-        Err(error) => return Err(mount_js_error(path, error)),
-    };
-    Ok(BrowserMount::new(name, path, storage))
 }
 
 fn mount_js_error(path: PathBuf, error: ConnectStorageError) -> JsValue {

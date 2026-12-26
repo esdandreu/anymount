@@ -145,8 +145,9 @@ mod tests {
     use super::super::BrowserWorkspace;
     use super::*;
     use crate::domain::{StartWriteFileError, Storage};
-    use crate::storages::LocalStorage;
-    use crate::test_utils::mocks::FakeBrowserDirectoryHandle;
+    use crate::test_utils::{
+        browser_storage, mocks::FakeBrowserDirectoryHandle,
+    };
     use futures::{FutureExt, io::AsyncWriteExt};
     use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
     use wasm_bindgen::{JsCast, JsValue};
@@ -154,9 +155,7 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     fn workspace(handle: &JsValue) -> BrowserWorkspace {
-        BrowserWorkspace::new(Rc::new(LocalStorage::from_directory_handle(
-            handle.clone(),
-        )))
+        BrowserWorkspace::new(browser_storage(handle.clone()))
     }
 
     fn get(handle: &JsValue, key: &str) -> JsValue {

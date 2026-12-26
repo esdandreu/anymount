@@ -1,3 +1,5 @@
+#[cfg(target_arch = "wasm32")]
+mod browser_bindings;
 pub mod config_repositories;
 pub mod domain;
 pub mod drivers;

@@ -269,15 +269,15 @@ impl Mount for BrowserMount {
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::{
-        Config, Mount, MountConfig, Storage, StorageConfig, StorageConnector,
-    };
+    use crate::domain::{Config, Mount, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
         init_driver,
     };
-    use crate::storages::LocalStorage;
-    use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
+    use crate::test_utils::{
+        browser_storage,
+        mocks::{FakeBrowserDirectoryHandle, FakeWriter},
+    };
     use futures::io::AsyncWriteExt;
     use js_sys::{Function, Reflect};
     use std::{path::PathBuf, rc::Rc};
@@ -285,9 +285,7 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     fn workspace(handle: JsValue) -> super::BrowserWorkspace {
-        super::BrowserWorkspace::new(Rc::new(
-            LocalStorage::from_directory_handle(handle),
-        ))
+        super::BrowserWorkspace::new(browser_storage(handle))
     }
 
     #[wasm_bindgen_test]
@@ -401,13 +399,10 @@ mod tests {
         )
         .expect("remove directory picker");
 
-        let connector =
-            LocalStorage::connector_from_directory_handle(handle.clone());
-        let storage = connector.connect().await.expect("open saved handle");
         let mount = super::BrowserMount::new(
             config.mount.name,
             config.mount.path,
-            Rc::from(storage),
+            browser_storage(handle.clone()),
         );
         assert_eq!(mount.name(), "workspace");
         assert!(!mount.is_connected());

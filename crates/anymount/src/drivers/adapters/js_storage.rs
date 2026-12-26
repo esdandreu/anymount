@@ -6,7 +6,6 @@ use crate::domain::{
     RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
     StoragePath,
 };
-use crate::storages::LocalStorage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
 use open_directory_handle::open_directory_handle;
@@ -18,11 +17,13 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
+type DirectoryConnector = fn(JsValue) -> Box<dyn StorageConnector>;
+
 /// Opens storage and handles optional redirect sign-in for JavaScript.
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
-    directory_identity: Option<JsValue>,
+    directory: Option<(JsValue, DirectoryConnector)>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
     redirect_sequence: Cell<u64>,
     storage_key: JsValue,
@@ -34,33 +35,38 @@ impl fmt::Debug for JsStorageConnector {
     }
 }
 
-#[wasm_bindgen]
 impl JsStorageConnector {
-    /// Creates a connector from tagged storage JSON and a stable record identity.
+    /// Creates a JavaScript storage connector with directory-handle support.
     ///
     /// # Errors
     ///
     /// Returns `SetupError` for missing or invalid input.
-    #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+    pub fn with_directory_connector(
+        config_json: &str,
+        identity: String,
+        directory_connector: DirectoryConnector,
+    ) -> Result<Self, JsValue> {
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         if identity.is_empty() || identity.len() > 256 {
             return Err(authorization_error(AuthorizationError::Setup));
         }
-        let directory_identity =
-            (config.kind() == "browser").then(|| JsValue::from_str(&identity));
+        let directory = (config.kind() == "browser")
+            .then(|| (JsValue::from_str(&identity), directory_connector));
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
         Ok(Self {
             connector: config.create_connector(identity),
-            directory_identity,
+            directory,
             continuation: RefCell::new(None),
             redirect_sequence: Cell::new(0),
             storage_key,
         })
     }
+}
 
+#[wasm_bindgen]
+impl JsStorageConnector {
     /// Opens storage without prompting. Browser storage saves an optional
     /// directory handle and reuses it on subsequent opens.
     ///
@@ -74,7 +80,7 @@ impl JsStorageConnector {
     ) -> Result<JsStorage, JsValue> {
         let directory_handle = directory_handle
             .filter(|handle| !handle.is_null() && !handle.is_undefined());
-        let storage = if let Some(identity) = &self.directory_identity {
+        let storage = if let Some((identity, connector)) = &self.directory {
             if let Some(handle) = &directory_handle
                 && (!handle.is_object()
                     || Reflect::get(handle, &"kind".into())? != "directory"
@@ -90,9 +96,7 @@ impl JsStorageConnector {
                         "could not read or save the directory handle in IndexedDB",
                     )
                 })?;
-            LocalStorage::connector_from_directory_handle(handle)
-                .connect()
-                .await
+            connector(handle).connect().await
         } else {
             if directory_handle.is_some() {
                 return Err(js_error(
