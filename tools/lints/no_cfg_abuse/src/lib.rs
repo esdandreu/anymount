@@ -151,7 +151,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
-            "crates/anymount/src/drivers/adapters/oauth_runtime.rs" => {
+            "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/src/storages/onedrive.rs"
@@ -312,9 +312,9 @@ fn sparse_file_fixture_allows_only_windows_setup() {
 }
 
 #[test]
-fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
-    let driver =
-        Path::new("crates/anymount/src/drivers/adapters/oauth_runtime.rs");
+fn allows_platform_selection_in_oauth_runtime_and_native_provider_tests() {
+    let runtime =
+        Path::new("crates/anymount/src/storages/onedrive/oauth_runtime.rs");
     let provider =
         Path::new("crates/anymount/src/storages/onedrive.rs");
     let source = r#"
@@ -322,7 +322,7 @@ fn allows_platform_selection_in_oauth_driver_and_native_provider_tests() {
         #[cfg(not(target_arch = "wasm32"))] mod native;
         #[cfg(all(test, not(target_arch = "wasm32")))] mod tests {}
     "#;
-    assert_eq!(check_source(driver, source).unwrap(), 1);
+    assert_eq!(check_source(runtime, source).unwrap(), 1);
     assert_eq!(check_source(provider, source).unwrap(), 2);
 }
 

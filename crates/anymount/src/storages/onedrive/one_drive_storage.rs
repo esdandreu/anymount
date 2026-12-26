@@ -1,13 +1,10 @@
 use super::{
-    OneDriveConfig, OneDriveConnector, one_drive_connector,
-    one_drive_write_session::OneDriveWriteSession,
+    OneDriveConfig, OneDriveConnector, oauth_runtime::DownloadResponse,
+    one_drive_connector, one_drive_write_session::OneDriveWriteSession,
 };
-use crate::{
-    domain::{
-        AuthorizationError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
-        StartWriteFileError, Storage, StoragePath, WriteFileSession,
-    },
-    drivers::oauth_runtime as runtime,
+use crate::domain::{
+    AuthorizationError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StoragePath, WriteFileSession,
 };
 use futures::{
     StreamExt,
@@ -103,7 +100,7 @@ impl OneDriveStorage {
         &self,
         url: &str,
         range: &str,
-    ) -> Result<runtime::DownloadResponse, AuthorizationError> {
+    ) -> Result<DownloadResponse, AuthorizationError> {
         let request = oauth2::http::Request::builder()
             .uri(url)
             .method("GET")
