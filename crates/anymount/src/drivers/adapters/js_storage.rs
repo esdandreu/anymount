@@ -455,9 +455,9 @@ mod tests {
     use crate::{
         domain::{Config, MountConfig},
         drivers::browser::BrowserDriverApi,
-        remember_directory_handle,
+        test_utils::mock_directory_handle_store,
     };
-    use js_sys::{Array, Function, Object, Reflect};
+    use js_sys::{Array, Function, Reflect};
     use serde_json::{Value, json};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::wasm_bindgen_test;
@@ -468,7 +468,7 @@ mod tests {
         let fixture: Array = Function::new_no_args(
             r#"
         const names = [
-            'Window', 'location', 'history', 'sessionStorage', 'fetch', 'showDirectoryPicker', 'indexedDB'
+            'Window', 'location', 'history', 'sessionStorage', 'fetch', 'showDirectoryPicker'
         ];
         const saved = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
         const entries = new Map();
@@ -478,42 +478,6 @@ mod tests {
             kind: 'directory',
             async queryPermission() { return 'granted'; },
             async *values() { yield { name: 'folder', kind: 'directory' }; }
-        };
-        const handles = new Map();
-        let upgraded = false;
-        const database = {
-            createObjectStore(name) {
-                if (name !== 'directory-handles' || upgraded) throw new Error('unexpected upgrade');
-                upgraded = true;
-            },
-            transaction(name, mode) {
-                if (name !== 'directory-handles' || !upgraded) throw new Error('missing object store');
-                const transaction = { objectStore() {
-                    return {
-                        get(key) {
-                            if (mode !== 'readonly') throw new Error('wrong mode for get');
-                            const request = {};
-                            queueMicrotask(() => {
-                                if (key === 'unavailable') return transaction.onabort();
-                                request.result = handles.get(key);
-                                transaction.oncomplete();
-                            });
-                            return request;
-                        },
-                        put(value, key) {
-                            if (mode !== 'readwrite') throw new Error('wrong mode for put');
-                            queueMicrotask(() => {
-                                if (key === 'aborted') return transaction.onabort();
-                                handles.set(key, value);
-                                transaction.oncomplete();
-                            });
-                            return {};
-                        }
-                    };
-                } };
-                return transaction;
-            },
-            close() {}
         };
         const location = { href: 'https://host.example/' };
         const storage = {
@@ -558,15 +522,6 @@ mod tests {
             } },
             sessionStorage: { configurable: true, value: storage },
             fetch: { configurable: true, value: fetch },
-            indexedDB: { configurable: true, value: { open(name, version) {
-                if (name !== 'anymount-browser' || version !== 1) throw new Error('unexpected database');
-                const request = { result: database };
-                queueMicrotask(() => {
-                    if (!upgraded) request.onupgradeneeded();
-                    request.onsuccess();
-                });
-                return request;
-            } } },
             showDirectoryPicker: { configurable: true, value: async () => {
                 picks.push(true);
                 return directory;
@@ -755,6 +710,7 @@ mod tests {
         assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
         assert_eq!(requests.length(), 4);
 
+        let (restore_directory_store, handles) = mock_directory_handle_store();
         let browser_config = r#"{"type":"browser"}"#;
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
@@ -817,23 +773,6 @@ mod tests {
         assert_eq!(picks.length(), 0);
         assert_eq!(
             error_name(
-                remember_directory_handle("aborted", directory.clone())
-                    .await
-                    .expect_err("transaction aborted")
-            ),
-            "DirectoryHandleStorageError"
-        );
-        assert_eq!(
-            error_name(
-                local("aborted")
-                    .open()
-                    .await
-                    .expect_err("no committed handle")
-            ),
-            "SetupError"
-        );
-        assert_eq!(
-            error_name(
                 driver
                     .mount_workspace(
                         "drive".into(),
@@ -846,9 +785,7 @@ mod tests {
             "StorageConnectionError"
         );
         assert!(driver.is_connected("drive".into()).expect("original drive"));
-        remember_directory_handle("local", directory)
-            .await
-            .expect("save selected directory");
+        handles.set(&JsValue::from_str("local"), &directory);
         driver
             .mount_workspace("local".into(), "local".into(), &first)
             .await
@@ -873,14 +810,6 @@ mod tests {
                 .await
                 .expect("restore workspace from saved directory")
         );
-        assert_eq!(
-            error_name(
-                remember_directory_handle("local", Object::new().into())
-                    .await
-                    .expect_err("invalid replacement")
-            ),
-            "SetupError"
-        );
         let storage = restored.open().await.expect("restore saved directory");
         drop(restored);
         let (first, second) =
@@ -894,6 +823,9 @@ mod tests {
             assert_eq!(listing, expected);
         }
         assert_eq!(picks.length(), 0);
+        restore_directory_store
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB global");
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");

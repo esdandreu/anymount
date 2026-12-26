@@ -108,3 +108,54 @@ pub async fn open_directory_handle(
     database.close();
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{open_directory_handle, remember_directory_handle};
+    use crate::test_utils::mock_directory_handle_store;
+    use js_sys::{Error, Function, Object};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    async fn saves_only_valid_handles_and_propagates_transaction_aborts() {
+        let (restore, _) = mock_directory_handle_store();
+        let directory =
+            Function::new_no_args("return { kind: 'directory', values() {} }")
+                .call0(&JsValue::UNDEFINED)
+                .expect("directory handle");
+
+        remember_directory_handle("workspace", directory.clone())
+            .await
+            .expect("save selected directory");
+        let invalid =
+            remember_directory_handle("workspace", Object::new().into())
+                .await
+                .expect_err("invalid replacement");
+        assert_eq!(invalid.unchecked_into::<Error>().name(), "SetupError");
+        assert_eq!(
+            open_directory_handle(&"workspace".into(), None)
+                .await
+                .expect("read saved directory"),
+            directory
+        );
+
+        let aborted = remember_directory_handle("aborted", directory)
+            .await
+            .expect_err("transaction aborted");
+        assert_eq!(
+            aborted.unchecked_into::<Error>().name(),
+            "DirectoryHandleStorageError"
+        );
+        assert!(
+            open_directory_handle(&"aborted".into(), None)
+                .await
+                .expect("read aborted selection")
+                .is_undefined()
+        );
+
+        restore
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB global");
+    }
+}

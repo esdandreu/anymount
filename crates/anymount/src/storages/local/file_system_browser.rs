@@ -1,4 +1,7 @@
-use super::{LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession};
+use super::{
+    LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession,
+    open_directory_handle::open_directory_handle,
+};
 
 use crate::domain::{
     ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
@@ -6,7 +9,6 @@ use crate::domain::{
     StorageConfig, StorageConnector, StoragePath, WriteFileError,
     WriteFileSession,
 };
-use crate::open_directory_handle::open_directory_handle;
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
