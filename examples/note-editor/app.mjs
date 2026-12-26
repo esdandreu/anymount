@@ -103,11 +103,10 @@ async function restoreWorkspace() {
     return;
   }
   try {
-    const storage = await connector.open();
     const connected = await driver.restore_workspace(
       workspace,
       workspace,
-      storage,
+      connector,
     );
     const restored = browserMount();
     setWorkspace(restored);

@@ -146,7 +146,7 @@ mod tests {
     use super::*;
     use crate::domain::{StartWriteFileError, Storage};
     use crate::test_utils::{
-        browser_storage, mocks::FakeBrowserDirectoryHandle,
+        browser_connector, browser_storage, mocks::FakeBrowserDirectoryHandle,
     };
     use futures::{FutureExt, io::AsyncWriteExt};
     use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
@@ -442,7 +442,7 @@ mod tests {
                     api.restore_workspace(
                         "workspace".into(),
                         "workspace".into(),
-                        browser_storage(handle.clone()).into(),
+                        &browser_connector(handle.clone()),
                     )
                     .await
                     .expect("restore workspace")
@@ -483,7 +483,7 @@ mod tests {
                 api.restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    browser_storage(handle.clone()).into(),
+                    &browser_connector(handle.clone()),
                 )
                 .await
                 .expect("restore workspace")

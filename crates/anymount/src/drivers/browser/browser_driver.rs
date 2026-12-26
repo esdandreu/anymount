@@ -275,7 +275,7 @@ mod tests {
         init_driver,
     };
     use crate::test_utils::{
-        browser_storage,
+        browser_connector, browser_storage,
         mocks::{FakeBrowserDirectoryHandle, FakeWriter},
     };
     use futures::io::AsyncWriteExt;
@@ -920,7 +920,7 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    async fn browser_api_restores_reopened_storage_with_a_new_driver() {
+    async fn browser_api_restores_storage_with_a_new_driver() {
         use super::BrowserDriverApi;
         let handle = Function::new_no_args(
             r#"
@@ -949,7 +949,8 @@ mod tests {
             .mount_workspace(
                 "workspace".into(),
                 "workspace".into(),
-                browser_storage(handle.clone()).into(),
+                &browser_connector(handle.clone()),
+                None,
             )
             .await
             .expect("mount");
@@ -975,7 +976,7 @@ mod tests {
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    browser_storage(handle).into(),
+                    &browser_connector(handle),
                 )
                 .await
                 .expect("restore")
@@ -1051,7 +1052,8 @@ mod tests {
             .mount_workspace(
                 "workspace".into(),
                 "workspace".into(),
-                browser_storage(first).into(),
+                &browser_connector(first),
+                None,
             )
             .await
             .expect("mount");
@@ -1074,7 +1076,8 @@ mod tests {
                 .mount_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    browser_storage(pending).into(),
+                    &browser_connector(pending),
+                    None,
                 )
                 .await
                 .is_err()
@@ -1086,7 +1089,7 @@ mod tests {
                 .restore_workspace(
                     "workspace".into(),
                     "workspace".into(),
-                    browser_storage(broken).into(),
+                    &browser_connector(broken),
                 )
                 .await
                 .is_err()

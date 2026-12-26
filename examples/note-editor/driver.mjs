@@ -12,6 +12,5 @@ export async function mountSelectedWorkspace(driver, connector, workspace) {
   if ((await handle.queryPermission(options)) !== "granted") {
     throw new Error("Workspace permission is needed.");
   }
-  const storage = await connector.open(handle);
-  await driver.mount_workspace(workspace, workspace, storage);
+  await driver.mount_workspace(workspace, workspace, connector, handle);
 }

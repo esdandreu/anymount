@@ -1,5 +1,5 @@
 use super::{BrowserDriver, BrowserMount, BrowserWorkspace};
-use crate::JsStorage;
+use crate::JsStorageConnector;
 use crate::domain::{
     Mount, StartWriteFileError, Storage, StorageAccessError, StoragePath,
     WriteFileError,
@@ -25,22 +25,21 @@ impl BrowserDriverApi {
         }
     }
 
-    /// Takes ownership of opened storage and mounts it as a workspace.
+    /// Opens a connector and mounts its storage as a workspace.
+    ///
+    /// Optional input goes to the connector unchanged.
     ///
     /// # Errors
     ///
-    /// Returns an error if access is not granted.
+    /// Returns an error if the connector cannot open or access is not granted.
     pub async fn mount_workspace(
         &self,
         name: String,
         path: String,
-        storage: JsStorage,
+        connector: &JsStorageConnector,
+        input: Option<JsValue>,
     ) -> Result<(), JsValue> {
-        let mount = BrowserMount::new(
-            name,
-            PathBuf::from(path),
-            Rc::from(storage.into_storage()),
-        );
+        let mount = Self::open_workspace(name, path, connector, input).await?;
         mount
             .connect()
             .await
@@ -49,22 +48,18 @@ impl BrowserDriverApi {
         Ok(())
     }
 
-    /// Takes ownership of reopened storage without requiring access yet.
+    /// Opens a connector and restores its workspace without prompting.
     ///
     /// # Errors
     ///
-    /// Returns an error if access cannot be checked.
+    /// Returns an error if the connector cannot open or access cannot be checked.
     pub async fn restore_workspace(
         &self,
         name: String,
         path: String,
-        storage: JsStorage,
+        connector: &JsStorageConnector,
     ) -> Result<bool, JsValue> {
-        let mount = BrowserMount::new(
-            name,
-            PathBuf::from(path),
-            Rc::from(storage.into_storage()),
-        );
+        let mount = Self::open_workspace(name, path, connector, None).await?;
         let connected = mount
             .check_access()
             .await
@@ -181,6 +176,20 @@ impl BrowserDriverApi {
 }
 
 impl BrowserDriverApi {
+    async fn open_workspace(
+        name: String,
+        path: String,
+        connector: &JsStorageConnector,
+        input: Option<JsValue>,
+    ) -> Result<BrowserMount, JsValue> {
+        let storage = connector.open(input).await?.into_storage();
+        Ok(BrowserMount::new(
+            name,
+            PathBuf::from(path),
+            Rc::from(storage),
+        ))
+    }
+
     fn workspace(&self, name: &str) -> Result<BrowserWorkspace, JsValue> {
         self.driver
             .mounts
@@ -230,7 +239,7 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::browser_storage;
+    use crate::test_utils::browser_connector;
     use js_sys::{Function, Reflect};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
@@ -264,7 +273,7 @@ mod tests {
             !api.restore_workspace(
                 name.clone(),
                 name.clone(),
-                browser_storage(saved.clone()).into(),
+                &browser_connector(saved.clone()),
             )
             .await
             .expect("restore ungranted storage")

@@ -52,13 +52,11 @@ impl JsStorageConnector {
             (config.kind() == "browser").then(|| JsValue::from_str(&identity));
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        Ok(Self {
-            connector: config.create_connector(identity),
+        Ok(Self::with_connector(
+            config.create_connector(identity),
             directory_identity,
-            continuation: RefCell::new(None),
-            redirect_sequence: Cell::new(0),
             storage_key,
-        })
+        ))
     }
 
     /// Opens storage without prompting. Browser storage saves an optional
@@ -292,6 +290,25 @@ impl JsStorage {
 }
 
 impl JsStorageConnector {
+    fn with_connector(
+        connector: Box<dyn StorageConnector>,
+        directory_identity: Option<JsValue>,
+        storage_key: JsValue,
+    ) -> Self {
+        Self {
+            connector,
+            directory_identity,
+            continuation: RefCell::new(None),
+            redirect_sequence: Cell::new(0),
+            storage_key,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
+        Self::with_connector(connector, None, JsValue::UNDEFINED)
+    }
+
     fn redirect_flow(
         &self,
     ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
@@ -496,6 +513,7 @@ mod tests {
         const picks = [];
         const directory = {
             kind: 'directory',
+            async queryPermission() { return 'granted'; },
             async *values() { yield { name: 'folder', kind: 'directory' }; }
         };
         const handles = new Map();
@@ -742,6 +760,12 @@ mod tests {
         let storage =
             page.complete_redirect().await.expect("matching callback");
         assert!(page.begin_redirect(REDIRECT).await.is_err());
+        let driver = BrowserDriverApi::new();
+        driver
+            .mount_workspace("drive".into(), "drive".into(), &page, None)
+            .await
+            .expect("open and mount OneDrive");
+        assert!(driver.is_connected("drive".into()).expect("drive status"));
         drop(page);
         navigate_to_callback(&current_callback);
         assert!(api().complete_redirect().await.is_err());
@@ -766,13 +790,6 @@ mod tests {
         assert!(storage.read_file("bytes.dat", 0, 65_537).await.is_err());
         assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
         assert_eq!(requests.length(), 4);
-
-        let driver = BrowserDriverApi::new();
-        driver
-            .mount_workspace("drive".into(), "drive".into(), storage)
-            .await
-            .expect("mount opened OneDrive storage");
-        assert!(driver.is_connected("drive".into()).expect("drive status"));
 
         let browser_config = r#"{"type":"browser"}"#;
         for identity in [String::new(), "a".repeat(257)] {
@@ -832,24 +849,36 @@ mod tests {
         let aborted = local("aborted");
         assert_eq!(
             error_name(
-                aborted
-                    .open(Some(directory.clone()))
+                driver
+                    .mount_workspace(
+                        "drive".into(),
+                        "drive".into(),
+                        &aborted,
+                        Some(directory.clone()),
+                    )
                     .await
                     .expect_err("transaction aborted")
             ),
             "DirectoryHandleStorageError"
         );
+        assert!(driver.is_connected("drive".into()).expect("original drive"));
         assert_eq!(
             error_name(
                 aborted.open(None).await.expect_err("no committed handle")
             ),
             "SetupError"
         );
-        first
-            .open(Some(directory))
+        driver
+            .mount_workspace(
+                "local".into(),
+                "local".into(),
+                &first,
+                Some(directory),
+            )
             .await
-            .expect("save selected directory");
+            .expect("open selected directory");
         drop(first);
+        drop(driver);
 
         assert_eq!(
             error_name(
@@ -861,6 +890,12 @@ mod tests {
             "SetupError"
         );
         let restored = local("local");
+        assert!(
+            BrowserDriverApi::new()
+                .restore_workspace("local".into(), "local".into(), &restored)
+                .await
+                .expect("restore workspace from saved directory")
+        );
         assert_eq!(
             error_name(
                 restored
