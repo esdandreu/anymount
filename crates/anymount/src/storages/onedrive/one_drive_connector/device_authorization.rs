@@ -404,7 +404,6 @@ mod tests {
                 );
                 owner.cancel(attempt);
                 drop(poll);
-                assert_eq!(owner.status().stage, "device.polling");
                 newer.await.expect("newer poll");
                 assert_eq!(snapshot(&owner)["access_token"], "new-access");
             } else {

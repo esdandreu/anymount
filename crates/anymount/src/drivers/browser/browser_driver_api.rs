@@ -178,7 +178,7 @@ impl BrowserDriverApi {
         path: String,
         connector: &JsStorageConnector,
     ) -> Result<BrowserMount, JsValue> {
-        let storage = connector.open().await?.into_storage();
+        let storage = connector.connect().await?;
         Ok(BrowserMount::new(
             name,
             PathBuf::from(path),
@@ -235,44 +235,23 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::browser_connector;
-    use js_sys::{Function, Reflect};
+    use crate::test_utils::mocks::FakeStorage;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     #[wasm_bindgen_test]
     async fn saved_handle_queries_without_prompting_until_requested() {
-        let saved = Function::new_no_args(
-            r#"
-            return {
-                permission: 'prompt',
-                requests: 0,
-                queryPermission: async function () { return this.permission; },
-                requestPermission: async function () {
-                    this.requests++;
-                    return this.permission = 'granted';
-                }
-            };
-            "#,
-        )
-        .call0(&JsValue::NULL)
-        .expect("create saved handle");
-        let requests = || {
-            Reflect::get(&saved, &JsValue::from_str("requests"))
-                .expect("permission request count")
-                .as_f64()
-        };
+        let storage = FakeStorage::default();
+        storage.0.permission.set(Some(false));
+        let connector =
+            JsStorageConnector::from_test_connector(Box::new(storage.clone()));
         let api = BrowserDriverApi::new();
         let name = "workspace".to_owned();
 
         assert!(
-            !api.restore_workspace(
-                name.clone(),
-                name.clone(),
-                &browser_connector(saved.clone()),
-            )
-            .await
-            .expect("restore ungranted storage")
+            !api.restore_workspace(name.clone(), name.clone(), &connector)
+                .await
+                .expect("restore ungranted storage")
         );
         assert!(
             !api.connect_workspace(name.clone(), false)
@@ -280,7 +259,7 @@ mod tests {
                 .expect("query without prompting")
         );
         assert!(!api.is_connected(name.clone()).expect("disconnected"));
-        assert_eq!(requests(), Some(0.0));
+        assert_eq!(storage.0.permission_requests.get(), 0);
 
         assert!(
             api.connect_workspace(name.clone(), true)
@@ -288,7 +267,7 @@ mod tests {
                 .expect("request permission")
         );
         assert!(api.is_connected(name).expect("connected"));
-        assert_eq!(requests(), Some(1.0));
+        assert_eq!(storage.0.permission_requests.get(), 1);
     }
 
     #[wasm_bindgen_test]

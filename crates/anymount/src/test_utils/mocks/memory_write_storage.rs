@@ -22,13 +22,25 @@ pub struct WriteSessionState {
     pub delay_write: bool,
     pub delay_finish: bool,
     pub delay_abort: bool,
-    pub fail_write: bool,
-    pub fail_finish: bool,
-    pub fail_abort: bool,
+    pub write_error: Option<WriteFileError>,
+    pub finish_error: Option<WriteFileError>,
+    pub abort_error: Option<WriteFileError>,
     waker: Option<Waker>,
 }
 
 impl WriteSessionState {
+    pub fn session(
+        state: &Rc<RefCell<Self>>,
+    ) -> Box<dyn WriteFileSession + '_> {
+        Box::new(MemoryWriteSession {
+            state,
+            sealed: false,
+            failed: false,
+            finished: false,
+            aborted: false,
+        })
+    }
+
     pub fn release(&mut self) {
         self.delay_write = false;
         self.delay_finish = false;
@@ -48,13 +60,7 @@ impl Storage for MemoryWriteStorage<'_> {
         &self,
         _: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
-        Ok(Box::new(MemoryWriteSession {
-            state: self.0,
-            sealed: false,
-            failed: false,
-            finished: false,
-            aborted: false,
-        }))
+        Ok(WriteSessionState::session(self.0))
     }
 }
 
@@ -75,9 +81,10 @@ impl AsyncWrite for MemoryWriteSession<'_> {
         if self.sealed || self.failed {
             return Poll::Ready(Err(failure().into()));
         }
-        if self.state.borrow().fail_write {
+        let error = self.state.borrow().write_error.clone();
+        if let Some(error) = error {
             self.failed = true;
-            return Poll::Ready(Err(failure().into()));
+            return Poll::Ready(Err(error.into()));
         }
         if self.state.borrow().delay_write {
             self.state.borrow_mut().waker = Some(cx.waker().clone());
@@ -130,9 +137,9 @@ impl WriteFileSession for MemoryWriteSession<'_> {
             }
         })
         .await;
-        if self.state.borrow().fail_finish {
+        if let Some(error) = self.state.borrow().finish_error.clone() {
             self.failed = true;
-            return Err(failure());
+            return Err(error);
         }
         let mut state = self.state.borrow_mut();
         state.events.push("finish");
@@ -160,8 +167,8 @@ impl WriteFileSession for MemoryWriteSession<'_> {
             }
         })
         .await;
-        if self.state.borrow().fail_abort {
-            return Err(failure());
+        if let Some(error) = self.state.borrow().abort_error.clone() {
+            return Err(error);
         }
         let mut state = self.state.borrow_mut();
         state.events.push("abort");

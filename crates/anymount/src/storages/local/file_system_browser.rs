@@ -399,3 +399,41 @@ impl StorageAccess for FileSystem {
         Ok(permission.as_string().as_deref() == Some("granted"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{LocalStorage, ReadFileAtError, Storage, StoragePath};
+    use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
+    use std::path::PathBuf;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    async fn browser_reads_bound_ranges_before_writing_to_the_sink() {
+        let storage = LocalStorage::from_directory_handle(
+            FakeBrowserDirectoryHandle::default().into(),
+        );
+        let path = StoragePath::try_from(PathBuf::from("file")).expect("path");
+        let mut writer = FakeWriter::new();
+        writer.max_write = 2;
+        writer.pending = true;
+        assert_eq!(
+            storage
+                .read_file_at(path.clone(), &mut writer, 2..6)
+                .await
+                .expect("read range"),
+            4
+        );
+        assert_eq!(writer.bytes, [2, 3, 4, 5]);
+        assert!(matches!(
+            storage
+                .read_file_at(
+                    path,
+                    &mut writer,
+                    9_007_199_254_740_991..9_007_199_254_740_992
+                )
+                .await,
+            Err(ReadFileAtError::RangeNotSatisfiable)
+        ));
+        assert_eq!(writer.bytes, [2, 3, 4, 5]);
+    }
+}
