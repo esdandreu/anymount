@@ -269,7 +269,9 @@ impl Mount for BrowserMount {
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::{Config, MountConfig, Storage, StorageConfig};
+    use crate::domain::{
+        Config, Mount, MountConfig, Storage, StorageConfig, StorageConnector,
+    };
     use crate::drivers::{
         browser::{BrowserDriver, BrowserDriverConfig},
         init_driver,
@@ -379,14 +381,34 @@ mod tests {
                 storage,
             },
         };
-        let mount = crate::mount(&config).await.expect("mount workspace");
+        let result = crate::mount(&config).await;
+        assert!(matches!(
+            result,
+            Err(crate::MountError::CannotMount(
+                crate::domain::MountError::CannotMountAtPath { path, message }
+            )) if path == config.mount.path
+                && message == "missing input for browser storage: directory handle"
+        ));
         assert_eq!(
             Reflect::get(&handle, &JsValue::from_str("picks"))
                 .expect("picker count")
                 .as_f64(),
-            Some(1.0)
+            Some(0.0)
         );
+        Reflect::delete_property(
+            &global,
+            &JsValue::from_str("showDirectoryPicker"),
+        )
+        .expect("remove directory picker");
 
+        let connector =
+            LocalStorage::connector_from_directory_handle(handle.clone());
+        let storage = connector.connect().await.expect("open saved handle");
+        let mount = super::BrowserMount::new(
+            config.mount.name,
+            config.mount.path,
+            Rc::from(storage),
+        );
         assert_eq!(mount.name(), "workspace");
         assert!(!mount.is_connected());
         let set_permission = |permission| {
@@ -411,11 +433,6 @@ mod tests {
         assert!(mount.is_connected());
         mount.disconnect().await.expect("disconnect");
         assert!(!mount.is_connected());
-        Reflect::delete_property(
-            &global,
-            &JsValue::from_str("showDirectoryPicker"),
-        )
-        .expect("remove directory picker");
     }
 
     #[wasm_bindgen_test]
@@ -1059,7 +1076,11 @@ mod tests {
                 })
             };
             const second = { queryPermission: async () => 'prompt' };
-            return () => Promise.resolve(selected++ === 0 ? first : second);
+            return async ({ mode }) => {
+                if (mode !== 'readwrite') throw new Error('expected writable picker');
+                if (selected === 2) throw new DOMException('picker canceled', 'AbortError');
+                return selected++ === 0 ? first : second;
+            };
         "#,
         ).call0(&JsValue::NULL).expect("create picker");
         let global = js_sys::global();
@@ -1090,6 +1111,16 @@ mod tests {
                 .mount_workspace("workspace".into(), "workspace".into())
                 .await
                 .is_err()
+        );
+        let canceled = driver
+            .mount_workspace("workspace".into(), "workspace".into())
+            .await
+            .expect_err("picker canceled");
+        assert_eq!(
+            canceled.as_string().as_deref(),
+            Some(
+                "failed to mount at workspace: failed to connect browser storage: picker canceled"
+            )
         );
         let broken = Function::new_no_args("return { queryPermission: async () => { throw new Error('unavailable'); } }")
             .call0(&JsValue::NULL).expect("create broken handle");

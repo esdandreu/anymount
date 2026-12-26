@@ -26,6 +26,15 @@ impl LocalStorage {
             file_system: FileSystem::new(handle),
         }
     }
+
+    /// Creates a connector for an existing browser directory handle.
+    pub fn connector_from_directory_handle(
+        handle: JsValue,
+    ) -> impl StorageConnector {
+        BrowserStorageConnector {
+            directory: Some(handle),
+        }
+    }
 }
 
 impl FileSystem {
@@ -277,52 +286,38 @@ impl FileSystem {
     }
 }
 
-/// Selects a browser directory as storage.
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct BrowserStorageConfig;
 
 #[typetag::serde(name = "browser")]
 impl StorageConfig for BrowserStorageConfig {
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(*self)
+    fn kind(&self) -> &'static str {
+        "browser"
     }
+
+    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
+        Box::new(BrowserStorageConnector { directory: None })
+    }
+}
+
+struct BrowserStorageConnector {
+    directory: Option<JsValue>,
 }
 
 #[async_trait(?Send)]
-impl StorageConnector for BrowserStorageConfig {
+impl StorageConnector for BrowserStorageConnector {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        let directory = self
+            .directory
+            .as_ref()
+            .filter(|handle| !handle.is_null() && !handle.is_undefined())
+            .ok_or(ConnectStorageError::MissingInput {
+                kind: "browser",
+                input: "directory handle",
+            })?;
         Ok(Box::new(LocalStorage::from_directory_handle(
-            LocalStorage::pick_directory().await?,
+            directory.clone(),
         )))
-    }
-}
-
-impl LocalStorage {
-    /// Opens the browser picker for a writable directory.
-    ///
-    /// # Errors
-    /// Returns an error if the picker is unavailable, denied, or canceled.
-    pub async fn pick_directory() -> Result<JsValue, ConnectStorageError> {
-        let options = Object::new();
-        Reflect::set(
-            &options,
-            &JsValue::from_str("mode"),
-            &JsValue::from_str("readwrite"),
-        )
-        .map_err(|error| ConnectStorageError::Failed {
-            kind: "browser",
-            message: js_message(&error),
-        })?;
-        call_async(
-            &js_sys::global(),
-            "showDirectoryPicker",
-            &Array::of1(&options),
-        )
-        .await
-        .map_err(|error| ConnectStorageError::Failed {
-            kind: "browser",
-            message: js_message(&error),
-        })
     }
 }
 
