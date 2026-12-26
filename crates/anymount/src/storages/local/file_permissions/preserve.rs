@@ -8,14 +8,11 @@ use cap_std::fs::{Dir, OpenOptions};
 use cap_std::fs::OpenOptionsExt;
 
 #[cfg(target_os = "linux")]
-#[path = "preserve_linux.rs"]
-mod linux;
+mod preserve_linux;
 #[cfg(target_os = "macos")]
-#[path = "preserve_macos.rs"]
-mod macos;
+mod preserve_macos;
 #[cfg(windows)]
-#[path = "preserve_windows.rs"]
-mod windows;
+mod preserve_windows;
 
 /// Creates write options for a new staging file.
 pub fn staging_options() -> OpenOptions {
@@ -24,7 +21,9 @@ pub fn staging_options() -> OpenOptions {
     #[cfg(unix)]
     options.mode(0o600);
     #[cfg(windows)]
-    options.access_mode(windows::STAGE_ACCESS).share_mode(0);
+    options
+        .access_mode(preserve_windows::STAGE_ACCESS)
+        .share_mode(0);
     options
 }
 
@@ -43,9 +42,9 @@ pub fn target_options() -> OpenOptions {
 /// Returns an error if staging cannot safely use the inherited permissions.
 pub fn prepare_staging(_file: &File) -> io::Result<()> {
     #[cfg(target_os = "linux")]
-    return linux::prepare_staging(_file);
+    return preserve_linux::prepare_staging(_file);
     #[cfg(target_os = "macos")]
-    return macos::prepare_staging(_file);
+    return preserve_macos::prepare_staging(_file);
     #[cfg(windows)]
     return Ok(());
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -58,7 +57,7 @@ pub fn prepare_staging(_file: &File) -> io::Result<()> {
 /// Returns an error if permissions cannot be read, set, or matched exactly.
 pub fn preserve(source: &File, destination: &File) -> io::Result<()> {
     #[cfg(windows)]
-    return windows::preserve(source, destination);
+    return preserve_windows::preserve(source, destination);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     return preserve_unix(source, destination);
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -86,9 +85,9 @@ fn preserve_unix(source: &File, destination: &File) -> io::Result<()> {
     }
     let permissions = std::fs::Permissions::from_mode(mode);
     #[cfg(target_os = "linux")]
-    linux::preserve(source, destination, permissions)?;
+    preserve_linux::preserve(source, destination, permissions)?;
     #[cfg(target_os = "macos")]
-    macos::preserve(source, destination, permissions)?;
+    preserve_macos::preserve(source, destination, permissions)?;
 
     let staged = destination.metadata()?;
     if mode != staged.mode() & MODE_BITS {
@@ -119,7 +118,7 @@ pub fn publish(
     #[cfg(windows)]
     {
         let _ = (staged, staged_name);
-        windows::publish(&file, parent, dest_name)
+        preserve_windows::publish(&file, parent, dest_name)
     }
     #[cfg(not(windows))]
     {

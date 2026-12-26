@@ -1,7 +1,7 @@
 use js_sys::Function;
 use wasm_bindgen::JsValue;
 
-pub fn handle() -> JsValue {
+pub fn fake_browser_directory_handle() -> JsValue {
     Function::new_no_args(r#"
         const h = {
             chunks: [], writes: 0, reads: 0, closes: 0, aborts: 0,
