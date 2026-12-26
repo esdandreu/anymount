@@ -6,7 +6,6 @@ run = "cargo dylint --all --no-metadata"
 
 ["lint:test"]
 description = "Test custom Rust lints"
-depends = ["lint:test:no-mod-rs"]
 run = '''
 cargo +nightly-2026-08-20 test --manifest-path tools/lints/integration_tests/Cargo.toml
 cargo +nightly-2026-08-20 test --manifest-path tools/lints/shared_test_utils/Cargo.toml
@@ -21,10 +20,6 @@ cargo +nightly-2026-08-20 test --manifest-path tools/lints/domain_trait_generics
 cargo +nightly-2026-08-20 test --manifest-path tools/lints/domain_trait_thread_bounds/Cargo.toml
 cargo +nightly-2026-08-20 test --manifest-path tools/lints/no_extra_crates/Cargo.toml
 '''
-
-["lint:test:no-mod-rs"]
-description = "Test mod.rs placement and export rules"
-run = "cargo +nightly-2026-08-20 test --manifest-path tools/lints/no_mod_rs/Cargo.toml"
 
 ["lint:build"]
 description = "Build custom Rust lint libraries"
