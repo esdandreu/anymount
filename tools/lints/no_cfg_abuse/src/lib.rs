@@ -199,7 +199,7 @@ fn allowed_attribute(path: &Path, meta: &Meta) -> bool {
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
-            "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs" => {
+            "crates/anymount/src/storages/local/file_permissions/preserve.rs" => {
                 is_native_file_platform(&predicate)
             }
             "crates/anymount/src/storages/local/file_system_native.rs"
@@ -264,7 +264,7 @@ fn native_write_permissions_allow_only_filesystem_platform_selection() {
         #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
     "#;
     let path = Path::new(
-        "crates/anymount/src/storages/local/native_file_write/file_permissions/preserve.rs",
+        "crates/anymount/src/storages/local/file_permissions/preserve.rs",
     );
     assert_eq!(check_source(path, source).unwrap(), 1);
     assert_eq!(

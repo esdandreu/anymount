@@ -1,4 +1,4 @@
-#[path = "native_file_write/file_permissions/preserve.rs"]
+#[path = "file_permissions/preserve.rs"]
 mod file_permissions;
 
 use crate::domain::{
