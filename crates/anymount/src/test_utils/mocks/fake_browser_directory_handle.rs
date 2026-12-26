@@ -1,8 +1,12 @@
 use js_sys::Function;
 use wasm_bindgen::JsValue;
 
-pub fn fake_browser_directory_handle() -> JsValue {
-    Function::new_no_args(r#"
+#[derive(Debug)]
+pub struct FakeBrowserDirectoryHandle(JsValue);
+
+impl Default for FakeBrowserDirectoryHandle {
+    fn default() -> Self {
+        let handle = Function::new_no_args(r#"
         const h = {
             chunks: [], writes: 0, reads: 0, closes: 0, aborts: 0,
             committed: null, source: new Uint8Array([0, 1, 2, 3, 4, 5, 6])
@@ -47,5 +51,13 @@ pub fn fake_browser_directory_handle() -> JsValue {
             };
         };
         return h;
-    "#).call0(&JsValue::NULL).expect("create browser fake")
+    "#).call0(&JsValue::NULL).expect("create browser fake");
+        Self(handle)
+    }
+}
+
+impl From<FakeBrowserDirectoryHandle> for JsValue {
+    fn from(handle: FakeBrowserDirectoryHandle) -> Self {
+        handle.0
+    }
 }

@@ -275,7 +275,7 @@ mod tests {
         init_driver,
     };
     use crate::storages::local::LocalStorage;
-    use crate::test_utils::mocks::{FakeWriter, fake_browser_directory_handle};
+    use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
     use futures::io::AsyncWriteExt;
     use js_sys::{Function, Reflect};
     use std::{path::PathBuf, rc::Rc};
@@ -619,7 +619,7 @@ mod tests {
     async fn browser_ranges_await_partial_pending_sinks_at_current_position() {
         use crate::domain::StoragePath;
 
-        let storage = workspace(fake_browser_directory_handle());
+        let storage = workspace(FakeBrowserDirectoryHandle::default().into());
         storage.connect(false).await.expect("connect");
         let path = StoragePath::try_from(PathBuf::from("file")).expect("path");
         let mut writer = FakeWriter::new();
@@ -641,7 +641,7 @@ mod tests {
         use crate::domain::{ReadFileAtError, StoragePath};
 
         for zero in [false, true] {
-            let handle = fake_browser_directory_handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let storage = workspace(handle.clone());
             storage.connect(false).await.expect("connect");
             let path =
@@ -686,7 +686,7 @@ mod tests {
         use crate::domain::StoragePath;
 
         for abort in [false, true] {
-            let handle = fake_browser_directory_handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let storage = workspace(handle.clone());
             storage.connect(false).await.expect("connect");
             let path =

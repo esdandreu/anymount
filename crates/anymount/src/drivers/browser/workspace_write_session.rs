@@ -146,7 +146,7 @@ mod tests {
     use super::*;
     use crate::domain::{StartWriteFileError, Storage};
     use crate::storages::local::LocalStorage;
-    use crate::test_utils::mocks::fake_browser_directory_handle;
+    use crate::test_utils::mocks::FakeBrowserDirectoryHandle;
     use futures::{FutureExt, io::AsyncWriteExt};
     use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
     use wasm_bindgen::{JsCast, JsValue};
@@ -192,7 +192,8 @@ mod tests {
                 "TypeMismatchError",
                 "OperationError",
             ] {
-                let handle = fake_browser_directory_handle();
+                let handle =
+                    JsValue::from(FakeBrowserDirectoryHandle::default());
                 let workspace = workspace(&handle);
                 workspace.connect(false).await.expect("connect");
                 set(&handle, phase, JsValue::from_str(name));
@@ -227,7 +228,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn disconnection_during_start_aborts_the_new_session() {
-        let handle = fake_browser_directory_handle();
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
         set(&handle, "holdStart", JsValue::TRUE);
         let workspace = workspace(&handle);
         workspace.connect(false).await.expect("connect");
@@ -246,7 +247,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn finish_waits_for_close_and_resumes_without_duplicate_commit() {
-        let handle = fake_browser_directory_handle();
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
         set(&handle, "holdClose", JsValue::TRUE);
         let storage = workspace(&handle);
         storage.connect(false).await.expect("connect");
@@ -273,7 +274,7 @@ mod tests {
         for (hold, resume) in
             [("holdWrite", "releaseWrite"), ("holdAbort", "releaseAbort")]
         {
-            let handle = fake_browser_directory_handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let workspace = workspace(&handle);
             workspace.connect(false).await.expect("connect");
             let mut session =
@@ -304,7 +305,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn pending_write_denial_survives_cleanup_failure() {
-        let handle = fake_browser_directory_handle();
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
         let workspace = workspace(&handle);
         workspace.connect(false).await.expect("connect");
         let mut session =
@@ -327,7 +328,7 @@ mod tests {
     #[wasm_bindgen_test]
     async fn permission_denials_disconnect_at_write_finish_and_abort() {
         for phase in ["rejectWrite", "rejectClose", "rejectAbort"] {
-            let handle = fake_browser_directory_handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let workspace = workspace(&handle);
             workspace.connect(false).await.expect("connect");
             let mut session =
@@ -367,7 +368,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn disconnection_blocks_existing_sessions_and_pending_finish() {
-        let handle = fake_browser_directory_handle();
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
         set(&handle, "holdWrite", JsValue::TRUE);
         let workspace = workspace(&handle);
         workspace.connect(false).await.expect("connect");
@@ -398,7 +399,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn close_waits_for_pending_output_without_committing() {
-        let handle = fake_browser_directory_handle();
+        let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
         set(&handle, "holdWrite", JsValue::TRUE);
         let storage = workspace(&handle);
         storage.connect(false).await.expect("connect");
@@ -435,7 +436,8 @@ mod tests {
                     "storage operation failed: denied",
                 ),
             ] {
-                let handle = fake_browser_directory_handle();
+                let handle =
+                    JsValue::from(FakeBrowserDirectoryHandle::default());
                 let api = super::super::BrowserDriverApi::new();
                 assert!(
                     api.restore_workspace(
@@ -476,7 +478,7 @@ mod tests {
     async fn text_helper_aborts_on_write_or_commit_failure_and_preserves_permission_name()
      {
         for phase in ["rejectWrite", "rejectClose"] {
-            let handle = fake_browser_directory_handle();
+            let handle = JsValue::from(FakeBrowserDirectoryHandle::default());
             let api = super::super::BrowserDriverApi::new();
             assert!(
                 api.restore_workspace(

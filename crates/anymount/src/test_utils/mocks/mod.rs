@@ -22,7 +22,7 @@ pub use cannot_connect_storage_config::CannotConnectStorageConfig;
 pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;
 #[cfg(target_arch = "wasm32")]
-pub use fake_browser_directory_handle::fake_browser_directory_handle;
+pub use fake_browser_directory_handle::FakeBrowserDirectoryHandle;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fake_oauth_runtime::{FakeOAuthRuntime, RecordedRequest};
 pub use fake_writer::FakeWriter;
