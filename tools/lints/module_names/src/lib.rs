@@ -12,6 +12,10 @@ use rustc_lint::{LateContext, LateLintPass, LintContext};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
+use syn::{Expr, Lit, Meta, Token};
 
 dylint_linting::dylint_library!();
 
@@ -84,6 +88,13 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
         let syntax = syn::parse_file(&contents).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
+        let display_path = file.strip_prefix(source_dir).unwrap_or(&file);
+        PlatformModulePaths {
+            source: display_path,
+            issues: &mut issues,
+        }
+        .visit_file(&syntax);
+
         let public_items = syntax
             .items
             .iter()
@@ -100,16 +111,13 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
 
         let expected = expected_file_names(&file, &public_items);
         let actual_file_name = file.file_name().unwrap_or_default().to_string_lossy();
-        let platform_base = actual_file_name
-            .strip_suffix("_unix.rs")
-            .or_else(|| actual_file_name.strip_suffix("_windows.rs"));
+        let platform_base = platform_module_base(&actual_file_name);
         if !expected.iter().any(|name| {
             name == &actual_file_name
                 || platform_base.is_some_and(|base| name.strip_suffix(".rs") == Some(base))
         }) {
             let exports = public_items.join("`, `");
             let expected = expected.join("` or `");
-            let display_path = file.strip_prefix(source_dir).unwrap_or(&file);
             issues.push(format!(
                 "module `{}` exports `{exports}`; rename it to `{expected}`",
                 display_path.display()
@@ -118,6 +126,64 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
     }
 
     Ok(issues)
+}
+
+fn platform_module_base(path: &str) -> Option<&str> {
+    [
+        "_unix.rs",
+        "_windows.rs",
+        "_linux.rs",
+        "_macos.rs",
+        "_browser.rs",
+        "_native.rs",
+    ]
+    .into_iter()
+    .find_map(|suffix| path.strip_suffix(suffix))
+}
+
+struct PlatformModulePaths<'a> {
+    source: &'a Path,
+    issues: &'a mut Vec<String>,
+}
+
+impl<'ast> Visit<'ast> for PlatformModulePaths<'_> {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        for attr in &module.attrs {
+            if let Some(target) = platform_path(&attr.meta) {
+                self.issues.push(format!(
+                    "{}: module `{}` uses `#[path]` for platform file `{target}`; declare the module by filename and import it directly",
+                    self.source.display(),
+                    module.ident,
+                ));
+            }
+        }
+        visit::visit_item_mod(self, module);
+    }
+}
+
+fn platform_path(meta: &Meta) -> Option<String> {
+    match meta {
+        Meta::NameValue(path) if path.path.is_ident("path") => {
+            let Expr::Lit(expr) = &path.value else {
+                return None;
+            };
+            let Lit::Str(value) = &expr.lit else {
+                return None;
+            };
+            let target = value.value();
+            platform_module_base(&target)?;
+            Some(target)
+        }
+        Meta::List(list) if list.path.is_ident("cfg_attr") => {
+            Punctuated::<Meta, Token![,]>::parse_terminated
+                .parse2(list.tokens.clone())
+                .ok()?
+                .iter()
+                .skip(1)
+                .find_map(platform_path)
+        }
+        _ => None,
+    }
 }
 
 fn expected_file_names(file: &Path, public_items: &[String]) -> Vec<String> {
@@ -493,22 +559,64 @@ fn accepts_module_name_that_matches_public_function() {
 }
 
 #[test]
-fn platform_suffix_still_requires_a_matching_export() {
+fn rejects_platform_path_overrides_even_in_nested_or_inactive_modules() {
     let temp_dir = tempfile::tempdir().expect("temporary directory");
-    for name in [
-        "open_config_file_unix.rs",
-        "open_config_file_windows.rs",
-        "unrelated_windows.rs",
-    ] {
-        fs::write(temp_dir.path().join(name), "pub fn open_config_file() {}")
-            .expect("write module");
-    }
+    fs::write(
+        temp_dir.path().join("selector.rs"),
+        r#"
+            #[cfg(target_arch = "wasm32")]
+            #[path = "fs/file_system_browser.rs"]
+            mod browser;
+
+            mod nested {
+                #[path = "write_session_native.rs"]
+                mod write_session;
+            }
+
+            #[cfg_attr(unix, cfg_attr(test, path = "preserve_linux.rs"))]
+            mod permissions;
+
+            #[path = "fixture.rs"]
+            mod helper;
+
+            #[cfg(windows)]
+            mod file_system_windows;
+            #[cfg(windows)]
+            use file_system_windows::FileSystem;
+        "#,
+    )
+    .expect("write selector");
 
     let issues = validate_module_names(temp_dir.path())
         .expect("validate module names");
 
-    assert_eq!(issues.len(), 1);
-    assert!(issues[0].contains("unrelated_windows.rs"));
+    assert_eq!(issues.len(), 3, "{issues:?}");
+    for target in [
+        "fs/file_system_browser.rs",
+        "write_session_native.rs",
+        "preserve_linux.rs",
+    ] {
+        assert!(issues.iter().any(|issue| issue.contains(target)));
+    }
+}
+
+#[test]
+fn platform_suffix_still_requires_a_matching_export() {
+    for platform in ["unix", "windows", "linux", "macos", "browser", "native"] {
+        let temp_dir = tempfile::tempdir().expect("temporary directory");
+        let matching = format!("open_config_file_{platform}.rs");
+        let unrelated = format!("unrelated_{platform}.rs");
+        for name in [&matching, &unrelated] {
+            fs::write(temp_dir.path().join(name), "pub fn open_config_file() {}")
+                .expect("write module");
+        }
+
+        let issues = validate_module_names(temp_dir.path())
+            .expect("validate module names");
+
+        assert_eq!(issues.len(), 1, "{platform}: {issues:?}");
+        assert!(issues[0].contains(&unrelated));
+    }
 }
 
 #[test]

@@ -132,8 +132,10 @@ neither flush nor close commits a file. Close seals input. Call `finish` to
 finalize any transforming wrappers before committing downstream, or await
 `abort` to discard staged output. Dropping a session cannot await cleanup, and
 canceling a finish cannot undo a commit already submitted to the provider.
-Browser directory storage and OneDrive support writes (up to 1 MiB per file
-on OneDrive). Native filesystem mounts and the Local provider remain read-only.
+Native Local storage, browser directory storage, and OneDrive support writes
+(up to 1 MiB per file on OneDrive). This is a storage API capability: writes
+through OS-mounted paths are not sent back to storage by the FUSE or Windows
+Cloud Filter drivers.
 
 OneDrive uses the same connector on native and Wasm targets. Set `client_id`
 to your public app registration. Browser callers need a matching SPA redirect

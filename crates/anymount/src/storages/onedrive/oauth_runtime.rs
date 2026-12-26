@@ -3,14 +3,19 @@ use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 #[cfg(target_arch = "wasm32")]
-#[path = "oauth_runtime/oauth_browser.rs"]
-mod platform;
+mod oauth_browser;
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "oauth_runtime/oauth_native.rs"]
-mod platform;
+mod oauth_native;
 
-pub use platform::RuntimeFuture;
-use platform::{PlatformRuntime, RuntimePort};
+#[cfg(target_arch = "wasm32")]
+pub use oauth_browser::RuntimeFuture;
+#[cfg(not(target_arch = "wasm32"))]
+pub use oauth_native::RuntimeFuture;
+
+#[cfg(target_arch = "wasm32")]
+use oauth_browser::{PlatformRuntime, RuntimePort, sleep};
+#[cfg(not(target_arch = "wasm32"))]
+use oauth_native::{PlatformRuntime, RuntimePort, sleep};
 
 // A stalled token exchange must release all callers sharing that renewal.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -91,7 +96,7 @@ async fn request_with_timeout<T>(
     request: impl Future<Output = Result<T, AuthorizationError>>,
     duration: Duration,
 ) -> Result<T, AuthorizationError> {
-    let timer = platform::sleep(duration);
+    let timer = sleep(duration);
     futures::pin_mut!(request, timer);
     match futures::future::select(request, timer).await {
         futures::future::Either::Left((result, _)) => result,

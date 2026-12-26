@@ -65,9 +65,33 @@ pub const MAX_READ_FILE_AT_RANGE_SIZE: usize = 65536;
 pub type DirStream =
     Pin<Box<dyn Stream<Item = Result<Box<dyn DirEntry>, ReadDirError>>>>;
 
+/// Checks permission to access the storage root.
+#[async_trait(?Send)]
+pub trait StorageAccess {
+    /// Returns whether access is granted, optionally prompting the user.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if permission cannot be checked or requested.
+    async fn check(
+        &self,
+        request_permission: bool,
+    ) -> Result<bool, StorageAccessError>;
+}
+
+/// Permission checking or requesting failed.
+#[derive(Debug, thiserror::Error)]
+pub enum StorageAccessError {
+    #[error("storage permission denied")]
+    PermissionDenied,
+    #[error("storage operation failed: {message}")]
+    Failed { message: String },
+}
+
 #[async_trait(?Send)]
 pub trait Storage {
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
+    /// Exposes root permission checks when supported by the provider.
+    fn access(&self) -> Option<&dyn StorageAccess> {
         None
     }
 
@@ -114,8 +138,8 @@ pub trait Storage {
 
 #[async_trait(?Send)]
 impl<T: Storage + ?Sized> Storage for Box<T> {
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        (**self).as_any()
+    fn access(&self) -> Option<&dyn StorageAccess> {
+        (**self).access()
     }
 
     async fn read_dir(

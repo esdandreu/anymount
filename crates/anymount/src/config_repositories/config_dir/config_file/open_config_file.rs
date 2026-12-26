@@ -1,9 +1,23 @@
 #[cfg(unix)]
-#[path = "open_config_file_unix.rs"]
-mod implementation;
+mod open_config_file_unix;
 #[cfg(windows)]
-#[path = "open_config_file_windows.rs"]
-mod implementation;
+mod open_config_file_windows;
+
+#[cfg(unix)]
+pub use open_config_file_unix::{ConfigFileSecurity, replace_config_file};
+#[cfg(windows)]
+pub use open_config_file_windows::{ConfigFileSecurity, replace_config_file};
+
+#[cfg(unix)]
+use open_config_file_unix::{
+    has_single_link, open_config_file as open_platform_config_file,
+    owner_mismatch, rename_staged_file,
+};
+#[cfg(windows)]
+use open_config_file_windows::{
+    has_single_link, open_config_file as open_platform_config_file,
+    owner_mismatch, rename_staged_file,
+};
 
 use std::fs::File;
 use std::io;
@@ -14,23 +28,21 @@ use tempfile::NamedTempFile;
 use super::ReadConfigError;
 use crate::domain::ConfigUpdateError;
 
-pub use implementation::{ConfigFileSecurity, replace_config_file};
-
 pub fn open_config_file(
     path: &Path,
     owner_directories: &[&Path],
     single_link: bool,
 ) -> Result<File, ReadConfigError> {
-    let file = implementation::open_config_file(path)?;
+    let file = open_platform_config_file(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(ReadConfigError::NotAConfigFile);
     }
-    if single_link && !implementation::has_single_link(&file, &metadata)? {
+    if single_link && !has_single_link(&file, &metadata)? {
         return Err(ReadConfigError::MultipleLinks);
     }
     if let Some((file_owner, directory_owner)) =
-        implementation::owner_mismatch(&metadata, owner_directories)?
+        owner_mismatch(&metadata, owner_directories)?
     {
         return Err(ReadConfigError::OwnerMismatch {
             file_owner,
@@ -45,7 +57,7 @@ fn replace_and_sync(
     target: &Path,
     sync: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), ConfigUpdateError> {
-    implementation::rename_staged_file(temporary, target)
+    rename_staged_file(temporary, target)
         .map_err(|_| ConfigUpdateError::Failed)?;
     sync().map_err(|_| ConfigUpdateError::DurabilityUnconfirmed)
 }
