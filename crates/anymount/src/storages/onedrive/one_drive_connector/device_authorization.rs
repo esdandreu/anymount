@@ -238,8 +238,9 @@ impl DeviceAuthorizationFlow for OneDriveConnector {
 mod tests {
     use super::AuthorizationError;
     use crate::domain::Authorization;
-    use crate::storages::onedrive::test_utils::{connector, snapshot, token};
-    use crate::test_utils::mocks::FakeOAuthRuntime;
+    use crate::storages::onedrive::test_utils::{
+        FakeOAuthRuntime, connector, snapshot, token,
+    };
     use futures::FutureExt;
     use serde_json::json;
 

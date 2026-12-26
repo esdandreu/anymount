@@ -145,7 +145,7 @@ mod tests {
     use super::super::BrowserWorkspace;
     use super::*;
     use crate::domain::{StartWriteFileError, Storage};
-    use crate::storages::local::LocalStorage;
+    use crate::storages::LocalStorage;
     use crate::test_utils::mocks::FakeBrowserDirectoryHandle;
     use futures::{FutureExt, io::AsyncWriteExt};
     use js_sys::{Array, Function, Promise, Reflect, Uint8Array};

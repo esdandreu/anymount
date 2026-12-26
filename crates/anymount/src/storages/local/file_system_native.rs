@@ -11,7 +11,7 @@ use crate::domain::{
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
-pub const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
+const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
 
 #[derive(Clone)]
 pub struct FileSystem {

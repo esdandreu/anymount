@@ -3,7 +3,7 @@ use crate::domain::{
     Mount, MountError, StartWriteFileError, Storage, StorageAccessError,
     StoragePath, WriteFileError,
 };
-use crate::storages::local::{BrowserStorageConfig, LocalStorage};
+use crate::storages::LocalStorage;
 use futures::io::AsyncWriteExt;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,19 +40,15 @@ impl BrowserDriverApi {
         path: String,
     ) -> Result<(), JsValue> {
         let path = PathBuf::from(path);
-        let handle =
-            BrowserStorageConfig
-                .pick_directory()
-                .await
-                .map_err(|error| {
-                    JsValue::from_str(
-                        &MountError::CannotMountAtPath {
-                            path: path.clone(),
-                            message: error.to_string(),
-                        }
-                        .to_string(),
-                    )
-                })?;
+        let handle = LocalStorage::pick_directory().await.map_err(|error| {
+            JsValue::from_str(
+                &MountError::CannotMountAtPath {
+                    path: path.clone(),
+                    message: error.to_string(),
+                }
+                .to_string(),
+            )
+        })?;
         let mount = directory_mount(name, path, &handle);
         mount
             .connect()

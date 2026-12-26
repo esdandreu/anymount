@@ -274,7 +274,7 @@ mod tests {
         browser::{BrowserDriver, BrowserDriverConfig},
         init_driver,
     };
-    use crate::storages::local::LocalStorage;
+    use crate::storages::LocalStorage;
     use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
     use futures::io::AsyncWriteExt;
     use js_sys::{Function, Reflect};

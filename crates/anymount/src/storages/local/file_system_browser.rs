@@ -279,7 +279,7 @@ impl FileSystem {
 
 /// Selects a browser directory as storage.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
-pub struct BrowserStorageConfig;
+struct BrowserStorageConfig;
 
 #[typetag::serde(name = "browser")]
 impl StorageConfig for BrowserStorageConfig {
@@ -292,17 +292,17 @@ impl StorageConfig for BrowserStorageConfig {
 impl StorageConnector for BrowserStorageConfig {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
         Ok(Box::new(LocalStorage::from_directory_handle(
-            self.pick_directory().await?,
+            LocalStorage::pick_directory().await?,
         )))
     }
 }
 
-impl BrowserStorageConfig {
+impl LocalStorage {
     /// Opens the browser picker for a writable directory.
     ///
     /// # Errors
     /// Returns an error if the picker is unavailable, denied, or canceled.
-    pub async fn pick_directory(&self) -> Result<JsValue, ConnectStorageError> {
+    pub async fn pick_directory() -> Result<JsValue, ConnectStorageError> {
         let options = Object::new();
         Reflect::set(
             &options,
@@ -310,7 +310,7 @@ impl BrowserStorageConfig {
             &JsValue::from_str("readwrite"),
         )
         .map_err(|error| ConnectStorageError::Failed {
-            kind: self.kind(),
+            kind: "browser",
             message: js_message(&error),
         })?;
         call_async(
@@ -320,7 +320,7 @@ impl BrowserStorageConfig {
         )
         .await
         .map_err(|error| ConnectStorageError::Failed {
-            kind: self.kind(),
+            kind: "browser",
             message: js_message(&error),
         })
     }

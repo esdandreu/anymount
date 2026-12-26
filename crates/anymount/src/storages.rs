@@ -1,7 +1,5 @@
-pub mod local;
-pub mod onedrive;
+mod local;
+mod onedrive;
 
 pub use local::LocalStorage;
-pub use onedrive::{
-    OneDriveConfig, OneDriveConnector, OneDriveDirEntry, OneDriveStorage,
-};
+pub use onedrive::OneDriveStorage;

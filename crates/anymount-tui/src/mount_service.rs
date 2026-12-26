@@ -121,7 +121,6 @@ mod tests {
             ConnectStorageError, Mount, MountConfig,
             MountError as DriverMountError,
         },
-        storages::OneDriveConfig,
     };
     use anymount_test::{MockConfigRepository, MockMount};
     use ratatui::{Terminal, backend::TestBackend};
@@ -146,18 +145,10 @@ mod tests {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: path.into(),
-                storage: Box::new(OneDriveConfig {
-                    root: "/".into(),
-                    endpoint: "https://graph.microsoft.com/v1.0".to_owned(),
-                    access_token: None,
-                    refresh_token: None,
-                    client_id: "test-client".into(),
-                    token_expiry_buffer_secs: None,
-                    expires_at: None,
-                    scopes: None,
-                    binding: None,
-                    credential_generation: 0,
-                }),
+                storage: serde_json::from_str(
+                    r#"{"type":"onedrive","root":"/","client_id":"test-client"}"#,
+                )
+                .expect("OneDrive storage fixture"),
             },
             driver: None,
         }

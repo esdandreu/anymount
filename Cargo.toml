@@ -26,6 +26,7 @@ libraries = [
     { path = "tools/lints/domain_trait_thread_bounds" },
     { path = "tools/lints/module_names" },
     { path = "tools/lints/no_storage_driver_imports" },
+    { path = "tools/lints/storage_exports" },
     { path = "tools/lints/no_cfg_abuse" },
     { path = "tools/lints/no_doc_abuse" },
     { path = "tools/lints/unit_tests" },
