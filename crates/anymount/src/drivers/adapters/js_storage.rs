@@ -1,11 +1,15 @@
+mod open_directory_handle;
+
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, ReadDirError, ReadFileAtError,
     RedirectAuthorizationFlow, Storage, StorageConfig, StorageConnector,
     StoragePath,
 };
+use crate::storages::LocalStorage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
+use open_directory_handle::open_directory_handle;
 use serde_json::json;
 use std::{
     cell::{Cell, RefCell},
@@ -18,6 +22,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
+    directory_identity: Option<JsValue>,
     continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
     redirect_sequence: Cell<u64>,
     storage_key: JsValue,
@@ -43,30 +48,70 @@ impl JsStorageConnector {
         if identity.is_empty() || identity.len() > 256 {
             return Err(authorization_error(AuthorizationError::Setup));
         }
+        let directory_identity =
+            (config.kind() == "browser").then(|| JsValue::from_str(&identity));
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
         Ok(Self {
             connector: config.create_connector(identity),
+            directory_identity,
             continuation: RefCell::new(None),
             redirect_sequence: Cell::new(0),
             storage_key,
         })
     }
 
-    /// Opens a read handle without starting redirect sign-in.
+    /// Opens storage without prompting. Browser storage saves an optional
+    /// directory handle and reuses it on subsequent opens.
     ///
     /// # Errors
     ///
-    /// Returns an error if sign-in is required or the provider cannot open
-    /// storage.
-    pub async fn open(&self) -> Result<JsStorage, JsValue> {
-        let storage = self.connector.connect().await.map_err(|error| {
-            authorization_error(match error {
-                ConnectStorageError::NotAuthenticated { .. } => {
-                    AuthorizationError::SignInRequired
-                }
-                ConnectStorageError::Failed { .. } => AuthorizationError::Setup,
-            })
+    /// Returns an error if sign-in is required, the directory handle is
+    /// missing or cannot be saved, or the provider cannot open storage.
+    pub async fn open(
+        &self,
+        directory_handle: Option<JsValue>,
+    ) -> Result<JsStorage, JsValue> {
+        let directory_handle = directory_handle
+            .filter(|handle| !handle.is_null() && !handle.is_undefined());
+        let storage = if let Some(identity) = &self.directory_identity {
+            if let Some(handle) = &directory_handle
+                && (!handle.is_object()
+                    || Reflect::get(handle, &"kind".into())? != "directory"
+                    || !Reflect::get(handle, &"values".into())?.is_function())
+            {
+                return Err(js_error("SetupError", "expected a directory handle"));
+            }
+            let handle = open_directory_handle(identity, directory_handle)
+                .await
+                .map_err(|_| {
+                    js_error(
+                        "DirectoryHandleStorageError",
+                        "could not read or save the directory handle in IndexedDB",
+                    )
+                })?;
+            LocalStorage::connector_from_directory_handle(handle)
+                .connect()
+                .await
+        } else {
+            if directory_handle.is_some() {
+                return Err(js_error(
+                    "SetupError",
+                    "directory handles are only supported by browser storage",
+                ));
+            }
+            self.connector.connect().await
+        }
+        .map_err(|error| match error {
+            ConnectStorageError::NotAuthenticated { .. } => {
+                authorization_error(AuthorizationError::SignInRequired)
+            }
+            ConnectStorageError::Failed { .. } => {
+                authorization_error(AuthorizationError::Setup)
+            }
+            ConnectStorageError::MissingInput { .. } => {
+                js_error("SetupError", &error.to_string())
+            }
         })?;
         Ok(JsStorage { storage })
     }
@@ -161,7 +206,7 @@ impl JsStorageConnector {
         self.call_session_storage("removeItem", None)?;
         clear_result?;
         exchange.await.map_err(authorization_error)?;
-        self.open().await
+        self.open(None).await
     }
 }
 
@@ -418,23 +463,62 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 #[cfg(test)]
 mod tests {
     use super::JsStorageConnector;
-    use js_sys::{Array, Function, Reflect};
+    use js_sys::{Array, Function, Object, Reflect};
     use serde_json::{Value, json};
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_test::wasm_bindgen_test;
 
     const REDIRECT: &str = "https://host.example/callback";
 
-    fn install_browser_globals() -> (Function, Array, Array) {
+    fn install_browser_globals() -> (Function, Array, Array, JsValue) {
         let fixture: Array = Function::new_no_args(
             r#"
         const names = [
-            'Window', 'location', 'history', 'sessionStorage', 'fetch', 'showDirectoryPicker'
+            'Window', 'location', 'history', 'sessionStorage', 'fetch', 'showDirectoryPicker', 'indexedDB'
         ];
         const saved = names.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
         const entries = new Map();
         const requests = [];
         const picks = [];
+        const directory = {
+            kind: 'directory',
+            async *values() { yield { name: 'folder', kind: 'directory' }; }
+        };
+        const handles = new Map();
+        let upgraded = false;
+        const database = {
+            createObjectStore(name) {
+                if (name !== 'directory-handles' || upgraded) throw new Error('unexpected upgrade');
+                upgraded = true;
+            },
+            transaction(name, mode) {
+                if (name !== 'directory-handles' || !upgraded) throw new Error('missing object store');
+                const transaction = { objectStore() {
+                    return {
+                        get(key) {
+                            if (mode !== 'readonly') throw new Error('wrong mode for get');
+                            const request = {};
+                            queueMicrotask(() => {
+                                request.result = handles.get(key);
+                                transaction.oncomplete();
+                            });
+                            return request;
+                        },
+                        put(value, key) {
+                            if (mode !== 'readwrite') throw new Error('wrong mode for put');
+                            queueMicrotask(() => {
+                                if (key === 'aborted') return transaction.onabort();
+                                handles.set(key, value);
+                                transaction.oncomplete();
+                            });
+                            return {};
+                        }
+                    };
+                } };
+                return transaction;
+            },
+            close() {}
+        };
         const location = { href: 'https://host.example/' };
         const storage = {
             getItem(key) { return entries.get(key) ?? null; },
@@ -478,16 +562,25 @@ mod tests {
             } },
             sessionStorage: { configurable: true, value: storage },
             fetch: { configurable: true, value: fetch },
+            indexedDB: { configurable: true, value: { open(name, version) {
+                if (name !== 'anymount-browser' || version !== 1) throw new Error('unexpected database');
+                const request = { result: database };
+                queueMicrotask(() => {
+                    if (!upgraded) request.onupgradeneeded();
+                    request.onsuccess();
+                });
+                return request;
+            } } },
             showDirectoryPicker: { configurable: true, value: async () => {
                 picks.push(true);
-                return { async *values() { yield { name: 'folder', kind: 'directory' }; } };
+                return directory;
             } }
         });
         const restore = () => names.forEach((name, i) => {
             if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
             else delete globalThis[name];
         });
-        return [restore, requests, picks];
+        return [restore, requests, picks, directory];
         "#,
         )
         .call0(&JsValue::UNDEFINED)
@@ -497,6 +590,7 @@ mod tests {
             fixture.get(0).unchecked_into(),
             fixture.get(1).unchecked_into(),
             fixture.get(2).unchecked_into(),
+            fixture.get(3),
         )
     }
 
@@ -533,7 +627,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn fresh_page_signs_in_once_and_reads_onedrive() {
-        let (restore, requests, picks) = install_browser_globals();
+        let (restore, requests, picks, directory) = install_browser_globals();
         assert_eq!(
             error_name(
                 JsStorageConnector::new(
@@ -553,7 +647,7 @@ mod tests {
         };
         let page = api();
         assert_eq!(
-            error_name(page.open().await.expect_err("sign-in required")),
+            error_name(page.open(None).await.expect_err("sign-in required")),
             "SignInRequiredError"
         );
         assert!(
@@ -659,12 +753,39 @@ mod tests {
         assert!(storage.read_file("bytes.dat", u64::MAX, 1).await.is_err());
         assert_eq!(requests.length(), 4);
 
-        let local =
-            JsStorageConnector::new(r#"{"type":"browser"}"#, "local".into())
-                .expect("browser storage config");
+        let browser_config = r#"{"type":"browser"}"#;
+        for identity in [String::new(), "a".repeat(257)] {
+            assert_eq!(
+                error_name(
+                    JsStorageConnector::new(browser_config, identity)
+                        .expect_err("invalid identity"),
+                ),
+                "SetupError"
+            );
+        }
+        let local = |identity: &str| {
+            JsStorageConnector::new(browser_config, identity.into())
+                .expect("browser storage config")
+        };
+        for input in [None, Some(JsValue::NULL), Some(JsValue::UNDEFINED)] {
+            let error = local("local")
+                .open(input)
+                .await
+                .expect_err("directory handle required")
+                .dyn_into::<js_sys::Error>()
+                .expect("JavaScript error");
+            assert_eq!(String::from(error.name()), "SetupError");
+            assert_eq!(
+                String::from(error.message()),
+                "missing input for browser storage: directory handle"
+            );
+        }
+        assert_eq!(picks.length(), 0);
+
+        let first = local("local");
         assert_eq!(
             error_name(
-                local
+                first
                     .begin_redirect(REDIRECT)
                     .await
                     .expect_err("no redirect")
@@ -673,13 +794,64 @@ mod tests {
         );
         assert_eq!(
             error_name(
-                local.complete_redirect().await.expect_err("no redirect")
+                first.complete_redirect().await.expect_err("no redirect")
             ),
             "NotSupportedError"
         );
         assert_eq!(picks.length(), 0);
-        let storage = local.open().await.expect("open local storage");
-        drop(local);
+        assert_eq!(
+            error_name(
+                api()
+                    .open(Some(directory.clone()))
+                    .await
+                    .expect_err("unexpected handle")
+            ),
+            "SetupError"
+        );
+        let aborted = local("aborted");
+        assert_eq!(
+            error_name(
+                aborted
+                    .open(Some(directory.clone()))
+                    .await
+                    .expect_err("transaction aborted")
+            ),
+            "DirectoryHandleStorageError"
+        );
+        assert_eq!(
+            error_name(
+                aborted.open(None).await.expect_err("no committed handle")
+            ),
+            "SetupError"
+        );
+        first
+            .open(Some(directory))
+            .await
+            .expect("save selected directory");
+        drop(first);
+
+        assert_eq!(
+            error_name(
+                local("other")
+                    .open(None)
+                    .await
+                    .expect_err("different identity")
+            ),
+            "SetupError"
+        );
+        let restored = local("local");
+        assert_eq!(
+            error_name(
+                restored
+                    .open(Some(Object::new().into()))
+                    .await
+                    .expect_err("invalid replacement")
+            ),
+            "SetupError"
+        );
+        let storage =
+            restored.open(None).await.expect("restore saved directory");
+        drop(restored);
         let (first, second) =
             futures::join!(storage.read_dir(""), storage.read_dir(""));
         let expected =
@@ -690,7 +862,7 @@ mod tests {
                     .expect("entry JSON");
             assert_eq!(listing, expected);
         }
-        assert_eq!(picks.length(), 1);
+        assert_eq!(picks.length(), 0);
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");

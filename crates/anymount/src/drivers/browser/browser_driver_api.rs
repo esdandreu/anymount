@@ -1,15 +1,17 @@
 use super::{BrowserDriver, BrowserMount, BrowserWorkspace};
 use crate::domain::{
-    Mount, MountError, StartWriteFileError, Storage, StorageAccessError,
-    StoragePath, WriteFileError,
+    ConnectStorageError, Mount, MountError, StartWriteFileError, Storage,
+    StorageAccessError, StorageConnector, StoragePath, WriteFileError,
 };
-use crate::storages::local::{BrowserStorageConfig, LocalStorage};
+use crate::storages::local::LocalStorage;
 use futures::io::AsyncWriteExt;
+use js_sys::{Function, Object, Promise, Reflect};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 /// Exposes the browser driver to a static JavaScript application.
@@ -40,20 +42,24 @@ impl BrowserDriverApi {
         path: String,
     ) -> Result<(), JsValue> {
         let path = PathBuf::from(path);
-        let handle =
-            BrowserStorageConfig
-                .pick_directory()
-                .await
-                .map_err(|error| {
-                    JsValue::from_str(
-                        &MountError::CannotMountAtPath {
-                            path: path.clone(),
-                            message: error.to_string(),
-                        }
-                        .to_string(),
-                    )
-                })?;
-        let mount = directory_mount(name, path, &handle);
+        let handle = match pick_directory().await {
+            Ok(handle) => handle,
+            Err(error) => {
+                let message =
+                    Reflect::get(&error, &JsValue::from_str("message"))
+                        .ok()
+                        .and_then(|message| message.as_string())
+                        .unwrap_or_else(|| format!("{error:?}"));
+                return Err(mount_js_error(
+                    path,
+                    ConnectStorageError::Failed {
+                        kind: "browser",
+                        message,
+                    },
+                ));
+            }
+        };
+        let mount = directory_mount(name, path, &handle).await?;
         mount
             .connect()
             .await
@@ -66,14 +72,14 @@ impl BrowserDriverApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if the browser cannot query the handle's permission.
+    /// Returns an error if the handle is missing or its permission query fails.
     pub async fn restore_workspace(
         &self,
         name: String,
         path: String,
         handle: JsValue,
     ) -> Result<bool, JsValue> {
-        let mount = directory_mount(name, PathBuf::from(path), &handle);
+        let mount = directory_mount(name, PathBuf::from(path), &handle).await?;
         let connected = mount
             .check_access()
             .await
@@ -222,15 +228,48 @@ impl BrowserDriverApi {
     }
 }
 
-fn directory_mount(
+async fn pick_directory() -> Result<JsValue, JsValue> {
+    let options = Object::new();
+    Reflect::set(
+        &options,
+        &JsValue::from_str("mode"),
+        &JsValue::from_str("readwrite"),
+    )?;
+    let global = js_sys::global();
+    let picker: Function =
+        Reflect::get(&global, &JsValue::from_str("showDirectoryPicker"))?
+            .dyn_into()
+            .map_err(|_| {
+                JsValue::from_str("browser API method is unavailable")
+            })?;
+    let promise: Promise =
+        picker.call1(&global, &options)?.dyn_into().map_err(|_| {
+            JsValue::from_str("browser API did not return a promise")
+        })?;
+    JsFuture::from(promise).await
+}
+
+async fn directory_mount(
     name: String,
     path: PathBuf,
     handle: &JsValue,
-) -> BrowserMount {
-    BrowserMount::new(
-        name,
-        path,
-        Rc::new(LocalStorage::from_directory_handle(handle.clone())),
+) -> Result<BrowserMount, JsValue> {
+    let connector =
+        LocalStorage::connector_from_directory_handle(handle.clone());
+    let storage = match connector.connect().await {
+        Ok(storage) => Rc::from(storage),
+        Err(error) => return Err(mount_js_error(path, error)),
+    };
+    Ok(BrowserMount::new(name, path, storage))
+}
+
+fn mount_js_error(path: PathBuf, error: ConnectStorageError) -> JsValue {
+    JsValue::from_str(
+        &MountError::CannotMountAtPath {
+            path,
+            message: error.to_string(),
+        }
+        .to_string(),
     )
 }
 
@@ -271,8 +310,6 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use js_sys::{Function, Reflect};
-    use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     #[wasm_bindgen_test]

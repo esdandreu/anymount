@@ -34,8 +34,14 @@ Use the returned handle for all reads; it does not need the JavaScript
 connector to stay alive. `readDir(path)` returns JSON entries with `name`,
 `is_dir`, and `size`. `readFile(path, offset, length)` returns a `Uint8Array`;
 pass `offset` as a JavaScript `bigint` and request at most 65,536 bytes.
-Paths are storage-relative. For local browser storage, call `open()` from a
-user gesture to show the directory picker once.
+Paths are storage-relative. For `{"type":"browser"}`, pick a directory from a
+user gesture and pass its handle to `await connector.open(handle)` the first
+time. The connector saves the handle in IndexedDB under the configuration
+identity. Recreate the connector with the same identity and call `open()`
+after a reload or browser restart. The browser may require permission again
+for the saved directory, but the connector never opens the picker. If no
+handle was saved or the site's data was cleared, `open()` returns `SetupError`.
+The browser workspace API still opens the picker when mounting a new directory.
 
 For OneDrive, register the exact same-origin redirect URI as a Microsoft
 single-page application (SPA) redirect. The token, Graph, and download endpoints

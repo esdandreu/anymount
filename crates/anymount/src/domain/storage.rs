@@ -55,6 +55,12 @@ pub enum ConnectStorageError {
     #[error("{kind} storage is not authenticated")]
     NotAuthenticated { kind: &'static str },
 
+    #[error("missing input for {kind} storage: {input}")]
+    MissingInput {
+        kind: &'static str,
+        input: &'static str,
+    },
+
     #[error("failed to connect {kind} storage: {message}")]
     Failed { kind: &'static str, message: String },
 }
