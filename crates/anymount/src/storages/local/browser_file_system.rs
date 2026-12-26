@@ -2,7 +2,7 @@
 
 mod browser_write_session;
 
-use super::LocalStorage;
+use super::{LocalFileSystem, LocalStorage};
 use browser_write_session::BrowserWriteSession;
 
 use crate::domain::{
@@ -20,7 +20,7 @@ use wasm_bindgen_futures::JsFuture;
 
 /// Stores files in a browser-authorized directory.
 #[derive(Clone)]
-pub struct BrowserLocalDriver {
+pub struct BrowserFileSystem {
     handle: JsValue,
 }
 
@@ -47,13 +47,27 @@ impl DirEntry for FileSystemAccessDirEntry {
     }
 }
 
-impl BrowserLocalDriver {
-    /// Creates a storage provider from a directory handle.
-    pub fn new(handle: JsValue) -> Self {
+impl LocalStorage {
+    /// Uses an existing browser-authorized directory handle.
+    pub fn from_directory_handle(handle: JsValue) -> Self {
+        Self {
+            file_system: BrowserFileSystem::new(handle),
+        }
+    }
+}
+
+impl BrowserFileSystem {
+    fn new(handle: JsValue) -> Self {
         Self { handle }
     }
+}
 
-    pub async fn read_dir(
+impl LocalFileSystem for BrowserFileSystem {
+    fn access(&self) -> Option<&dyn StorageAccess> {
+        Some(self)
+    }
+
+    async fn read_dir(
         &self,
         path: StoragePath,
     ) -> Result<crate::domain::DirStream, ReadDirError> {
@@ -123,7 +137,7 @@ impl BrowserLocalDriver {
         )))
     }
 
-    pub async fn read_file_at(
+    async fn read_file_at(
         &self,
         path: StoragePath,
         writer: &mut (dyn AsyncWrite + Unpin),
@@ -174,7 +188,7 @@ impl BrowserLocalDriver {
         Ok(offset - range.start)
     }
 
-    pub async fn start_write_file(
+    async fn start_write_file(
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
@@ -188,6 +202,9 @@ impl BrowserLocalDriver {
                 .map_err(|error| self.start_write_file_error(error))?;
         Ok(Box::new(BrowserWriteSession::new(self, writable)))
     }
+}
+
+impl BrowserFileSystem {
     fn error_name(&self, error: &JsValue) -> Option<String> {
         let name = Reflect::get(error, &JsValue::from_str("name"))
             .ok()
@@ -382,7 +399,7 @@ fn js_message(error: &JsValue) -> String {
 }
 
 #[async_trait(?Send)]
-impl StorageAccess for BrowserLocalDriver {
+impl StorageAccess for BrowserFileSystem {
     async fn check(
         &self,
         request_permission: bool,

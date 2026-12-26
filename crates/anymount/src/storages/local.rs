@@ -1,31 +1,52 @@
 #[cfg(target_arch = "wasm32")]
-mod browser_local_driver;
+mod browser_file_system;
 #[cfg(not(target_arch = "wasm32"))]
-mod native_local_driver;
+mod native_file_system;
 
 #[cfg(target_arch = "wasm32")]
-pub use browser_local_driver::BrowserStorageConfig;
+pub use browser_file_system::BrowserStorageConfig;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_local_driver::{DEFAULT_LOCAL_CHUNK_SIZE, LocalDirEntry};
+pub use native_file_system::{DEFAULT_LOCAL_CHUNK_SIZE, LocalDirEntry};
 
 #[cfg(target_arch = "wasm32")]
-use crate::domain::StorageAccess;
-#[cfg(target_arch = "wasm32")]
-use browser_local_driver::BrowserLocalDriver as LocalDriver;
+use browser_file_system::BrowserFileSystem as PlatformFileSystem;
 #[cfg(not(target_arch = "wasm32"))]
-use native_local_driver::NativeLocalDriver as LocalDriver;
+use native_file_system::NativeFileSystem as PlatformFileSystem;
 
 use crate::domain::{
     DirStream, ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StoragePath, WriteFileSession,
+    StorageAccess, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use std::ops::Range;
 
+trait LocalFileSystem {
+    fn access(&self) -> Option<&dyn StorageAccess> {
+        None
+    }
+
+    async fn read_dir(
+        &self,
+        path: StoragePath,
+    ) -> Result<DirStream, ReadDirError>;
+
+    async fn read_file_at(
+        &self,
+        path: StoragePath,
+        writer: &mut (dyn AsyncWrite + Unpin),
+        range: Range<u64>,
+    ) -> Result<u64, ReadFileAtError>;
+
+    async fn start_write_file(
+        &self,
+        path: StoragePath,
+    ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError>;
+}
+
 /// Provides storage rooted at a local directory.
 #[derive(Clone)]
 pub struct LocalStorage {
-    driver: LocalDriver,
+    file_system: PlatformFileSystem,
 }
 
 impl std::fmt::Debug for LocalStorage {
@@ -34,28 +55,17 @@ impl std::fmt::Debug for LocalStorage {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl LocalStorage {
-    /// Uses an existing browser-authorized directory handle.
-    pub fn from_directory_handle(handle: wasm_bindgen::JsValue) -> Self {
-        Self {
-            driver: LocalDriver::new(handle),
-        }
-    }
-}
-
 #[async_trait::async_trait(?Send)]
 impl Storage for LocalStorage {
-    #[cfg(target_arch = "wasm32")]
     fn access(&self) -> Option<&dyn StorageAccess> {
-        Some(&self.driver)
+        self.file_system.access()
     }
 
     async fn read_dir(
         &self,
         path: StoragePath,
     ) -> Result<DirStream, ReadDirError> {
-        self.driver.read_dir(path).await
+        self.file_system.read_dir(path).await
     }
 
     async fn read_file_at(
@@ -64,13 +74,13 @@ impl Storage for LocalStorage {
         writer: &mut (dyn AsyncWrite + Unpin),
         range: Range<u64>,
     ) -> Result<u64, ReadFileAtError> {
-        self.driver.read_file_at(path, writer, range).await
+        self.file_system.read_file_at(path, writer, range).await
     }
 
     async fn start_write_file(
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
-        self.driver.start_write_file(path).await
+        self.file_system.start_write_file(path).await
     }
 }

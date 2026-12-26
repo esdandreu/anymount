@@ -1,7 +1,7 @@
 #[path = "native_file_write/start.rs"]
 mod native_file_write;
 
-use super::LocalStorage;
+use super::{LocalFileSystem, LocalStorage};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -17,7 +17,7 @@ use futures::io::{AsyncWrite, AsyncWriteExt};
 pub const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
 
 #[derive(Clone)]
-pub struct NativeLocalDriver {
+pub struct NativeFileSystem {
     root: Result<std::sync::Arc<Dir>, RootOpenError>,
     chunk_size: usize,
 }
@@ -39,18 +39,18 @@ impl LocalStorage {
     /// Uses the filesystem directory at `root`.
     pub fn new(root: PathBuf) -> Self {
         Self {
-            driver: NativeLocalDriver::new(root),
+            file_system: NativeFileSystem::new(root),
         }
     }
 
     /// Sets the maximum chunk size used by native range reads.
     pub fn with_chunk_size(mut self, chunk_size: usize) -> Self {
-        self.driver.chunk_size = chunk_size;
+        self.file_system.chunk_size = chunk_size;
         self
     }
 }
 
-impl NativeLocalDriver {
+impl NativeFileSystem {
     fn new(root: PathBuf) -> Self {
         let root = Dir::open_ambient_dir(root, ambient_authority())
             .map(std::sync::Arc::new)
@@ -92,7 +92,7 @@ impl DirEntry for LocalDirEntry {
     }
 }
 
-impl NativeLocalDriver {
+impl NativeFileSystem {
     fn read_dir_entries(
         &self,
         path: StoragePath,
@@ -125,8 +125,8 @@ impl NativeLocalDriver {
     }
 }
 
-impl NativeLocalDriver {
-    pub async fn read_dir(
+impl LocalFileSystem for NativeFileSystem {
+    async fn read_dir(
         &self,
         path: StoragePath,
     ) -> Result<crate::domain::DirStream, ReadDirError> {
@@ -159,7 +159,7 @@ impl NativeLocalDriver {
             },
         )))
     }
-    pub async fn read_file_at(
+    async fn read_file_at(
         &self,
         path: StoragePath,
         writer: &mut (dyn AsyncWrite + Unpin),
@@ -225,7 +225,7 @@ impl NativeLocalDriver {
         Ok(offset - range.start)
     }
 
-    pub async fn start_write_file(
+    async fn start_write_file(
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
@@ -802,7 +802,7 @@ mod tests {
 
         let storage = LocalStorage::new(path.to_path_buf());
         let iter = storage
-            .driver
+            .file_system
             .read_dir_entries(StoragePath::root())
             .expect("test directory should be readable");
         let entries: Vec<_> = iter.collect::<Result<_, _>>().expect("entries");
@@ -835,7 +835,7 @@ mod tests {
 
         let storage = LocalStorage::new(dir.path().to_path_buf());
         let entries: Vec<_> = storage
-            .driver
+            .file_system
             .read_dir_entries(storage_path("nested"))
             .expect("nested directory should be readable")
             .collect::<Result<_, _>>()
@@ -982,8 +982,9 @@ mod tests {
         let storage = LocalStorage::new(root.path().to_path_buf());
         let mut writer = FakeWriter::new();
 
-        let directory =
-            storage.driver.read_dir_entries(storage_path("outside-dir"));
+        let directory = storage
+            .file_system
+            .read_dir_entries(storage_path("outside-dir"));
         let file = storage
             .read_file_at(storage_path("outside-file"), &mut writer, 0..6)
             .await;
@@ -1012,7 +1013,7 @@ mod tests {
         let mut writer = FakeWriter::new();
 
         let entries: Vec<_> = storage
-            .driver
+            .file_system
             .read_dir_entries(storage_path("internal-dir"))
             .expect("internal directory symlink should be readable")
             .collect::<Result<_, _>>()
