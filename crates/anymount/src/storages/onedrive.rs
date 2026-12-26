@@ -1,5 +1,6 @@
 //! Implements OneDrive storage and authorization.
 
+pub mod oauth_runtime;
 mod one_drive_connector;
 mod one_drive_storage;
 mod one_drive_write_session;
@@ -9,13 +10,11 @@ pub use one_drive_connector::{
 };
 pub use one_drive_storage::{OneDriveDirEntry, OneDriveStorage};
 
-use crate::{
-    domain::{
-        AuthorizationError, ConnectStorageError, Storage, StorageConfig,
-        StorageConnector,
-    },
-    drivers::oauth_runtime as runtime,
+use crate::domain::{
+    AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+    StorageConnector,
 };
+use oauth_runtime::OAuthRuntime;
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
@@ -78,11 +77,7 @@ impl OneDriveConfig {
         self,
         identity: String,
     ) -> Result<OneDriveConnector, AuthorizationError> {
-        one_drive_connector::with_runtime(
-            self,
-            identity,
-            runtime::OAuthRuntime::new()?,
-        )
+        one_drive_connector::with_runtime(self, identity, OAuthRuntime::new()?)
     }
     fn expected_binding(&self) -> GrantBinding {
         GrantBinding {

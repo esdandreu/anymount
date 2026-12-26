@@ -1,6 +1,6 @@
 use crate::{
     domain::AuthorizationError,
-    drivers::oauth_runtime::{
+    storages::onedrive::oauth_runtime::{
         DownloadBody, DownloadResponse, OAuthRuntime, OAuthRuntimePort,
         RuntimeFuture,
     },
