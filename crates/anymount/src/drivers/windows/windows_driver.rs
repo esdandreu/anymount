@@ -1,5 +1,7 @@
 use super::windows_mount::WindowsMount;
-use crate::domain::{Driver, DriverConfig, Mount, MountConfig, MountError};
+use crate::domain::{
+    DefaultDriverConfig, Driver, DriverConfig, Mount, MountConfig, MountError,
+};
 use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -16,7 +18,7 @@ impl DriverConfig for WindowsDriverConfig {
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    DefaultDriverConfig {
         priority: 0,
         config: &WindowsDriverConfig,
     }

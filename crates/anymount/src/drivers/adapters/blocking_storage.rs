@@ -245,7 +245,7 @@ impl BlockingStorage {
 
     #[cfg(test)]
     pub fn from_factory<
-        T: crate::domain::Storage + 'static,
+        T: Storage + 'static,
         F: FnOnce() -> T + Send + 'static,
     >(
         factory: F,

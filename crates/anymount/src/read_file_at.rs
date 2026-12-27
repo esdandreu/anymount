@@ -1,6 +1,6 @@
 use std::{ops::Range, path::PathBuf};
 
-use crate::domain::{ReadFileAtError, Storage};
+use crate::domain::{ReadFileAtError, Storage, StoragePath};
 use futures::io::AsyncWrite;
 
 /// Reads a file range after validating its storage-relative path.
@@ -24,7 +24,7 @@ where
     if range.start > range.end {
         return Err(ReadFileAtError::RangeNotSatisfiable);
     }
-    let path: crate::domain::StoragePath = path.try_into()?;
+    let path: StoragePath = path.try_into()?;
     let expected = range.end - range.start;
     let count = storage.read_file_at(path, writer, range).await?;
     if count != expected {
