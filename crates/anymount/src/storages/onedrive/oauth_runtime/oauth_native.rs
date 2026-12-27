@@ -2,7 +2,7 @@ use super::{
     BUFFERED_RESPONSE_LIMIT, DownloadBody, DownloadResponse, OAuthRuntimePort,
     REQUEST_TIMEOUT, request_with_timeout,
 };
-use crate::domain::AuthorizationError;
+use crate::domain::{AuthorizationError, MAX_READ_FILE_AT_RANGE_SIZE};
 use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -113,9 +113,7 @@ impl OAuthRuntimePort for OAuthNative {
                         };
                         pending = chunk;
                     }
-                    let length = pending
-                        .len()
-                        .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+                    let length = pending.len().min(MAX_READ_FILE_AT_RANGE_SIZE);
                     let chunk = pending.split_to(length).to_vec();
                     Ok(Some((chunk, (response, pending))))
                 },
@@ -199,7 +197,7 @@ mod tests {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
         let address = listener.local_addr().expect("address");
-        let size = crate::domain::MAX_READ_FILE_AT_RANGE_SIZE + 1;
+        let size = MAX_READ_FILE_AT_RANGE_SIZE + 1;
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
@@ -229,12 +227,12 @@ mod tests {
             .expect("chunk")
             .expect("body");
         assert!(!first.is_empty());
-        assert!(first.len() <= crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+        assert!(first.len() <= MAX_READ_FILE_AT_RANGE_SIZE);
         release_tx.send(()).expect("release");
         let mut count = first.len();
         while let Some(chunk) = body.next().await {
             let chunk = chunk.expect("body");
-            assert!(chunk.len() <= crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+            assert!(chunk.len() <= MAX_READ_FILE_AT_RANGE_SIZE);
             assert!(chunk.iter().all(|byte| *byte == 42));
             count += chunk.len();
         }

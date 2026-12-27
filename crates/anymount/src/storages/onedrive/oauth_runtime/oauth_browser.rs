@@ -2,7 +2,7 @@ use super::{
     BUFFERED_RESPONSE_LIMIT, DownloadBody, DownloadResponse, OAuthRuntimePort,
     REQUEST_TIMEOUT, request_with_timeout,
 };
-use crate::domain::AuthorizationError;
+use crate::domain::{AuthorizationError, MAX_READ_FILE_AT_RANGE_SIZE};
 use oauth2::{HttpRequest, HttpResponse};
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -198,9 +198,7 @@ fn browser_download_body(
                 offset = 0;
             }
             let end = offset
-                .saturating_add(
-                    crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u32,
-                )
+                .saturating_add(MAX_READ_FILE_AT_RANGE_SIZE as u32)
                 .min(pending.length());
             let chunk = pending.subarray(offset, end).to_vec();
             Ok(Some((chunk, (reader, abort, pending, end))))

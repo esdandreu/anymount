@@ -1,5 +1,6 @@
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector,
+    StorageRegistration,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -7,7 +8,7 @@ pub struct CannotConnectStorageConfig {
     error_message: String,
 }
 
-inventory::submit! { crate::domain::StorageRegistration::new::<CannotConnectStorageConfig>() }
+inventory::submit! { StorageRegistration::new::<CannotConnectStorageConfig>() }
 
 impl StorageConfig for CannotConnectStorageConfig {
     fn tag() -> &'static str {

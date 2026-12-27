@@ -1,4 +1,4 @@
-use crate::domain::{Config, Mount};
+use crate::domain::{Config, Mount, MountError as DomainMountError};
 use crate::drivers::{NoDefaultDriver, init_driver};
 
 /// Creates a connector and mounts the selected configuration.
@@ -19,11 +19,12 @@ pub enum MountError {
     DriverSelection(#[from] NoDefaultDriver),
 
     #[error("failed to mount: {0}")]
-    CannotMount(#[from] crate::domain::MountError),
+    CannotMount(#[from] DomainMountError),
 }
 
 #[cfg(test)]
 mod tests {
+    use super::mount;
     use std::path::PathBuf;
 
     use crate::domain::{Config, MountConfig};
@@ -39,7 +40,7 @@ mod tests {
             },
         };
 
-        let mount = super::mount(&config).await.expect("mount should succeed");
+        let mount = mount(&config).await.expect("mount should succeed");
 
         assert_eq!(mount.name(), "no-op");
     }

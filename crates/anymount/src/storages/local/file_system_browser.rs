@@ -4,9 +4,10 @@ use super::{
 };
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConnector, StoragePath, WriteFileError, WriteFileSession,
+    ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
+    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
+    StorageAccessError, StorageConfig, StorageConnector, StoragePath,
+    StorageRegistration, WriteFileError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
@@ -44,7 +45,7 @@ impl LocalFileSystem for FileSystem {
     async fn read_dir(
         &self,
         path: StoragePath,
-    ) -> Result<crate::domain::DirStream, ReadDirError> {
+    ) -> Result<DirStream, ReadDirError> {
         let parts: Vec<_> = path.as_path().iter().collect();
         let directory = self
             .directory_handle(&parts)
@@ -132,8 +133,7 @@ impl LocalFileSystem for FileSystem {
         let mut offset = range.start;
         while offset < range.end {
             let end = offset
-                + (range.end - offset)
-                    .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64);
+                + (range.end - offset).min(MAX_READ_FILE_AT_RANGE_SIZE as u64);
             let slice = call(
                 &file,
                 "slice",
@@ -282,9 +282,9 @@ impl FileSystem {
 #[derive(Clone, Deserialize, Serialize)]
 struct BrowserStorageConfig;
 
-inventory::submit! { crate::domain::StorageRegistration::new::<BrowserStorageConfig>() }
+inventory::submit! { StorageRegistration::new::<BrowserStorageConfig>() }
 
-impl crate::domain::StorageConfig for BrowserStorageConfig {
+impl StorageConfig for BrowserStorageConfig {
     fn tag() -> &'static str {
         "browser"
     }

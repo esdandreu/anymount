@@ -2,7 +2,7 @@
 name = "no_super_outside_use"
 version = "0.1.0"
 authors = ["esdandreu"]
-description = "Dylint lint that requires importing super items in use statements"
+description = "Dylint lints requiring use statements for super and crate::domain items"
 edition = "2024"
 publish = false
 
