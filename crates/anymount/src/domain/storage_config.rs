@@ -1,0 +1,355 @@
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{
+        self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess,
+        Visitor,
+        value::{MapAccessDeserializer, MapDeserializer},
+    },
+    ser::SerializeStruct,
+};
+use serde_tagged::de::{SeedFactory, internal};
+use std::{fmt, marker::PhantomData};
+
+use super::{AuthStorageError, StartedAuthorization, StorageConnector};
+
+/// Describes a required, non-secret provider setup input.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StorageField {
+    /// A text value stored under its configuration key.
+    Text {
+        key: &'static str,
+        label: &'static str,
+    },
+    /// A directory selected by the host.
+    ///
+    /// Declare at most one. Browser hosts save its handle by configuration
+    /// identity, outside the serialized settings.
+    Directory { label: &'static str },
+}
+
+/// Configures a storage provider.
+///
+/// Serialize settings as a map, or use a unit struct for providers with no
+/// settings. The registry adds the reserved `type` field.
+pub trait StorageConfig:
+    StorageConfigKind + erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
+{
+    /// Returns the stable kind stored as `type` and used for discovery.
+    fn kind() -> &'static str
+    where
+        Self: Sized;
+
+    /// Returns the public setup fields, or `None` to omit this provider.
+    ///
+    /// `Some(&[])` advertises a provider that needs no setup inputs.
+    fn fields() -> Option<&'static [StorageField]>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Creates a local connector for the host's stable record identity.
+    ///
+    /// Drivers may clone these settings first. Keep live state in the connector.
+    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
+
+    /// Starts authorization for this storage configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when authorization is unsupported or cannot start.
+    fn start_authorization(
+        self: Box<Self>,
+    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
+        Err(AuthStorageError::NotImplemented {
+            kind: self.storage_kind(),
+        })
+    }
+}
+
+#[doc(hidden)]
+pub trait StorageConfigKind {
+    fn storage_kind(&self) -> &'static str;
+}
+
+impl<T: StorageConfig> StorageConfigKind for T {
+    fn storage_kind(&self) -> &'static str {
+        T::kind()
+    }
+}
+
+/// Links a concrete config to discovery and tagged deserialization.
+#[derive(Debug)]
+pub struct StorageRegistration {
+    kind: fn() -> &'static str,
+    fields: fn() -> Option<&'static [StorageField]>,
+    decode: for<'de> fn(
+        &mut dyn erased_serde::Deserializer<'de>,
+    )
+        -> Result<Box<dyn StorageConfig>, erased_serde::Error>,
+}
+
+impl StorageRegistration {
+    /// Creates a registration to submit through `inventory`.
+    pub const fn new<T: StorageConfig + DeserializeOwned + 'static>() -> Self {
+        Self {
+            kind: T::kind,
+            fields: T::fields,
+            decode: |deserializer| {
+                erased_serde::deserialize::<T>(deserializer)
+                    .map(|config| Box::new(config) as Box<dyn StorageConfig>)
+            },
+        }
+    }
+
+    /// Returns the kind used to decode this config.
+    pub fn kind(&self) -> &'static str {
+        (self.kind)()
+    }
+
+    /// Returns the provider's public setup schema, if any.
+    pub fn fields(&self) -> Option<&'static [StorageField]> {
+        (self.fields)()
+    }
+}
+
+impl Serialize for StorageRegistration {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut state =
+            serializer.serialize_struct("StorageRegistration", 2)?;
+        state.serialize_field("kind", &self.kind())?;
+        state.serialize_field("fields", &self.fields())?;
+        state.end()
+    }
+}
+
+inventory::collect!(StorageRegistration);
+
+impl<'de> DeserializeSeed<'de> for &StorageRegistration {
+    type Value = Box<dyn StorageConfig>;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        let mut erased = <dyn erased_serde::Deserializer>::erase(deserializer);
+        (self.decode)(&mut erased).map_err(de::Error::custom)
+    }
+}
+
+struct ConfigVisitor;
+
+impl<'de> SeedFactory<'de, String> for ConfigVisitor {
+    type Value = Box<dyn StorageConfig>;
+    type Seed = &'static StorageRegistration;
+
+    fn seed<E: de::Error>(self, tag: String) -> Result<Self::Seed, E> {
+        let mut matches = inventory::iter::<StorageRegistration>
+            .into_iter()
+            .filter(|entry| entry.kind() == tag);
+        let entry = matches.next().ok_or_else(|| {
+            E::custom(format_args!("unknown storage type {tag}"))
+        })?;
+        if matches.next().is_some() {
+            return Err(E::custom(format_args!(
+                "duplicate storage registration {tag}"
+            )));
+        }
+        Ok(entry)
+    }
+}
+
+impl<'de> Visitor<'de> for ConfigVisitor {
+    type Value = Box<dyn StorageConfig>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a tagged storage configuration")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> Result<Self::Value, A::Error> {
+        let first = map
+            .next_key::<String>()?
+            .ok_or_else(|| <A::Error as de::Error>::missing_field("type"))?;
+        let buffered =
+            internal::Visitor::new("type", Self, PhantomData::<String>);
+        if first != "type" {
+            return buffered.visit_map(ConfigEntries {
+                map,
+                first_key: Some(first),
+                tag_already_read: false,
+            });
+        }
+
+        let tag = map.next_value::<String>()?;
+        let Some(first_setting) = map.next_key::<String>()? else {
+            return buffered.visit_map(MapDeserializer::new(std::iter::once(
+                ("type", tag),
+            )));
+        };
+        // Keep typed reads intact when the tag comes first.
+        self.seed::<A::Error>(tag)?
+            .deserialize(MapAccessDeserializer::new(ConfigEntries {
+                map,
+                first_key: Some(first_setting),
+                tag_already_read: true,
+            }))
+    }
+}
+
+struct ConfigEntries<A> {
+    map: A,
+    first_key: Option<String>,
+    tag_already_read: bool,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for ConfigEntries<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        let key = match self.first_key.take() {
+            Some(key) => Some(key),
+            None => self.map.next_key::<String>()?,
+        };
+        if self.tag_already_read && key.as_deref() == Some("type") {
+            return Err(de::Error::duplicate_field("type"));
+        }
+        key.map(|key| seed.deserialize(key.into_deserializer()))
+            .transpose()
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.map.next_value_seed(seed)
+    }
+}
+
+impl<'de> Deserialize<'de> for Box<dyn StorageConfig> {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ConfigVisitor)
+    }
+}
+
+#[derive(Serialize)]
+struct TaggedConfig<'a> {
+    #[serde(rename = "type")]
+    tag: &'static str,
+    #[serde(flatten)]
+    settings: &'a dyn erased_serde::Serialize,
+}
+
+impl Serialize for dyn StorageConfig {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        TaggedConfig {
+            tag: self.storage_kind(),
+            settings: self,
+        }
+        .serialize(serializer)
+    }
+}
+
+dyn_clone::clone_trait_object!(StorageConfig);
+
+#[cfg(test)]
+mod tests {
+    use super::{AuthStorageError, StorageConfig, StorageRegistration};
+    use crate::{
+        domain::ConnectStorageError, test_utils::mocks::EmptyStorageConfig,
+    };
+
+    #[test]
+    fn discovery_uses_the_registered_config() {
+        let registration = inventory::iter::<StorageRegistration>
+            .into_iter()
+            .find(|entry| entry.kind() == "test-memory")
+            .expect("test provider registered");
+        assert_eq!(
+            serde_json::to_value(registration).expect("serialize provider"),
+            serde_json::json!({
+                "kind": "test-memory",
+                "fields": [{"type": "text", "key": "note", "label": "Initial note"}],
+            }),
+        );
+        let input =
+            format!(r#"{{"note":"hello","type":"{}"}}"#, registration.kind());
+        let config: Box<dyn StorageConfig> = serde_json::from_str(&input)
+            .expect("deserialize discovered provider");
+        assert_eq!(config.storage_kind(), "test-memory");
+        assert_eq!(
+            serde_json::to_value(config).expect("serialize config"),
+            serde_json::json!({"note": "hello", "type": "test-memory"}),
+        );
+    }
+
+    #[test]
+    fn tagged_input_rejects_duplicate_and_invalid_fields() {
+        for input in [
+            r#"["empty"]"#,
+            r#"{"client_id":"test"}"#,
+            r#"{"type":"onedrive","type":"onedrive","client_id":"test"}"#,
+            r#"{"type":"onedrive","client_id":"a","client_id":"b"}"#,
+            r#"{"client_id":"a","client_id":"b","type":"onedrive"}"#,
+            r#"{"client_id":"app","binding":{"provider":"onedrive","authority":"authority","resource":"resource","client_id":"a","client_id":"b"},"type":"onedrive"}"#,
+            r#"{"type":"onedrive"}"#,
+            r#"{"type":"onedrive","client_id":42}"#,
+            r#"{"type":"unknown"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Box<dyn StorageConfig>>(input).is_err(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn authorization_is_not_implemented_by_default() {
+        let config = Box::new(EmptyStorageConfig);
+
+        assert!(matches!(
+            config.start_authorization(),
+            Err(AuthStorageError::NotImplemented { kind: "empty" })
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn storage_config_round_trip_preserves_connector_settings() {
+        let config: Box<dyn StorageConfig> = toml::from_str(
+            "type = \"cannot-connect\"\nerror_message = \"configured failure\"",
+        )
+        .expect("deserialize storage config");
+
+        let serialized =
+            toml::to_string(&config).expect("serialize storage config");
+        let restored: Box<dyn StorageConfig> = toml::from_str(&serialized)
+            .expect("deserialize serialized storage config");
+        let cloned = restored.clone();
+        drop(restored);
+        assert_eq!(
+            toml::to_string(&cloned).expect("serialize cloned storage config"),
+            serialized
+        );
+        let connector = cloned.create_connector("fixture".to_owned());
+        assert!(matches!(
+            connector.connect().await,
+            Err(ConnectStorageError::Failed { kind: "cannot-connect", message })
+                if message == "configured failure"
+        ));
+    }
+}
