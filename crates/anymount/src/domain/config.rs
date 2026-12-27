@@ -17,7 +17,7 @@ pub struct MountConfig {
 
 /// Describes the public inputs a host needs to offer a storage kind.
 ///
-/// Register this alongside a tagged [`StorageConfig`] to make it discoverable.
+/// Register it with [`register_storage_config!`](crate::register_storage_config).
 #[derive(Debug, serde::Serialize)]
 pub struct StorageKind {
     pub kind: &'static str,
@@ -27,6 +27,39 @@ pub struct StorageKind {
 }
 
 inventory::collect!(StorageKind);
+
+/// Registers a tagged storage configuration and its discovery descriptor.
+///
+/// Put platform conditions on the whole invocation so both registrations
+/// are enabled together.
+#[macro_export]
+macro_rules! register_storage_config {
+    (
+        kind: $kind:literal,
+        label: $label:literal,
+        needs_directory: $needs_directory:expr,
+        fields: $fields:expr,
+        impl StorageConfig for $config:ty { $($body:tt)* }
+    ) => {
+        const _: () = {
+            use $crate::__storage_config_typetag as typetag;
+
+            #[typetag::serde(name = $kind)]
+            impl $crate::domain::StorageConfig for $config {
+                $($body)*
+            }
+
+            $crate::__submit_storage_kind! {
+                $crate::domain::StorageKind {
+                    kind: $kind,
+                    label: $label,
+                    needs_directory: $needs_directory,
+                    fields: $fields,
+                }
+            }
+        };
+    };
+}
 
 /// Names a required, non-secret text field in a storage configuration.
 #[derive(Debug, serde::Serialize)]

@@ -313,10 +313,21 @@ mod tests {
             .iter()
             .find(|row| row["label"] == "Test memory")
             .expect("discover third kind");
-        assert!(catalog.iter().any(|row| row["label"] == "Local folder"
-            && row["needs_directory"] == true));
-        assert!(catalog.iter().any(|row| row["label"] == "OneDrive"
-            && row["fields"][0]["key"] == "client_id"));
+        assert!(catalog.contains(&serde_json::json!({
+            "kind": "browser",
+            "label": "Local folder",
+            "needs_directory": true,
+            "fields": []
+        })));
+        assert!(catalog.contains(&serde_json::json!({
+            "kind": "onedrive",
+            "label": "OneDrive",
+            "needs_directory": false,
+            "fields": [{
+                "key": "client_id",
+                "label": "Microsoft application (client) ID"
+            }]
+        })));
         let mut config = serde_json::Map::new();
         config.insert("type".into(), kind["kind"].clone());
         config.insert(

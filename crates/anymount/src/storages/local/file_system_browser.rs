@@ -6,8 +6,7 @@ use super::{
 use crate::domain::{
     ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConfig, StorageConnector, StorageKind, StoragePath, WriteFileError,
-    WriteFileSession,
+    StorageConnector, StoragePath, WriteFileError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
@@ -283,25 +282,24 @@ impl FileSystem {
 #[derive(Clone, Deserialize, Serialize)]
 struct BrowserStorageConfig;
 
-#[typetag::serde(name = "browser")]
-impl StorageConfig for BrowserStorageConfig {
-    fn kind(&self) -> &'static str {
-        "browser"
-    }
+crate::register_storage_config! {
+    kind: "browser",
+    label: "Local folder",
+    needs_directory: true,
+    fields: &[],
+    impl StorageConfig for BrowserStorageConfig {
+        fn kind(&self) -> &'static str {
+            "browser"
+        }
 
-    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
-        Box::new(BrowserStorageConnector {
-            identity: JsValue::from_str(&identity),
-        })
-    }
-}
-
-inventory::submit! {
-    StorageKind {
-        kind: "browser",
-        label: "Local folder",
-        needs_directory: true,
-        fields: &[],
+        fn create_connector(
+            &self,
+            identity: String,
+        ) -> Box<dyn StorageConnector> {
+            Box::new(BrowserStorageConnector {
+                identity: JsValue::from_str(&identity),
+            })
+        }
     }
 }
 

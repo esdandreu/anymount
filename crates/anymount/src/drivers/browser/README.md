@@ -19,8 +19,9 @@ to discard staged changes. Dropping a session does not guarantee cleanup.
 `JsStorageConnector.storageKinds()` lists discoverable providers in this build
 without opening them. Each entry describes its config tag (`kind`), display
 `label`, required public text `fields`, and whether it `needs_directory`.
-To include a new provider, link its tagged `StorageConfig` implementation in the
-Wasm build and submit a matching `StorageKind` registration.
+To include a new provider, link its `register_storage_config!` declaration in
+the Wasm build. The declaration supplies both its tagged `StorageConfig`
+implementation and discovery descriptor.
 
 Create a `JsStorageConnector` with tagged storage JSON, such as
 `{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.

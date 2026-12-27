@@ -8,8 +8,8 @@ mod one_drive_write_session;
 pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
-    AuthorizationError, ConnectStorageError, Storage, StorageConfig,
-    StorageConnector,
+    AuthorizationError, ConnectStorageError, Storage, StorageConnector,
+    StorageField,
 };
 use oauth_runtime::OAuthRuntime;
 use one_drive_connector::{OneDriveConnector, RequestCredential};
@@ -118,25 +118,24 @@ fn connect_error(error: AuthorizationError) -> ConnectStorageError {
         }
     }
 }
-#[typetag::serde(name = "onedrive")]
-impl StorageConfig for OneDriveConfig {
-    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
-        match self.clone().into_connector(identity) {
-            Ok(connector) => Box::new(connector),
-            Err(error) => Box::new(FailedOneDriveConnector(error)),
+crate::register_storage_config! {
+    kind: "onedrive",
+    label: "OneDrive",
+    needs_directory: false,
+    fields: &[StorageField {
+        key: "client_id",
+        label: "Microsoft application (client) ID",
+    }],
+    impl StorageConfig for OneDriveConfig {
+        fn create_connector(
+            &self,
+            identity: String,
+        ) -> Box<dyn StorageConnector> {
+            match self.clone().into_connector(identity) {
+                Ok(connector) => Box::new(connector),
+                Err(error) => Box::new(FailedOneDriveConnector(error)),
+            }
         }
-    }
-}
-
-inventory::submit! {
-    crate::domain::StorageKind {
-        kind: "onedrive",
-        label: "OneDrive",
-        needs_directory: false,
-        fields: &[crate::domain::StorageField {
-            key: "client_id",
-            label: "Microsoft application (client) ID",
-        }],
     }
 }
 
@@ -159,8 +158,31 @@ mod tests {
         one_drive_connector::with_runtime,
         test_utils::{FakeOAuthRuntime, config, connector},
     };
-    use crate::domain::AuthorizationError;
+    use crate::domain::{AuthorizationError, StorageConfig, StorageKind};
     use serde_json::json;
+
+    #[test]
+    fn discovered_configuration_round_trips_native_formats() {
+        let kind = inventory::iter::<StorageKind>
+            .into_iter()
+            .find(|kind| kind.label == "OneDrive")
+            .expect("discover OneDrive");
+        let config: Box<dyn StorageConfig> = serde_json::from_value(json!({
+            "type": kind.kind,
+            "client_id": "test-client",
+        }))
+        .expect("deserialize discovered type");
+        let toml = toml::to_string(&config).expect("serialize TOML");
+        let restored: Box<dyn StorageConfig> =
+            toml::from_str(&toml).expect("deserialize TOML");
+        let yaml = serde_yaml::to_string(&restored).expect("serialize YAML");
+        let restored: Box<dyn StorageConfig> =
+            serde_yaml::from_str(&yaml).expect("deserialize YAML");
+        assert_eq!(
+            serde_json::to_value(restored).expect("serialize restored config"),
+            serde_json::to_value(config).expect("serialize original config"),
+        );
+    }
 
     #[test]
     fn configuration_requires_an_explicit_client_id() {
