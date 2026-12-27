@@ -97,7 +97,7 @@ fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
     let selects_platform: Option<fn(&Meta) -> bool> = match path.as_str() {
         "crates/anymount/src/lib.rs"
         | "crates/anymount/src/test_utils/mod.rs" => Some(is_wasm),
-        "crates/anymount/src/storages/local/local_storage.rs"
+        "crates/anymount/src/storages/local.rs"
         | "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
             Some(|meta| is_wasm(meta) || is_not_wasm(meta))
         }
@@ -221,11 +221,11 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
             "crates/anymount/src/test_utils/create_sparse_file.rs" => {
                 matches!(&predicate, Meta::Path(p) if p.is_ident("windows"))
             }
-            "crates/anymount/src/storages/local/local_storage/file_permissions/preserve.rs" => {
+            "crates/anymount/src/storages/local/file_permissions/preserve.rs" => {
                 is_native_file_platform(&predicate)
             }
-            "crates/anymount/src/storages/local/local_storage/file_system_native.rs"
-            | "crates/anymount/src/storages/local/local_storage/write_session_native.rs"
+            "crates/anymount/src/storages/local/file_system_native.rs"
+            | "crates/anymount/src/storages/local/write_session_native.rs"
             | "crates/anymount/src/config_repositories/config_dir.rs" => {
                 is_unix_or_windows(&predicate)
             }
@@ -289,11 +289,11 @@ fn native_write_permissions_allow_only_filesystem_platform_selection() {
         #[cfg(any(windows, feature = "fuse"))] fn unrelated() {}
     "#;
     let path = Path::new(
-        "crates/anymount/src/storages/local/local_storage/file_permissions/preserve.rs",
+        "crates/anymount/src/storages/local/file_permissions/preserve.rs",
     );
     assert_eq!(check_source(path, source).unwrap(), 1);
     assert_eq!(
-        check_source(Path::new("crates/anymount/src/storages/local/local_storage/file_system_native.rs"), source).unwrap(),
+        check_source(Path::new("crates/anymount/src/storages/local/file_system_native.rs"), source).unwrap(),
         3
     );
 }
@@ -306,7 +306,7 @@ fn local_storage_and_shared_mocks_allow_only_wasm_selection() {
         #[cfg(unix)] mod unix;
     "#;
     for file in [
-        "crates/anymount/src/storages/local/local_storage.rs",
+        "crates/anymount/src/storages/local.rs",
         "crates/anymount/src/test_utils/mocks/mod.rs",
     ] {
         assert_eq!(check_source(Path::new(file), source).unwrap(), 1);
@@ -359,7 +359,7 @@ fn shared_platform_selection_requires_top_level_modules_or_imports() {
             r#"target_arch = "wasm32""#,
         ),
         (
-            "crates/anymount/src/storages/local/local_storage.rs",
+            "crates/anymount/src/storages/local.rs",
             r#"target_arch = "wasm32""#,
         ),
         (
@@ -472,7 +472,7 @@ fn accepts_only_explicit_exceptions() {
     assert_eq!(check_source(Path::new("crates/anymount/tests/browser_registry.rs"), "#![cfg(target_arch = \"wasm32\")] #[cfg(unix)] fn other() {}").unwrap(), 1);
     assert_eq!(
         check_source(
-            Path::new("crates/anymount/src/storages/local/local_storage/file_system_native.rs"),
+            Path::new("crates/anymount/src/storages/local/file_system_native.rs"),
             "fn f() { #[cfg(unix)] {} #[cfg(windows)] {} }"
         )
         .unwrap(),
