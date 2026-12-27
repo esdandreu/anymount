@@ -1,0 +1,27 @@
+error: `Helper` must be a struct implementing `Storage`, `StorageConnector`, `DirEntry`, or `StorageConfig` in a provider file
+  --> $DIR/auxiliary/crates/anymount/src/storages/provider.rs:19:8
+   |
+LL | struct Helper;
+   |        ^^^^^^
+   |
+   = help: move helper types into a provider submodule
+   = note: `#[deny(storage_domain_structs)]` on by default
+
+error: `OtherType` must be a struct implementing `Storage`, `StorageConnector`, `DirEntry`, or `StorageConfig` in a provider file
+  --> $DIR/auxiliary/crates/anymount/src/storages/provider.rs:22:6
+   |
+LL | enum OtherType {
+   |      ^^^^^^^^^
+   |
+   = help: move helper types into a provider submodule
+
+error: `StillInProviderFile` must be a struct implementing `Storage`, `StorageConnector`, `DirEntry`, or `StorageConfig` in a provider file
+  --> $DIR/auxiliary/crates/anymount/src/storages/provider.rs:27:12
+   |
+LL |     struct StillInProviderFile;
+   |            ^^^^^^^^^^^^^^^^^^^
+   |
+   = help: move helper types into a provider submodule
+
+error: aborting due to 3 previous errors
+
