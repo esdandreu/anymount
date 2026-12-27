@@ -263,7 +263,7 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::AuthorizationError;
-    use crate::domain::Authorization;
+    use crate::domain::{Authorization, RedirectAuthorization};
     use crate::storages::onedrive::one_drive_connector::with_runtime;
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
@@ -271,7 +271,7 @@ mod tests {
     use futures::FutureExt;
     use serde_json::json;
 
-    fn callback(begin: &crate::domain::RedirectAuthorization) -> String {
+    fn callback(begin: &RedirectAuthorization) -> String {
         let url = url::Url::parse(&begin.authorization_url)
             .expect("authorization URL");
         let state = url

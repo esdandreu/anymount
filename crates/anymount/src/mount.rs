@@ -1,4 +1,4 @@
-use crate::domain::{Config, Mount};
+use crate::domain::{Config, Mount, MountError as DomainMountError};
 use crate::drivers::{NoDefaultDriver, init_driver};
 
 /// Creates a connector and mounts the selected configuration.
@@ -19,7 +19,7 @@ pub enum MountError {
     DriverSelection(#[from] NoDefaultDriver),
 
     #[error("failed to mount: {0}")]
-    CannotMount(#[from] crate::domain::MountError),
+    CannotMount(#[from] DomainMountError),
 }
 
 #[cfg(test)]

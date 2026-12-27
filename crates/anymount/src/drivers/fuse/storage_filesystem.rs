@@ -1,4 +1,5 @@
 use super::{CachePort, CachedDirCache, CachedDirEntry, Result};
+use crate::domain::StoragePath;
 use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Generation, INodeNo, OpenFlags,
@@ -203,7 +204,7 @@ impl fuser::Filesystem for StorageFilesystem {
         }
         let range_len = (end - offset) as usize;
         let mut writer = Vec::with_capacity(range_len);
-        if crate::domain::StoragePath::try_from(info.path.clone())
+        if StoragePath::try_from(info.path.clone())
             .map_err(|_| ())
             .and_then(|path| {
                 self.storage

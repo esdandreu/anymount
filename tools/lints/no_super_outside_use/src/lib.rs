@@ -8,9 +8,12 @@ extern crate rustc_lint_defs;
 extern crate rustc_session;
 extern crate rustc_span;
 
-use rustc_hir::{AmbigArg, Expr, ExprKind, Pat, PatKind, QPath, Ty, TyKind};
+use rustc_hir::{
+    AmbigArg, Expr, ExprKind, HirId, Item, ItemKind, Pat, PatKind, Path, QPath,
+    Ty, TyKind,
+};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_span::Span;
+use rustc_span::{Span, symbol::kw};
 
 dylint_linting::dylint_library!();
 
@@ -20,19 +23,62 @@ rustc_lint_defs::declare_lint!(
     "import `super` items in a `use` statement instead of using `super::` paths"
 );
 
-rustc_lint_defs::declare_lint_pass!(NoSuperOutsideUse => [NO_SUPER_OUTSIDE_USE]);
+rustc_lint_defs::declare_lint!(
+    pub NO_DOMAIN_OUTSIDE_USE,
+    Deny,
+    "import domain items with `use crate::domain::...` instead of inline paths"
+);
+
+struct ImportPaths {
+    in_use: bool,
+}
+
+rustc_lint_defs::impl_lint_pass!(ImportPaths => [NO_SUPER_OUTSIDE_USE, NO_DOMAIN_OUTSIDE_USE]);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
     _sess: &rustc_session::Session,
     lint_store: &mut rustc_lint::LintStore,
 ) {
-    lint_store.register_lints(&[NO_SUPER_OUTSIDE_USE]);
-    lint_store
-        .register_late_lint_pass(Box::new(|_| Box::new(NoSuperOutsideUse)));
+    lint_store.register_lints(&[NO_SUPER_OUTSIDE_USE, NO_DOMAIN_OUTSIDE_USE]);
+    lint_store.register_late_lint_pass(Box::new(|_| {
+        Box::new(ImportPaths { in_use: false })
+    }));
 }
 
-impl<'tcx> LateLintPass<'tcx> for NoSuperOutsideUse {
+impl<'tcx> LateLintPass<'tcx> for ImportPaths {
+    fn check_item(&mut self, _: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
+        self.in_use = matches!(item.kind, ItemKind::Use(..));
+    }
+
+    fn check_item_post(&mut self, _: &LateContext<'tcx>, _: &'tcx Item<'tcx>) {
+        self.in_use = false;
+    }
+
+    fn check_path(
+        &mut self,
+        cx: &LateContext<'tcx>,
+        path: &Path<'tcx>,
+        _: HirId,
+    ) {
+        if self.in_use {
+            return;
+        }
+        let [root, module, _, ..] = path.segments else {
+            return;
+        };
+        if root.ident.name == kw::Crate && module.ident.as_str() == "domain" {
+            cx.opt_span_lint(
+                NO_DOMAIN_OUTSIDE_USE,
+                Some(path.span),
+                rustc_errors::DiagDecorator(|diagnostic| {
+                    diagnostic.primary_message(
+                        "import domain items with `use crate::domain::...` instead of inline paths",
+                    );
+                }),
+            );
+        }
+    }
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
         if matches!(expr.kind, ExprKind::Path(QPath::Resolved(..))) {
             check_super_span(cx, expr.span);

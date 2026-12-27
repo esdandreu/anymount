@@ -1,0 +1,40 @@
+error: import domain items with `use crate::domain::...` instead of inline paths
+  --> $DIR/domain.rs:28:10
+   |
+LL |     impl crate::domain::Measure for Inline {
+   |          ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(no_domain_outside_use)]` on by default
+
+error: import domain items with `use crate::domain::...` instead of inline paths
+  --> $DIR/domain.rs:38:32
+   |
+LL |     fn inline(value: Pair) -> (crate /* gap */ :: domain :: Point, usize) {
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: import domain items with `use crate::domain::...` instead of inline paths
+  --> $DIR/domain.rs:39:13
+   |
+LL |         let crate::domain::Pair(x) = value;
+   |             ^^^^^^^^^^^^^^^^^^^
+
+error: import domain items with `use crate::domain::...` instead of inline paths
+  --> $DIR/domain.rs:40:21
+   |
+LL |         let x = x + crate::domain::LIMIT + <Inline as crate::domain::Measure>::VALUE;
+   |                     ^^^^^^^^^^^^^^^^^^^^
+
+error: import domain items with `use crate::domain::...` instead of inline paths
+  --> $DIR/domain.rs:40:44
+   |
+LL |         let x = x + crate::domain::LIMIT + <Inline as crate::domain::Measure>::VALUE;
+   |                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: import domain items with `use crate::domain::...` instead of inline paths
+  --> $DIR/domain.rs:41:10
+   |
+LL |         (crate::domain::Point { x }, x)
+   |          ^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 6 previous errors
+

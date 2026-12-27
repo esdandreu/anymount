@@ -3,8 +3,9 @@ use super::{
     one_drive_connector, one_drive_write_session::OneDriveWriteSession,
 };
 use crate::domain::{
-    AuthorizationError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StoragePath, WriteFileSession,
+    AuthorizationError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
+    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StoragePath,
+    WriteFileSession,
 };
 use futures::{
     StreamExt,
@@ -356,8 +357,7 @@ impl Storage for OneDriveStorage {
         let mut offset = range.start;
         while offset < range.end {
             let end = offset
-                + (range.end - offset)
-                    .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64);
+                + (range.end - offset).min(MAX_READ_FILE_AT_RANGE_SIZE as u64);
             let header = format!("bytes={offset}-{}", end - 1);
             let mut response = self.download(&download_url, &header).await?;
             if matches!(response.status().as_u16(), 401 | 403) && !refreshed_url
@@ -402,8 +402,8 @@ impl Storage for OneDriveStorage {
                     let count = chunk
                         .len()
                         .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-                    for part in chunk[..count]
-                        .chunks(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE)
+                    for part in
+                        chunk[..count].chunks(MAX_READ_FILE_AT_RANGE_SIZE)
                     {
                         writer
                             .write_all(part)
@@ -475,7 +475,9 @@ mod tests {
         AuthorizationError, ReadDirError, ReadFileAtError, StartWriteFileError,
         Storage, StoragePath,
     };
-    use crate::domain::{Authorization, WriteFileError};
+    use crate::domain::{
+        Authorization, MAX_READ_FILE_AT_RANGE_SIZE, WriteFileError,
+    };
     use crate::storages::onedrive::one_drive_connector::with_runtime;
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, config, connector, snapshot, token,
@@ -681,7 +683,7 @@ mod tests {
             ));
         }
         assert_eq!(fake.requests().len(), 2);
-        assert!(crate::domain::Authorization::retry_renewal(&owner));
+        assert!(Authorization::retry_renewal(&owner));
         fake.push_json(
             200,
             token("recovered-access", Some("recovered-refresh")),
@@ -905,7 +907,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn ignored_range_returns_large_prefix_from_one_response() {
-        let size = crate::domain::MAX_READ_FILE_AT_RANGE_SIZE + 1;
+        let size = MAX_READ_FILE_AT_RANGE_SIZE + 1;
         for length in [size - 1, size, size + 1] {
             let fake = FakeOAuthRuntime::new(1000);
             let storage = connector(&fake).connect().expect("connect");
