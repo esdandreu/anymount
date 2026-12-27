@@ -13,7 +13,7 @@ pub use authorization::{
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
 pub use config::{
-    Config, MountConfig, StorageConfig, StorageField, StorageKind,
+    Config, MountConfig, StorageConfig, StorageField, StorageRegistration,
 };
 pub use config_repository::{
     ConfigLookupError, ConfigRepository, ConfigUpdate, ConfigUpdateError,

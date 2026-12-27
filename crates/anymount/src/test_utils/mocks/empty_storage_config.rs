@@ -5,8 +5,13 @@ use crate::domain::{
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EmptyStorageConfig;
 
-#[typetag::serde(name = "empty")]
+inventory::submit! { crate::domain::StorageRegistration::new::<EmptyStorageConfig>() }
+
 impl StorageConfig for EmptyStorageConfig {
+    fn tag() -> &'static str {
+        "empty"
+    }
+
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
         Box::new(*self)
     }

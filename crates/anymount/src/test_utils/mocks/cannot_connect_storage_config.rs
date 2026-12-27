@@ -7,8 +7,13 @@ pub struct CannotConnectStorageConfig {
     error_message: String,
 }
 
-#[typetag::serde(name = "cannot-connect")]
+inventory::submit! { crate::domain::StorageRegistration::new::<CannotConnectStorageConfig>() }
+
 impl StorageConfig for CannotConnectStorageConfig {
+    fn tag() -> &'static str {
+        "cannot-connect"
+    }
+
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
         Box::new(self.clone())
     }

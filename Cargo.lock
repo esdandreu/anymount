@@ -116,6 +116,7 @@ dependencies = [
  "cloud-filter",
  "dirs",
  "dyn-clone",
+ "erased-serde",
  "fuser",
  "futures",
  "getrandom 0.2.17",
@@ -135,6 +136,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "serde_tagged",
  "serde_yaml",
  "tempfile",
  "thiserror 1.0.69",
@@ -2858,6 +2860,15 @@ name = "serde_spanned"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde_tagged"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59dba8a1592e69f0058c7d2ff10554f503973040704a84fd1aeaa55bbdf77eea"
 dependencies = [
  "serde",
 ]

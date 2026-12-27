@@ -309,6 +309,11 @@ mod tests {
         let catalog: Vec<serde_json::Value> =
             serde_json::from_str(&String::from(catalog))
                 .expect("storage catalog");
+        assert!(catalog.iter().map(|row| row["kind"].as_str()).eq([
+            Some("browser"),
+            Some("onedrive"),
+            Some("test-memory"),
+        ]));
         let kind = catalog
             .iter()
             .find(|row| row["label"] == "Test memory")

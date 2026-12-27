@@ -8,8 +8,8 @@ mod one_drive_write_session;
 pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
-    AuthorizationError, ConnectStorageError, Storage, StorageConnector,
-    StorageField,
+    AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+    StorageConnector, StorageField, StorageRegistration,
 };
 use oauth_runtime::OAuthRuntime;
 use one_drive_connector::{OneDriveConnector, RequestCredential};
@@ -118,23 +118,28 @@ fn connect_error(error: AuthorizationError) -> ConnectStorageError {
         }
     }
 }
-crate::register_storage_config! {
-    kind: "onedrive",
-    label: "OneDrive",
-    needs_directory: false,
-    fields: &[StorageField {
-        key: "client_id",
-        label: "Microsoft application (client) ID",
-    }],
-    impl StorageConfig for OneDriveConfig {
-        fn create_connector(
-            &self,
-            identity: String,
-        ) -> Box<dyn StorageConnector> {
-            match self.clone().into_connector(identity) {
-                Ok(connector) => Box::new(connector),
-                Err(error) => Box::new(FailedOneDriveConnector(error)),
-            }
+inventory::submit! { StorageRegistration::new::<OneDriveConfig>() }
+
+impl StorageConfig for OneDriveConfig {
+    fn tag() -> &'static str {
+        "onedrive"
+    }
+
+    fn label() -> Option<&'static str> {
+        Some("OneDrive")
+    }
+
+    fn fields() -> &'static [StorageField] {
+        &[StorageField {
+            key: "client_id",
+            label: "Microsoft application (client) ID",
+        }]
+    }
+
+    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
+        match self.clone().into_connector(identity) {
+            Ok(connector) => Box::new(connector),
+            Err(error) => Box::new(FailedOneDriveConnector(error)),
         }
     }
 }
@@ -158,17 +163,19 @@ mod tests {
         one_drive_connector::with_runtime,
         test_utils::{FakeOAuthRuntime, config, connector},
     };
-    use crate::domain::{AuthorizationError, StorageConfig, StorageKind};
+    use crate::domain::{
+        AuthorizationError, StorageConfig, StorageRegistration,
+    };
     use serde_json::json;
 
     #[test]
     fn discovered_configuration_round_trips_native_formats() {
-        let kind = inventory::iter::<StorageKind>
+        let kind = inventory::iter::<StorageRegistration>
             .into_iter()
-            .find(|kind| kind.label == "OneDrive")
+            .find(|kind| kind.tag() == "onedrive")
             .expect("discover OneDrive");
         let config: Box<dyn StorageConfig> = serde_json::from_value(json!({
-            "type": kind.kind,
+            "type": kind.tag(),
             "client_id": "test-client",
         }))
         .expect("deserialize discovered type");
@@ -182,6 +189,38 @@ mod tests {
             serde_json::to_value(restored).expect("serialize restored config"),
             serde_json::to_value(config).expect("serialize original config"),
         );
+    }
+
+    #[test]
+    fn tagged_yaml_preserves_typed_string_reads_and_rejects_duplicates() {
+        let config: Box<dyn StorageConfig> =
+            serde_yaml::from_str("type: onedrive\nclient_id: 123\n")
+                .expect("read YAML client ID as text");
+        assert_eq!(
+            serde_json::to_value(config).expect("encode config")["client_id"],
+            "123"
+        );
+
+        for input in [
+            "type: onedrive\ntype: onedrive\nclient_id: test",
+            "type: onedrive\nclient_id: a\nclient_id: b",
+            "type: onedrive\n",
+        ] {
+            assert!(
+                serde_yaml::from_str::<Box<dyn StorageConfig>>(input).is_err(),
+                "{input}"
+            );
+        }
+        for input in [
+            "type = 'onedrive'\ntype = 'onedrive'\nclient_id = 'test'",
+            "type = 'onedrive'\nclient_id = 'a'\nclient_id = 'b'",
+            "type = 'onedrive'",
+        ] {
+            assert!(
+                toml::from_str::<Box<dyn StorageConfig>>(input).is_err(),
+                "{input}"
+            );
+        }
     }
 
     #[test]

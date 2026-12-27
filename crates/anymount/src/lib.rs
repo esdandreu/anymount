@@ -8,11 +8,6 @@ pub mod storages;
 #[cfg(test)]
 pub mod test_utils;
 
-#[doc(hidden)]
-pub use inventory::submit as __submit_storage_kind;
-#[doc(hidden)]
-pub use typetag as __storage_config_typetag;
-
 pub use domain::{
     Config, ConfigLookupError, ConfigRepository, ConfigUpdate,
     ConfigUpdateError, DirEntry, DirStream, DriverUpdate, MountConfigUpdate,

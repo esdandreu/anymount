@@ -282,24 +282,29 @@ impl FileSystem {
 #[derive(Clone, Deserialize, Serialize)]
 struct BrowserStorageConfig;
 
-crate::register_storage_config! {
-    kind: "browser",
-    label: "Local folder",
-    needs_directory: true,
-    fields: &[],
-    impl StorageConfig for BrowserStorageConfig {
-        fn kind(&self) -> &'static str {
-            "browser"
-        }
+inventory::submit! { crate::domain::StorageRegistration::new::<BrowserStorageConfig>() }
 
-        fn create_connector(
-            &self,
-            identity: String,
-        ) -> Box<dyn StorageConnector> {
-            Box::new(BrowserStorageConnector {
-                identity: JsValue::from_str(&identity),
-            })
-        }
+impl crate::domain::StorageConfig for BrowserStorageConfig {
+    fn tag() -> &'static str {
+        "browser"
+    }
+
+    fn label() -> Option<&'static str> {
+        Some("Local folder")
+    }
+
+    fn needs_directory() -> bool {
+        true
+    }
+
+    fn kind(&self) -> &'static str {
+        Self::tag()
+    }
+
+    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
+        Box::new(BrowserStorageConnector {
+            identity: JsValue::from_str(&identity),
+        })
     }
 }
 

@@ -1,7 +1,7 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
-    StorageConnector, StorageKind,
+    StorageConnector, StorageRegistration,
 };
 use js_sys::{Function, Object, Reflect};
 use std::{
@@ -38,8 +38,17 @@ impl JsStorageConnector {
     #[wasm_bindgen(js_name = storageKinds)]
     pub fn storage_kinds() -> Result<JsValue, JsValue> {
         let mut kinds: Vec<_> =
-            inventory::iter::<StorageKind>.into_iter().collect();
-        kinds.sort_unstable_by_key(|kind| kind.kind);
+            inventory::iter::<StorageRegistration>.into_iter().collect();
+        kinds.sort_unstable_by_key(|kind| kind.tag());
+        if let Some(pair) =
+            kinds.windows(2).find(|pair| pair[0].tag() == pair[1].tag())
+        {
+            return Err(js_error(
+                "SetupError",
+                &format!("duplicate storage registration {}", pair[0].tag()),
+            ));
+        }
+        kinds.retain(|kind| kind.discoverable());
         let json = serde_json::to_string(&kinds)
             .map_err(|error| js_error("SetupError", &error.to_string()))?;
         js_sys::JSON::parse(&json)

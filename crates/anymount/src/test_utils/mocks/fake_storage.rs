@@ -2,7 +2,8 @@ use super::WriteSessionState;
 use crate::domain::{
     ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConnector, StorageField, StoragePath, WriteFileSession,
+    StorageConfig, StorageConnector, StorageField, StoragePath,
+    StorageRegistration, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{
@@ -21,18 +22,29 @@ struct FakeStorageConfig {
     note: String,
 }
 
-crate::register_storage_config! {
-    kind: "test-memory",
-    label: "Test memory",
-    needs_directory: false,
-    fields: &[StorageField { key: "note", label: "Initial note" }],
-    impl StorageConfig for FakeStorageConfig {
-        fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {
-            let storage = FakeStorage::default();
-            storage.0.writes.borrow_mut().committed =
-                Some(self.note.as_bytes().to_vec());
-            Box::new(storage)
-        }
+inventory::submit! { StorageRegistration::new::<FakeStorageConfig>() }
+
+impl StorageConfig for FakeStorageConfig {
+    fn tag() -> &'static str {
+        "test-memory"
+    }
+
+    fn label() -> Option<&'static str> {
+        Some("Test memory")
+    }
+
+    fn fields() -> &'static [StorageField] {
+        &[StorageField {
+            key: "note",
+            label: "Initial note",
+        }]
+    }
+
+    fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {
+        let storage = FakeStorage::default();
+        storage.0.writes.borrow_mut().committed =
+            Some(self.note.as_bytes().to_vec());
+        Box::new(storage)
     }
 }
 
