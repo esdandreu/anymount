@@ -1,4 +1,4 @@
-use crate::domain::{DirEntry, ReadDirError};
+use crate::domain::{DirEntry, ReadDirError, ReadFileAtError, StoragePath};
 use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use crate::drivers::windows::placeholder_utils::{
     dehydrate_file, get_placeholder_info,
@@ -67,15 +67,13 @@ impl SyncFilter for Callbacks {
                 CfWriteAt::write_at(&ticket, bytes, offset)
                     .map_err(|error| io::Error::other(error.to_string()))
             });
-        crate::domain::StoragePath::try_from(relative)
+        StoragePath::try_from(relative)
             .map_err(|_| cloud_filter::error::CloudErrorKind::Unsuccessful)
             .and_then(|path| {
                 self.storage
                     .read_file_at(path, &mut writer, range)
                     .and_then(|()| {
-                        writer
-                            .flush()
-                            .map_err(crate::domain::ReadFileAtError::Write)
+                        writer.flush().map_err(ReadFileAtError::Write)
                     })
                     .map_err(|e| {
                         self.emit_telemetry(format!(
@@ -111,7 +109,7 @@ impl SyncFilter for Callbacks {
                 return Err(cloud_filter::error::CloudErrorKind::Unsuccessful);
             }
         };
-        let path = crate::domain::StoragePath::try_from(relative)
+        let path = StoragePath::try_from(relative)
             .map_err(|_| cloud_filter::error::CloudErrorKind::Unsuccessful)?;
         let iter = self.storage.read_dir(path).map_err(|e| {
             self.emit_telemetry(format!("read_dir failed: {}", e));

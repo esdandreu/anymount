@@ -316,7 +316,7 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 mod tests {
     use super::JsStorageConnector;
     use crate::{
-        domain::{Config, MountConfig},
+        domain::{Config, MountConfig, MountError},
         drivers::browser::BrowserDriverApi,
         test_utils::mock_directory_handle_store,
     };
@@ -600,7 +600,7 @@ mod tests {
         assert!(matches!(
             crate::mount(&config).await,
             Err(crate::MountError::CannotMount(
-                crate::domain::MountError::CannotMountAtPath { path, message }
+                MountError::CannotMountAtPath { path, message }
             )) if path == config.mount.path
                 && message == "missing input for local storage: directory handle"
         ));

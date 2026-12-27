@@ -9,8 +9,9 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StoragePath, WriteFileSession,
+    ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
+    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StoragePath,
+    WriteFileSession,
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
@@ -181,7 +182,7 @@ impl LocalFileSystem for FileSystem {
     async fn read_dir(
         &self,
         path: StoragePath,
-    ) -> Result<crate::domain::DirStream, ReadDirError> {
+    ) -> Result<DirStream, ReadDirError> {
         let storage = self.clone();
         let entries =
             tokio::task::spawn_blocking(move || storage.read_dir_entries(path))
@@ -238,12 +239,9 @@ impl LocalFileSystem for FileSystem {
         })??;
         let mut offset = range.start;
         while offset < range.end {
-            let length = (range.end - offset).min(
-                self.chunk_size
-                    .max(1)
-                    .min(crate::domain::MAX_READ_FILE_AT_RANGE_SIZE)
-                    as u64,
-            ) as usize;
+            let length = (range.end - offset)
+                .min(self.chunk_size.max(1).min(MAX_READ_FILE_AT_RANGE_SIZE)
+                    as u64) as usize;
             let file = file.clone();
             let bytes = tokio::task::spawn_blocking(move || {
                 let mut bytes = vec![0; length];
@@ -293,8 +291,9 @@ impl LocalFileSystem for FileSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::StorageConfig;
     use crate::test_utils::mocks::FakeWriter;
-    use crate::{Storage, read_dir, read_file_at};
+    use crate::{read_dir, read_file_at};
     use tempfile::TempDir;
 
     fn storage_path(value: impl Into<PathBuf>) -> StoragePath {
@@ -307,15 +306,14 @@ mod tests {
         let dir = TempDir::new().expect("temporary directory");
         let child = dir.path().join("notes");
         std::fs::create_dir(&child).expect("create child");
-        let config: Box<dyn crate::domain::StorageConfig> =
-            serde_json::from_value(
-                serde_json::json!({"type": "local", "path": child}),
-            )
-            .expect("deserialize local config");
+        let config: Box<dyn StorageConfig> = serde_json::from_value(
+            serde_json::json!({"type": "local", "path": child}),
+        )
+        .expect("deserialize local config");
         let serialized =
             serde_json::to_value(&config).expect("serialize local config");
         assert_eq!(serialized["type"], "local");
-        let restored: Box<dyn crate::domain::StorageConfig> =
+        let restored: Box<dyn StorageConfig> =
             serde_json::from_value(serialized.clone())
                 .expect("restore local config");
         assert_eq!(
@@ -600,7 +598,7 @@ mod tests {
         .expect("read sparse range");
         assert_eq!(count, 131_073);
         assert_eq!(writer.total, count);
-        assert!(writer.max_chunk <= crate::domain::MAX_READ_FILE_AT_RANGE_SIZE);
+        assert!(writer.max_chunk <= MAX_READ_FILE_AT_RANGE_SIZE);
         assert_eq!(writer.calls, 3);
         let mut writer = crate::test_utils::mocks::CountingWriter::new();
         writer.fail_after = Some(2);
@@ -608,10 +606,7 @@ mod tests {
             Storage::read_file_at(&storage, path, &mut writer, 0..start).await;
         assert!(matches!(result, Err(ReadFileAtError::Write(_))));
         assert_eq!(writer.calls, 2);
-        assert_eq!(
-            writer.total,
-            2 * crate::domain::MAX_READ_FILE_AT_RANGE_SIZE as u64
-        );
+        assert_eq!(writer.total, 2 * MAX_READ_FILE_AT_RANGE_SIZE as u64);
     }
 
     #[tokio::test(flavor = "current_thread")]

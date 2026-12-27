@@ -8,10 +8,10 @@ pub use browser_driver_api::BrowserDriverApi;
 use workspace_write_session::WorkspaceWriteSession;
 
 use crate::domain::{
-    ConnectMountError, DisconnectMountError, Driver, DriverConfig, Mount,
-    MountConfig, MountError, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageAccessError, StoragePath,
-    UnregisterMountError, WriteFileSession,
+    ConnectMountError, DefaultDriverConfig, DirStream, DisconnectMountError,
+    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageAccessError,
+    StoragePath, UnregisterMountError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{StreamExt, io::AsyncWrite};
@@ -33,7 +33,7 @@ impl DriverConfig for BrowserDriverConfig {
 }
 
 inventory::submit! {
-    crate::domain::DefaultDriverConfig {
+    DefaultDriverConfig {
         priority: 0,
         config: &BrowserDriverConfig,
     }
@@ -84,7 +84,7 @@ impl Storage for BrowserWorkspace {
     async fn read_dir(
         &self,
         path: StoragePath,
-    ) -> Result<crate::domain::DirStream, ReadDirError> {
+    ) -> Result<DirStream, ReadDirError> {
         if !self.is_connected() {
             return Err(ReadDirError::Disconnected);
         }
@@ -269,7 +269,9 @@ impl Mount for BrowserMount {
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::{Config, Mount, MountConfig, Storage, StorageConfig};
+    use crate::domain::{
+        Config, DirEntry, Mount, MountConfig, Storage, StorageConfig,
+    };
     use crate::drivers::{
         adapters::JsStorageConnector,
         browser::{BrowserDriver, BrowserDriverConfig},
@@ -290,10 +292,7 @@ mod tests {
         JsStorageConnector::from_test_connector(Box::new(storage.clone()))
     }
 
-    fn entry(
-        name: &str,
-        is_directory: bool,
-    ) -> Box<dyn crate::domain::DirEntry> {
+    fn entry(name: &str, is_directory: bool) -> Box<dyn DirEntry> {
         Box::new(TestDirEntry {
             name: name.into(),
             is_directory,
@@ -656,7 +655,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_storage_lists_root_and_nested_directories() {
-        use crate::domain::{ReadDirError, StoragePath};
+        use crate::domain::{DirStream, ReadDirError, StoragePath};
         use futures::{StreamExt, stream};
 
         let fake = FakeStorage::default();
@@ -664,8 +663,7 @@ mod tests {
         fake.0.directories.borrow_mut().extend([
             (
                 StoragePath::root(),
-                Box::pin(stream::iter([Ok(entry("notes", true))]))
-                    as crate::domain::DirStream,
+                Box::pin(stream::iter([Ok(entry("notes", true))])) as DirStream,
             ),
             (
                 path.clone(),
