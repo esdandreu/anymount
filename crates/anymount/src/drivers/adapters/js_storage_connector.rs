@@ -29,8 +29,8 @@ impl fmt::Debug for JsStorageConnector {
 impl JsStorageConnector {
     /// Lists the storage kinds registered for discovery in this build.
     ///
-    /// Entries include the config tag, label, public fields, and directory
-    /// requirement. No provider is contacted.
+    /// Entries include the config tag, label, and typed public setup fields.
+    /// No provider is contacted.
     ///
     /// # Errors
     ///

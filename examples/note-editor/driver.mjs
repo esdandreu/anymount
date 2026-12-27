@@ -1,5 +1,9 @@
 const NOTE_FILE = "anymount-note.txt";
 
+export function directoryField(kind) {
+  return kind?.fields.find(({ type }) => type === "directory");
+}
+
 export function supportsDirectory(host = globalThis) {
   return !!host.isSecureContext && typeof host.showDirectoryPicker === "function" && !!host.indexedDB;
 }
@@ -30,7 +34,7 @@ export class NoteWorkspace {
 
   recoveryFor(error) {
     if (error?.name === "SignInRequiredError") return "sign-in";
-    if (error?.name === "SetupError" && !this.#mounted && this.kind.needs_directory) return "directory";
+    if (error?.name === "SetupError" && !this.#mounted && directoryField(this.kind)) return "directory";
     if (error?.name === "DisconnectedError" || (error?.name === "NotAllowedError" &&
       this.#mounted && !this.driver.is_connected(this.id))) return "permission";
     return null;

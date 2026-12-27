@@ -130,7 +130,7 @@ impl StorageConfig for OneDriveConfig {
     }
 
     fn fields() -> &'static [StorageField] {
-        &[StorageField {
+        &[StorageField::Text {
             key: "client_id",
             label: "Microsoft application (client) ID",
         }]

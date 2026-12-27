@@ -34,7 +34,7 @@ impl StorageConfig for FakeStorageConfig {
     }
 
     fn fields() -> &'static [StorageField] {
-        &[StorageField {
+        &[StorageField::Text {
             key: "note",
             label: "Initial note",
         }]

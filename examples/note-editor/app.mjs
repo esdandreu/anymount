@@ -3,11 +3,12 @@ import init, {
   JsStorageConnector,
   remember_directory_handle,
 } from "./pkg/anymount_browser.js";
-import { NoteWorkspace, pickDirectory, supportsDirectory } from "./driver.mjs";
+import { NoteWorkspace, directoryField, pickDirectory, supportsDirectory } from "./driver.mjs";
 
 const status = document.querySelector("#status");
 const workspace = document.querySelector("#workspace");
 const addForm = document.querySelector("#add-workspace");
+const addButton = addForm.querySelector('button[type="submit"]');
 const addInputs = document.querySelector("#add-inputs");
 const kindInput = document.querySelector("#storage-kind");
 const nameInput = document.querySelector("#workspace-name");
@@ -71,7 +72,10 @@ function confirmDiscard() {
 
 function renderFields() {
   const kind = kinds.get(kindInput.value);
-  fields.replaceChildren(...(kind?.fields ?? []).map(({ key, label }) => {
+  const directory = directoryField(kind);
+  addButton.textContent = directory ? `Choose ${directory.label} and add workspace` : "Add workspace";
+  const textFields = kind?.fields.filter(({ type }) => type === "text") ?? [];
+  fields.replaceChildren(...textFields.map(({ key, label }) => {
     const row = document.createElement("label");
     const input = document.createElement("input");
     input.name = key;
@@ -140,7 +144,7 @@ addForm.addEventListener("submit", (event) => {
       throw new Error("Fill in the workspace name and all required storage fields.");
     }
     const record = { id: crypto.randomUUID(), name, config: { ...settings, type: kind.kind } };
-    if (kind.needs_directory) await pickDirectory(record.id, remember_directory_handle);
+    if (directoryField(kind)) await pickDirectory(record.id, remember_directory_handle);
     records.push(record);
     addWorkspaceOption(record);
     nameInput.value = "";
@@ -195,7 +199,7 @@ await run(async () => {
   driver = new BrowserDriverApi();
   for (const kind of JsStorageConnector.storageKinds()) {
     kinds.set(kind.kind, kind);
-    const needsSupport = kind.needs_directory && !supportsDirectory();
+    const needsSupport = directoryField(kind) && !supportsDirectory();
     const option = new Option(needsSupport ? `${kind.label} (unavailable)` : kind.label, kind.kind);
     option.disabled = needsSupport;
     kindInput.add(option);

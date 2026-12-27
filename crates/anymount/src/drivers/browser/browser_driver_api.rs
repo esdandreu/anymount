@@ -321,14 +321,13 @@ mod tests {
         assert!(catalog.contains(&serde_json::json!({
             "kind": "browser",
             "label": "Local folder",
-            "needs_directory": true,
-            "fields": []
+            "fields": [{"type": "directory", "label": "Folder"}]
         })));
         assert!(catalog.contains(&serde_json::json!({
             "kind": "onedrive",
             "label": "OneDrive",
-            "needs_directory": false,
             "fields": [{
+                "type": "text",
                 "key": "client_id",
                 "label": "Microsoft application (client) ID"
             }]

@@ -6,8 +6,8 @@ use super::{
 use crate::domain::{
     ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
-    StorageAccessError, StorageConfig, StorageConnector, StoragePath,
-    StorageRegistration, WriteFileError, WriteFileSession,
+    StorageAccessError, StorageConfig, StorageConnector, StorageField,
+    StoragePath, StorageRegistration, WriteFileError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
@@ -293,8 +293,8 @@ impl StorageConfig for BrowserStorageConfig {
         Some("Local folder")
     }
 
-    fn needs_directory() -> bool {
-        true
+    fn fields() -> &'static [StorageField] {
+        &[StorageField::Directory { label: "Folder" }]
     }
 
     fn kind(&self) -> &'static str {

@@ -17,8 +17,10 @@ File writes use streaming sessions. Call `finish` to commit or await `abort`
 to discard staged changes. Dropping a session does not guarantee cleanup.
 
 `JsStorageConnector.storageKinds()` lists discoverable providers in this build
-without opening them. Each entry describes its config tag (`kind`), display
-`label`, required public text `fields`, and whether it `needs_directory`.
+without opening them. Each entry includes its config tag (`kind`), display
+`label`, and required public `fields`. A `text` field has a label and config
+key. A `directory` field tells the host to offer a folder picker and save the
+handle separately from the configuration JSON.
 To include a new provider, implement `StorageConfig` and submit
 `StorageRegistration::new::<YourConfig>()` with `inventory::submit!` in the Wasm
 build. The config provides its tag and public setup fields. A provider with no

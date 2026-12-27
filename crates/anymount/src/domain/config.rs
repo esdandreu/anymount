@@ -25,11 +25,20 @@ pub struct MountConfig {
     pub storage: Box<dyn StorageConfig>,
 }
 
-/// Names a required, non-secret text field in a storage configuration.
+/// Describes a required, non-secret provider setup input.
 #[derive(Debug, serde::Serialize)]
-pub struct StorageField {
-    pub key: &'static str,
-    pub label: &'static str,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StorageField {
+    /// A text value stored under its configuration key.
+    Text {
+        key: &'static str,
+        label: &'static str,
+    },
+    /// A directory selected by the host.
+    ///
+    /// Declare at most one. Browser hosts save its handle by configuration
+    /// identity, outside the serialized settings.
+    Directory { label: &'static str },
 }
 
 /// Configures a storage provider.
@@ -52,15 +61,7 @@ pub trait StorageConfig:
         None
     }
 
-    /// Reports whether browser setup requires a directory handle.
-    fn needs_directory() -> bool
-    where
-        Self: Sized,
-    {
-        false
-    }
-
-    /// Lists the public text fields needed for setup.
+    /// Lists the public inputs required for setup.
     fn fields() -> &'static [StorageField]
     where
         Self: Sized,
@@ -105,7 +106,6 @@ impl<T: StorageConfig> StorageConfigTag for T {
 pub struct StorageRegistration {
     tag: fn() -> &'static str,
     label: fn() -> Option<&'static str>,
-    needs_directory: fn() -> bool,
     fields: fn() -> &'static [StorageField],
     deserialize:
         for<'de> fn(
@@ -120,7 +120,6 @@ impl StorageRegistration {
         Self {
             tag: T::tag,
             label: T::label,
-            needs_directory: T::needs_directory,
             fields: T::fields,
             deserialize: |deserializer| {
                 erased_serde::deserialize::<T>(deserializer)
@@ -146,10 +145,9 @@ impl Serialize for StorageRegistration {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let mut state =
-            serializer.serialize_struct("StorageRegistration", 4)?;
+            serializer.serialize_struct("StorageRegistration", 3)?;
         state.serialize_field("kind", &(self.tag)())?;
         state.serialize_field("label", &(self.label)())?;
-        state.serialize_field("needs_directory", &(self.needs_directory)())?;
         state.serialize_field("fields", &(self.fields)())?;
         state.end()
     }
@@ -333,8 +331,7 @@ mod tests {
             serde_json::json!({
                 "kind": "test-memory",
                 "label": "Test memory",
-                "needs_directory": false,
-                "fields": [{"key": "note", "label": "Initial note"}],
+                "fields": [{"type": "text", "key": "note", "label": "Initial note"}],
             }),
         );
         let input =

@@ -45,8 +45,8 @@ test("a missing note can be created, but a failed load cannot overwrite a worksp
     },
     async write_text(id, _file, value) { notes.set(id, value); },
   };
-  const working = new NoteWorkspace(driver, () => ({}), "first", {});
-  const other = new NoteWorkspace(driver, () => ({}), "other", {});
+  const working = new NoteWorkspace(driver, () => ({}), "first", { fields: [] });
+  const other = new NoteWorkspace(driver, () => ({}), "other", { fields: [] });
 
   assert.deepEqual(await working.load(), { text: "", missing: true });
   await working.save("first note");
@@ -65,6 +65,19 @@ test("a missing note can be created, but a failed load cannot overwrite a worksp
   assert.equal(notes.get("other"), "updated separately");
 });
 
+test("missing setup offers a picker only for a declared directory field", async () => {
+  const missing = new DOMException("Missing setup", "SetupError");
+  const driver = { async restore_workspace() { throw missing; } };
+  for (const [field, recovery] of [
+    [{ type: "directory", label: "Folder" }, "directory"],
+    [{ type: "text", key: "directory", label: "Folder" }, null],
+  ]) {
+    const note = new NoteWorkspace(driver, () => ({}), "workspace", { fields: [field] });
+    await assert.rejects(() => note.load(), (error) =>
+      error === missing && note.recoveryFor(error) === recovery);
+  }
+});
+
 test("restoring a workspace never prompts; permission can be requested to reopen it", async () => {
   let granted = false;
   const driver = {
@@ -76,7 +89,9 @@ test("restoring a workspace never prompts; permission can be requested to reopen
     },
     async read_text() { return "private note"; },
   };
-  const note = new NoteWorkspace(driver, () => ({}), "permission", { needs_directory: true });
+  const note = new NoteWorkspace(driver, () => ({}), "permission", {
+    fields: [{ type: "directory", label: "Folder" }],
+  });
   await assert.rejects(() => note.load(), (error) => note.recoveryFor(error) === "permission");
   assert.equal(granted, false);
   await note.requestPermission();
@@ -99,10 +114,10 @@ test("an OAuth callback mounts with the signed-in connector, and an expired writ
     async read_text() { return "cloud note"; },
     async write_text() { throw signInError; },
   };
-  const note = new NoteWorkspace(driver, connector, "redirect", {});
+  const note = new NoteWorkspace(driver, connector, "redirect", { fields: [] });
   await assert.rejects(() => note.load(), (error) => note.recoveryFor(error) === "sign-in");
 
-  const callback = new NoteWorkspace(driver, connector, "redirect", {});
+  const callback = new NoteWorkspace(driver, connector, "redirect", { fields: [] });
   await callback.completeSignIn();
   assert.equal((await callback.load()).text, "cloud note");
   await assert.rejects(() => callback.save("draft"), (error) => callback.recoveryFor(error) === "sign-in");
