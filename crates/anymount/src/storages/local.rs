@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::time::SystemTime;
 
-fn parse_local_source(path: &str) -> Option<(&str, Option<&str>)> {
+fn parse_local_source(source: &str) -> Option<(&str, Option<&str>)> {
     fn valid_component(value: &str) -> bool {
         !value.is_empty()
             && value != "."
@@ -36,9 +36,9 @@ fn parse_local_source(path: &str) -> Option<(&str, Option<&str>)> {
             && !value.contains('\0')
     }
 
-    if let Some(source) = path.strip_prefix("root:") {
-        let (key, child) = source.split_once('/')?;
-        let bytes = key.as_bytes();
+    if let Some(root) = source.strip_prefix("root:") {
+        let (root_key, child_name) = root.split_once('/')?;
+        let bytes = root_key.as_bytes();
         if bytes.len() != 36
             || !bytes.iter().enumerate().all(|(index, byte)| match index {
                 8 | 13 | 18 | 23 => *byte == b'-',
@@ -46,21 +46,21 @@ fn parse_local_source(path: &str) -> Option<(&str, Option<&str>)> {
                 19 => matches!(*byte, b'8' | b'9' | b'a' | b'b' | b'A' | b'B'),
                 _ => byte.is_ascii_hexdigit(),
             })
-            || !valid_component(child)
-            || child.contains(['/', '\\'])
+            || !valid_component(child_name)
+            || child_name.contains(['/', '\\'])
         {
             return None;
         }
-        return Some((key, Some(child)));
+        return Some((root_key, Some(child_name)));
     }
 
-    let bytes = path.as_bytes();
+    let bytes = source.as_bytes();
     let drive = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'/' | b'\\');
-    let unc = path.starts_with("\\\\") || path.starts_with("//");
-    let unix = path.starts_with('/') && !unc;
+    let unc = source.starts_with("\\\\") || source.starts_with("//");
+    let unix = source.starts_with('/') && !unc;
     if !drive && !unc && !unix {
         return None;
     }
@@ -73,8 +73,8 @@ fn parse_local_source(path: &str) -> Option<(&str, Option<&str>)> {
     } else {
         1
     };
-    let relative = path[prefix_len..].trim_end_matches(separator);
-    let path = &path[..prefix_len + relative.len()];
+    let relative = source[prefix_len..].trim_end_matches(separator);
+    let path = &source[..prefix_len + relative.len()];
     if relative.is_empty() {
         return (!unc).then_some((path, None));
     }
