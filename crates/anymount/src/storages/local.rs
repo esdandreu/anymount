@@ -1,4 +1,3 @@
-mod dir_entry;
 #[cfg(target_arch = "wasm32")]
 mod file_system_browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -6,32 +5,30 @@ mod file_system_native;
 #[cfg(target_arch = "wasm32")]
 mod open_directory_handle;
 mod parse_local_source;
-mod storage_connector;
 #[cfg(target_arch = "wasm32")]
 mod write_session_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod write_session_native;
 
-use dir_entry::LocalDirEntry;
 #[cfg(target_arch = "wasm32")]
 use file_system_browser::{FileSystem, connect_local};
 #[cfg(not(target_arch = "wasm32"))]
 use file_system_native::{FileSystem, connect_local};
 use parse_local_source::parse_local_source;
-use storage_connector::LocalStorageConnector;
 #[cfg(target_arch = "wasm32")]
 use write_session_browser::WriteSession;
 #[cfg(not(target_arch = "wasm32"))]
 use write_session_native::WriteSession;
 
 use crate::domain::{
-    DirStream, ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StorageAccess, StorageConfig, StorageConnector, StoragePath,
-    WriteFileSession,
+    ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StorageAccess, StorageConfig,
+    StorageConnector, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+use std::time::SystemTime;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct LocalStorageConfig {
@@ -48,6 +45,17 @@ impl StorageConfig for LocalStorageConfig {
 
     fn kind(&self) -> &'static str {
         "local"
+    }
+}
+
+struct LocalStorageConnector {
+    path: String,
+}
+
+#[async_trait::async_trait(?Send)]
+impl StorageConnector for LocalStorageConnector {
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        connect_local(&self.path).await
     }
 }
 
@@ -72,6 +80,31 @@ trait LocalFileSystem {
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError>;
+}
+
+struct LocalDirEntry {
+    file_name: String,
+    is_dir: bool,
+    size: Option<u64>,
+    accessed: Option<SystemTime>,
+}
+
+impl DirEntry for LocalDirEntry {
+    fn file_name(&self) -> String {
+        self.file_name.clone()
+    }
+
+    fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+
+    fn size(&self) -> Option<u64> {
+        self.size
+    }
+
+    fn accessed(&self) -> Option<SystemTime> {
+        self.accessed
+    }
 }
 
 /// Provides storage rooted at a local directory.
