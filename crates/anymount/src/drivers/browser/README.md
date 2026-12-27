@@ -32,13 +32,11 @@ or replacement. If callback cleanup fails, start sign-in again. The grant
 remains in memory, so reloading after completion can require sign-in again.
 Start a fresh connector before signing in again after its credentials change.
 
-When creating a portable local config, the application supplies the UUIDv4 in
-`{"type":"local","path":"root:<uuid-v4>/<directory-name>"}`. Reuse that source
-when rebinding. Absolute sources use their parent path instead of a UUID.
-
-Pick a parent directory from a user gesture and call
-`await save_directory_handle(source, parentHandle)`. This checks that the child
-exists before saving or replacing the parent handle in IndexedDB.
+Pick a parent directory from a user gesture. For new local storage, call
+`await save_directory_handle({ parentHandle, childName })` and use the returned
+source as `path` in the `local` storage config. To rebind an existing source,
+call `await save_directory_handle({ parentHandle, source })`. Both forms check
+that the configured child exists before saving the handle in IndexedDB.
 `mount_workspace` uses the saved handle; it does not take a handle argument.
 After a reload or browser restart, recreate the connector with the same local
 source and call `await driver.restore_workspace(name, path, connector)`.

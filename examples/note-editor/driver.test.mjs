@@ -16,12 +16,11 @@ function replaceGlobal(t, name, value) {
   Object.defineProperty(globalThis, name, { configurable: true, value });
 }
 
-test("browser workspace requires a secure context, picker, IndexedDB, and UUIDs", (t) => {
+test("browser workspace requires a secure context, picker, and IndexedDB", (t) => {
   for (const [name, value] of Object.entries({
     isSecureContext: true,
     showDirectoryPicker: () => {},
     indexedDB: {},
-    crypto: { randomUUID: () => "uuid" },
   })) {
     replaceGlobal(t, name, value);
   }
@@ -31,7 +30,6 @@ test("browser workspace requires a secure context, picker, IndexedDB, and UUIDs"
     ["isSecureContext", false],
     ["showDirectoryPicker", undefined],
     ["indexedDB", undefined],
-    ["crypto", {}],
   ]) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
     if (unavailable === undefined) delete globalThis[name];
@@ -41,10 +39,8 @@ test("browser workspace requires a secure context, picker, IndexedDB, and UUIDs"
   }
 });
 
-test("selection binds a direct child and reuses the source on rebind", async (t) => {
-  const id = "123e4567-e89b-42d3-a456-426614174000";
-  let uuidCalls = 0;
-  replaceGlobal(t, "crypto", { randomUUID: () => { uuidCalls++; return id; } });
+test("selection uses the saved source and rebinds without picking another child", async (t) => {
+  const savedSource = "root:123e4567-e89b-42d3-a456-426614174000/notes";
   const child = { name: "notes" };
   const parent = {
     resolve: async (handle) => handle === child ? ["notes"] : null,
@@ -57,19 +53,22 @@ test("selection binds a direct child and reuses the source on rebind", async (t)
     assert.ok(selections.length, "rebind should not open a second picker");
     return selections.shift();
   });
-  const bindings = new Map();
-  const remember = async (path, directory) => bindings.set(path, directory);
-  const source = await bindWorkspace(await selectParentDirectory(), remember);
-  assert.equal(source, `root:${id}/notes`);
-  assert.equal(bindings.get(source), parent);
-  await bindWorkspace(await selectParentDirectory(), remember, source);
-  assert.equal(bindings.get(source), replacement);
-  assert.equal(uuidCalls, 1);
+  const calls = [];
+  const save = async (selection) => {
+    calls.push(selection);
+    return selection.source ?? savedSource;
+  };
+  const source = await bindWorkspace(await selectParentDirectory(), save);
+  assert.equal(source, savedSource);
+  assert.equal(await bindWorkspace(await selectParentDirectory(), save, source), source);
 
   const absolute = String.raw`D:\Projects\notes`;
-  await bindWorkspace(replacement, remember, absolute);
-  assert.equal(bindings.get(absolute), replacement);
-  assert.equal(uuidCalls, 1);
+  await bindWorkspace(replacement, save, absolute);
+  assert.deepEqual(calls, [
+    { parentHandle: parent, childName: "notes" },
+    { parentHandle: replacement, source },
+    { parentHandle: replacement, source: absolute },
+  ]);
 });
 
 test("canceling, choosing a non-child, or losing permission leaves the binding unchanged", async (t) => {
@@ -88,16 +87,16 @@ test("canceling, choosing a non-child, or losing permission leaves the binding u
   const source = "root:123e4567-e89b-42d3-a456-426614174000/notes";
   const original = {};
   const bindings = new Map([[source, original]]);
-  const remember = async (path, directory) => bindings.set(path, directory);
+  const save = async ({ source, parentHandle }) => bindings.set(source, parentHandle);
   canceled = true;
-  await assert.rejects(bindWorkspace(parent, remember), { name: "AbortError" });
+  await assert.rejects(bindWorkspace(parent, save), { name: "AbortError" });
   canceled = false;
   for (const result of [null, ["nested", "notes"]]) {
     relative = result;
-    await assert.rejects(bindWorkspace(parent, remember), /direct child/);
+    await assert.rejects(bindWorkspace(parent, save), /direct child/);
   }
   permission = "prompt";
-  await assert.rejects(bindWorkspace(parent, remember, source), /permission is needed/);
+  await assert.rejects(bindWorkspace(parent, save, source), /permission is needed/);
   assert.deepEqual([...bindings], [[source, original]]);
 });
 
