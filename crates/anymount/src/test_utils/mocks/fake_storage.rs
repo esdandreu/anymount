@@ -2,7 +2,8 @@ use super::WriteSessionState;
 use crate::domain::{
     ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConnector, StoragePath, WriteFileSession,
+    StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
+    WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{
@@ -15,6 +16,30 @@ use std::{
     ops::Range,
     rc::Rc,
 };
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct FakeStorageConfig {
+    note: String,
+}
+
+#[typetag::serde(name = "test-memory")]
+impl StorageConfig for FakeStorageConfig {
+    fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {
+        let storage = FakeStorage::default();
+        storage.0.writes.borrow_mut().committed =
+            Some(self.note.as_bytes().to_vec());
+        Box::new(storage)
+    }
+}
+
+inventory::submit! {
+    StorageKind {
+        kind: "test-memory",
+        label: "Test memory",
+        needs_directory: false,
+        fields: &[StorageField { key: "note", label: "Initial note" }],
+    }
+}
 
 #[derive(Clone)]
 pub struct FakeStorage(pub Rc<FakeStorageState>);

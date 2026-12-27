@@ -15,6 +15,26 @@ pub struct MountConfig {
     pub storage: Box<dyn StorageConfig>,
 }
 
+/// Describes the public inputs a host needs to offer a storage kind.
+///
+/// Register this alongside a tagged [`StorageConfig`] to make it discoverable.
+#[derive(Debug, serde::Serialize)]
+pub struct StorageKind {
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub needs_directory: bool,
+    pub fields: &'static [StorageField],
+}
+
+inventory::collect!(StorageKind);
+
+/// Names a required, non-secret text field in a storage configuration.
+#[derive(Debug, serde::Serialize)]
+pub struct StorageField {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
 #[typetag::serde(tag = "type")]
 pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
     /// Creates a local connector for the host's stable record identity.

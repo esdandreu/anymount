@@ -1177,6 +1177,25 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn onedrive_write_reports_when_rejected_credentials_require_sign_in()
+    {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let storage = connector(&fake).connect().expect("storage");
+        let mut session =
+            storage.start_write_file(note_path()).await.expect("start");
+        session.write_all(b"unsaved note").await.expect("stage");
+        fake.push_json(401, json!({}));
+        fake.push_json(400, json!({"error":"invalid_grant"}));
+        assert!(matches!(
+            session.finish().await,
+            Err(WriteFileError::Authorization(
+                AuthorizationError::SignInRequired
+            ))
+        ));
+        assert_eq!(fake.requests().len(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn onedrive_write_refreshes_after_401_only_for_the_next_explicit_save()
      {
         let fake = FakeOAuthRuntime::new(1_000);

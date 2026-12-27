@@ -12,7 +12,9 @@ pub use authorization::{
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
-pub use config::{Config, MountConfig, StorageConfig};
+pub use config::{
+    Config, MountConfig, StorageConfig, StorageField, StorageKind,
+};
 pub use config_repository::{
     ConfigLookupError, ConfigRepository, ConfigUpdate, ConfigUpdateError,
     DriverUpdate, MountConfigUpdate, StorageUpdate,

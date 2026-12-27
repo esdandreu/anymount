@@ -128,6 +128,18 @@ impl StorageConfig for OneDriveConfig {
     }
 }
 
+inventory::submit! {
+    crate::domain::StorageKind {
+        kind: "onedrive",
+        label: "OneDrive",
+        needs_directory: false,
+        fields: &[crate::domain::StorageField {
+            key: "client_id",
+            label: "Microsoft application (client) ID",
+        }],
+    }
+}
+
 struct FailedOneDriveConnector(AuthorizationError);
 
 #[async_trait::async_trait(?Send)]

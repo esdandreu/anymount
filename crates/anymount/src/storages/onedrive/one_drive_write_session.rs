@@ -182,11 +182,10 @@ fn auth_error(error: AuthorizationError) -> WriteFileError {
         AuthorizationError::PermissionDenied => {
             WriteFileError::PermissionDenied
         }
-        AuthorizationError::Temporary | AuthorizationError::SignInRequired => {
-            WriteFileError::Unavailable {
-                message: error.to_string(),
-            }
-        }
+        AuthorizationError::SignInRequired => error.into(),
+        AuthorizationError::Temporary => WriteFileError::Unavailable {
+            message: error.to_string(),
+        },
         _ => WriteFileError::Failed {
             message: error.to_string(),
         },

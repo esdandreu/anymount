@@ -1,84 +1,110 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  mountSelectedWorkspace,
-  supportsBrowserWorkspace,
-} from "./driver.mjs";
+import { NoteWorkspace, pickDirectory, supportsDirectory } from "./driver.mjs";
 
-test("browser workspace requires a secure context, picker, and IndexedDB", (t) => {
-  for (const [name, value] of Object.entries({
-    isSecureContext: true,
-    showDirectoryPicker: () => {},
-    indexedDB: {},
-  })) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
-    t.after(() => {
-      if (previous) Object.defineProperty(globalThis, name, previous);
-      else delete globalThis[name];
-    });
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-  }
-  assert.equal(supportsBrowserWorkspace(), true);
-
-  for (const [name, unavailable] of [
-    ["isSecureContext", false],
-    ["showDirectoryPicker", undefined],
-    ["indexedDB", undefined],
-  ]) {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
-    if (unavailable === undefined) delete globalThis[name];
-    else Object.defineProperty(globalThis, name, { configurable: true, value: unavailable });
-    assert.equal(supportsBrowserWorkspace(), false, name);
-    Object.defineProperty(globalThis, name, previous);
-  }
+test("a folder picker is only available in a secure context with IndexedDB", () => {
+  const host = { isSecureContext: true, showDirectoryPicker() {}, indexedDB: {} };
+  assert.equal(supportsDirectory(host), true);
+  assert.equal(supportsDirectory({ ...host, isSecureContext: false }), false);
+  assert.equal(supportsDirectory({ ...host, showDirectoryPicker: undefined }), false);
+  assert.equal(supportsDirectory({ ...host, indexedDB: undefined }), false);
 });
 
-test("canceled or ungranted selections do not replace the workspace", async (t) => {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "showDirectoryPicker");
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, "showDirectoryPicker", previous);
-    else delete globalThis.showDirectoryPicker;
-  });
-  const original = { name: "old location" };
-  let saved = original;
-  let mounted = original;
-  const connector = {};
-  const rememberDirectory = async (identity, handle) => {
-    assert.equal(identity, "workspace");
-    saved = handle;
+test("canceling folder selection never replaces the remembered folder", async () => {
+  const saved = new Map([["workspace", { name: "original" }]]);
+  const remember = (id, handle) => saved.set(id, handle);
+  const selected = { name: "selected" };
+  let canceled = true;
+  const host = {
+    isSecureContext: true,
+    indexedDB: {},
+    async showDirectoryPicker({ mode }) {
+      assert.equal(mode, "readwrite");
+      if (canceled) throw new DOMException("Canceled", "AbortError");
+      return selected;
+    },
   };
+  await assert.rejects(() => pickDirectory("workspace", remember, host), { name: "AbortError" });
+  assert.equal(saved.get("workspace").name, "original");
+
+  canceled = false;
+  await pickDirectory("workspace", remember, host);
+  assert.equal(saved.get("workspace"), selected);
+});
+
+test("a missing note can be created, but a failed load cannot overwrite a workspace", async () => {
+  const notes = new Map([["other", "other note"]]);
+  let fail = true;
   const driver = {
-    async mount_workspace(_name, _path, source) {
-      assert.equal(source, connector);
-      mounted = saved;
+    async restore_workspace() { return true; },
+    async read_text(id) {
+      if (id === "other" && fail) throw new Error("storage unavailable");
+      if (!notes.has(id)) throw new DOMException("No file", "NotFoundError");
+      return notes.get(id);
     },
+    async write_text(id, _file, value) { notes.set(id, value); },
   };
-  let permission = "prompt";
-  const handle = {
-    async queryPermission({ mode }) {
-      assert.equal(mode, "readwrite");
-      return permission;
+  const working = new NoteWorkspace(driver, () => ({}), "first", {});
+  const other = new NoteWorkspace(driver, () => ({}), "other", {});
+
+  assert.deepEqual(await working.load(), { text: "", missing: true });
+  await working.save("first note");
+  await assert.rejects(() => other.save("first note"), /Load the note/);
+  await assert.rejects(() => other.load(), /storage unavailable/);
+  await assert.rejects(() => other.save("first note"), /Load the note/);
+
+  fail = false;
+  assert.equal((await other.load()).text, "other note");
+  await other.save("updated separately");
+  assert.equal((await working.load()).text, "first note");
+
+  fail = true;
+  await assert.rejects(() => other.load(), /storage unavailable/);
+  await assert.rejects(() => other.save("stale note"), /Load the note/);
+  assert.equal(notes.get("other"), "updated separately");
+});
+
+test("restoring a workspace never prompts; permission can be requested to reopen it", async () => {
+  let granted = false;
+  const driver = {
+    async restore_workspace() { return granted; },
+    is_connected() { return granted; },
+    async connect_workspace(_id, prompt) {
+      if (prompt) granted = true;
+      return granted;
     },
+    async read_text() { return "private note"; },
   };
-  Object.defineProperty(globalThis, "showDirectoryPicker", {
-    configurable: true,
-    async value({ mode }) {
-      assert.equal(mode, "readwrite");
-      if (permission === "canceled") throw new DOMException("Canceled", "AbortError");
-      return handle;
+  const note = new NoteWorkspace(driver, () => ({}), "permission", { needs_directory: true });
+  await assert.rejects(() => note.load(), (error) => note.recoveryFor(error) === "permission");
+  assert.equal(granted, false);
+  await note.requestPermission();
+  assert.equal((await note.load()).text, "private note");
+});
+
+test("an OAuth callback mounts with the signed-in connector, and an expired write needs sign-in", async () => {
+  function connector() {
+    return {
+      signedIn: false,
+      async completeRedirect() { this.signedIn = true; },
+    };
+  }
+  const signInError = new DOMException("Sign-in required", "SignInRequiredError");
+  const driver = {
+    async restore_workspace(_name, _path, instance) {
+      if (!instance.signedIn) throw signInError;
+      return true;
     },
-  });
+    async read_text() { return "cloud note"; },
+    async write_text() { throw signInError; },
+  };
+  const note = new NoteWorkspace(driver, connector, "redirect", {});
+  await assert.rejects(() => note.load(), (error) => note.recoveryFor(error) === "sign-in");
 
-  const select = () => mountSelectedWorkspace(driver, connector, "workspace", rememberDirectory);
-  await assert.rejects(select(), /permission is needed/);
-  permission = "canceled";
-  await assert.rejects(select(), { name: "AbortError" });
-  assert.equal(saved, original);
-  assert.equal(mounted, original);
-
-  permission = "granted";
-  await select();
-  assert.equal(saved, handle);
-  assert.equal(mounted, handle);
+  const callback = new NoteWorkspace(driver, connector, "redirect", {});
+  await callback.completeSignIn();
+  assert.equal((await callback.load()).text, "cloud note");
+  await assert.rejects(() => callback.save("draft"), (error) => callback.recoveryFor(error) === "sign-in");
+  await assert.rejects(() => callback.save("draft"), /Load the note/);
 });

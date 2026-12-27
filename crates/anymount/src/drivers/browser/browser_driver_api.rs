@@ -1,6 +1,7 @@
 use super::{BrowserDriver, BrowserMount, BrowserWorkspace};
 use crate::domain::{
-    Mount, StartWriteFileError, Storage, StorageAccessError, StoragePath,
+    AuthorizationError, MAX_READ_FILE_AT_RANGE_SIZE, ReadFileAtError,
+    StartWriteFileError, Storage, StorageAccessError, StoragePath,
     WriteFileError,
 };
 use crate::drivers::adapters::JsStorageConnector;
@@ -37,10 +38,14 @@ impl BrowserDriverApi {
         connector: &JsStorageConnector,
     ) -> Result<(), JsValue> {
         let mount = Self::open_workspace(name, path, connector).await?;
-        mount
-            .connect()
+        if !mount
+            .workspace
+            .connect(false)
             .await
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            .map_err(connect_js_error)?
+        {
+            return Err(connect_js_error(StorageAccessError::PermissionDenied));
+        }
         self.driver.register(mount.name, mount.workspace);
         Ok(())
     }
@@ -58,9 +63,10 @@ impl BrowserDriverApi {
     ) -> Result<bool, JsValue> {
         let mount = Self::open_workspace(name, path, connector).await?;
         let connected = mount
-            .check_access()
+            .workspace
+            .connect(false)
             .await
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+            .map_err(connect_js_error)?;
         self.driver.register(mount.name, mount.workspace);
         Ok(connected)
     }
@@ -110,24 +116,25 @@ impl BrowserDriverApi {
         name: String,
         file_name: String,
     ) -> Result<String, JsValue> {
-        let path = StoragePath::try_from(PathBuf::from(file_name))
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let path = StoragePath::try_from(PathBuf::from(file_name)).map_err(
+            |error| js_error(&error.to_string(), Some("InvalidPathError")),
+        )?;
         let storage = self.workspace(&name)?;
         let mut writer = Vec::new();
         let mut offset = 0;
+        let size = MAX_READ_FILE_AT_RANGE_SIZE as u64;
         loop {
-            let end = offset + 65536;
             let count = storage
-                .read_file_at(path.clone(), &mut writer, offset..end)
+                .read_file_at(path.clone(), &mut writer, offset..offset + size)
                 .await
-                .map_err(|error| JsValue::from_str(&error.to_string()))?;
+                .map_err(read_js_error)?;
             offset += count;
-            if count < 65536 {
+            if count < size {
                 break;
             }
         }
         String::from_utf8(writer)
-            .map_err(|error| JsValue::from_str(&error.to_string()))
+            .map_err(|error| js_error(&error.to_string(), None))
     }
 
     /// Writes UTF-8 text to a file in the connected workspace.
@@ -141,8 +148,9 @@ impl BrowserDriverApi {
         file_name: String,
         value: String,
     ) -> Result<(), JsValue> {
-        let path = StoragePath::try_from(PathBuf::from(file_name))
-            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let path = StoragePath::try_from(PathBuf::from(file_name)).map_err(
+            |error| js_error(&error.to_string(), Some("InvalidPathError")),
+        )?;
         let workspace = self.workspace(&name)?;
         let mut session = workspace
             .start_write_file(path)
@@ -193,7 +201,10 @@ impl BrowserDriverApi {
             .get(name)
             .cloned()
             .ok_or_else(|| {
-                JsValue::from_str("browser workspace is not mounted")
+                js_error(
+                    "browser workspace is not mounted",
+                    Some("DisconnectedError"),
+                )
             })
     }
 }
@@ -206,10 +217,24 @@ fn connect_js_error(error: StorageAccessError) -> JsValue {
     js_error(&error.to_string(), name)
 }
 
+fn read_js_error(error: ReadFileAtError) -> JsValue {
+    let name = match error {
+        ReadFileAtError::NotFound => Some("NotFoundError"),
+        ReadFileAtError::PermissionDenied => Some("NotAllowedError"),
+        ReadFileAtError::Disconnected => Some("DisconnectedError"),
+        ReadFileAtError::Authorization(AuthorizationError::SignInRequired) => {
+            Some("SignInRequiredError")
+        }
+        _ => None,
+    };
+    js_error(&error.to_string(), name)
+}
+
 fn start_write_file_js_error(error: StartWriteFileError) -> JsValue {
     let name = match error {
         StartWriteFileError::NotFound => Some("NotFoundError"),
         StartWriteFileError::PermissionDenied => Some("NotAllowedError"),
+        StartWriteFileError::Disconnected => Some("DisconnectedError"),
         _ => None,
     };
     js_error(&error.to_string(), name)
@@ -219,6 +244,10 @@ fn write_js_error(error: WriteFileError) -> JsValue {
     let name = match error {
         WriteFileError::NotFound => Some("NotFoundError"),
         WriteFileError::PermissionDenied => Some("NotAllowedError"),
+        WriteFileError::Disconnected => Some("DisconnectedError"),
+        WriteFileError::Authorization(AuthorizationError::SignInRequired) => {
+            Some("SignInRequiredError")
+        }
         _ => None,
     };
     js_error(&error.to_string(), name)
@@ -271,12 +300,89 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn discovered_provider_opens_and_saves_without_browser_specific_setup()
+     {
+        let catalog = js_sys::JSON::stringify(
+            &JsStorageConnector::storage_kinds().expect("get storage kinds"),
+        )
+        .expect("encode catalog");
+        let catalog: Vec<serde_json::Value> =
+            serde_json::from_str(&String::from(catalog))
+                .expect("storage catalog");
+        let kind = catalog
+            .iter()
+            .find(|row| row["label"] == "Test memory")
+            .expect("discover third kind");
+        assert!(catalog.iter().any(|row| row["label"] == "Local folder"
+            && row["needs_directory"] == true));
+        assert!(catalog.iter().any(|row| row["label"] == "OneDrive"
+            && row["fields"][0]["key"] == "client_id"));
+        let mut config = serde_json::Map::new();
+        config.insert("type".into(), kind["kind"].clone());
+        config.insert(
+            kind["fields"][0]["key"].as_str().expect("field").into(),
+            "seed note".into(),
+        );
+        let connector = JsStorageConnector::new(
+            &serde_json::Value::Object(config).to_string(),
+            "third".into(),
+        )
+        .expect("construct discovered connector");
+        let driver = BrowserDriverApi::new();
+        driver
+            .mount_workspace("third".into(), "third".into(), &connector)
+            .await
+            .expect("mount discovered provider");
+        let file = || "anymount-note.txt".into();
+        assert_eq!(
+            driver
+                .read_text("third".into(), file())
+                .await
+                .expect("read seed"),
+            "seed note"
+        );
+        driver
+            .write_text("third".into(), file(), "edited".into())
+            .await
+            .expect("save note");
+        assert_eq!(
+            driver
+                .read_text("third".into(), file())
+                .await
+                .expect("read updated note"),
+            "edited"
+        );
+    }
+
+    #[wasm_bindgen_test]
     fn operation_errors_preserve_names_and_messages() {
         let cases = [
             (
                 connect_js_error(StorageAccessError::PermissionDenied),
                 "NotAllowedError",
                 "storage permission denied",
+            ),
+            (
+                read_js_error(ReadFileAtError::NotFound),
+                "NotFoundError",
+                "file not found",
+            ),
+            (
+                read_js_error(ReadFileAtError::PermissionDenied),
+                "NotAllowedError",
+                "permission denied",
+            ),
+            (
+                read_js_error(ReadFileAtError::Authorization(
+                    AuthorizationError::SignInRequired,
+                )),
+                "SignInRequiredError",
+                "sign-in is required",
+            ),
+            (
+                write_js_error(AuthorizationError::SignInRequired.into()),
+                "SignInRequiredError",
+                "sign-in is required",
             ),
             (
                 start_write_file_js_error(StartWriteFileError::NotFound),

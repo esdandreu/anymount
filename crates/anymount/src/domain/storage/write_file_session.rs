@@ -1,3 +1,4 @@
+use crate::domain::AuthorizationError;
 use async_trait::async_trait;
 use futures::io::AsyncWrite;
 
@@ -64,6 +65,8 @@ pub enum WriteFileError {
     Disconnected,
     #[error("storage is unavailable: {message}")]
     Unavailable { message: String },
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
     #[error("storage operation failed: {message}")]
     Failed { message: String },
 }

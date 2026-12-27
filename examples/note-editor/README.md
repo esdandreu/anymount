@@ -1,10 +1,8 @@
 # Browser workspace POC
 
-This static example uses the Rust `Driver` and `Mount` traits through the
-`anymount` WebAssembly adapter. Its browser-facing storage port uses the
-File System Access API for the selected directory. IndexedDB only remembers the
-directory handle; application data stays in `anymount-note.txt` in that
-directory.
+This static example discovers storage kinds from the AnyMount WebAssembly
+package. Each workspace reads and writes its own `anymount-note.txt` through
+the same browser workspace API.
 
 ## Run
 
@@ -15,9 +13,11 @@ mise run examples:note-editor:build
 mise run examples:note-editor:serve
 ```
 
-Open `http://localhost:4173`. Choose a workspace, write a note, and save it.
-Reload the page and load the note from the same directory. The browser can ask
-you to reconnect if permission did not persist.
+Open `http://localhost:4173` and add a workspace. For Local folder, choose a
+directory. For OneDrive, enter your Microsoft application (client) ID, then
+select **Sign in**. Register `http://localhost:4173/` as a single-page
+application redirect URI in that app registration. Use **Active workspace** to
+switch between notes.
 
 Run the adapter tests with:
 
@@ -34,17 +34,10 @@ The browser remains responsible for permission prompts and users can revoke
 access. Directory permission is browser access control, not multi-user
 authorization.
 
-IndexedDB remembers the directory handle for this site on this device. It does
-not share the handle or data between devices. A user may select a folder that is
-already synchronized by another provider, but synchronization is outside this
-POC. There are no app accounts, authentication service, or application backend.
-
-The browser driver does not provide FUSE, Windows Cloud Filter, arbitrary
-filesystem access, cloud-provider access, or encryption. Browser and native
-providers implement the same asynchronous `Storage` interface. Reads are bounded
-ranges; the note editor collects them into a whole file, and writes replace the
-whole file. Parent directories must already exist. Native filesystem mounts
-expose reads only.
+The browser remembers workspace names and public settings on this device.
+IndexedDB remembers Local folder handles. OneDrive credentials are kept in
+memory; reload can require sign-in again. OneDrive writes are limited to
+1 MiB. Notes are not copied between workspaces.
 
 The shared `Driver`, `Mount`, and `Storage` traits allow non-`Send`
 implementations and futures, including single-threaded browser handles. Native

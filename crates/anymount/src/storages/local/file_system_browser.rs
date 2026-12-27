@@ -6,7 +6,7 @@ use super::{
 use crate::domain::{
     ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConfig, StorageConnector, StoragePath, WriteFileError,
+    StorageConfig, StorageConnector, StorageKind, StoragePath, WriteFileError,
     WriteFileSession,
 };
 use async_trait::async_trait;
@@ -293,6 +293,15 @@ impl StorageConfig for BrowserStorageConfig {
         Box::new(BrowserStorageConnector {
             identity: JsValue::from_str(&identity),
         })
+    }
+}
+
+inventory::submit! {
+    StorageKind {
+        kind: "browser",
+        label: "Local folder",
+        needs_directory: true,
+        fields: &[],
     }
 }
 

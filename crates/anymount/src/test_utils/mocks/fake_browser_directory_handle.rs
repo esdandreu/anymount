@@ -8,6 +8,7 @@ impl Default for FakeBrowserDirectoryHandle {
     fn default() -> Self {
         let handle = Function::new_no_args(r#"
         const h = {
+            kind: 'directory', async *values() {},
             chunks: [], writes: 0, reads: 0, closes: 0, aborts: 0,
             committed: null, source: new Uint8Array([0, 1, 2, 3, 4, 5, 6])
         };
@@ -21,7 +22,8 @@ impl Default for FakeBrowserDirectoryHandle {
                     slice: (start, end) => ({ arrayBuffer: async () => {
                         h.reads++;
                         fail(h.rejectRead);
-                        return h.source.slice(start, end).buffer;
+                        const source = h.committed === null ? h.source : Uint8Array.from(h.committed);
+                        return source.slice(start, end).buffer;
                     } })
                 }),
                 createWritable: async () => {

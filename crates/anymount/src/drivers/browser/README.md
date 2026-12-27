@@ -16,6 +16,12 @@ denials disconnect the workspace.
 File writes use streaming sessions. Call `finish` to commit or await `abort`
 to discard staged changes. Dropping a session does not guarantee cleanup.
 
+`JsStorageConnector.storageKinds()` lists discoverable providers in this build
+without opening them. Each entry describes its config tag (`kind`), display
+`label`, required public text `fields`, and whether it `needs_directory`.
+To include a new provider, link its tagged `StorageConfig` implementation in the
+Wasm build and submit a matching `StorageKind` registration.
+
 Create a `JsStorageConnector` with tagged storage JSON, such as
 `{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.
 Pass it to `await driver.mount_workspace(name, path, connector)`. The driver
