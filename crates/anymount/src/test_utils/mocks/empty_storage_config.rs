@@ -1,3 +1,4 @@
+use super::NoOpStorage;
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector,
 };
@@ -15,6 +16,6 @@ impl StorageConfig for EmptyStorageConfig {
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for EmptyStorageConfig {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        Ok(Box::new(super::NoOpStorage))
+        Ok(Box::new(NoOpStorage))
     }
 }

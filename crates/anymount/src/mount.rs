@@ -24,6 +24,7 @@ pub enum MountError {
 
 #[cfg(test)]
 mod tests {
+    use super::mount;
     use std::path::PathBuf;
 
     use crate::domain::{Config, MountConfig};
@@ -39,7 +40,7 @@ mod tests {
             },
         };
 
-        let mount = super::mount(&config).await.expect("mount should succeed");
+        let mount = mount(&config).await.expect("mount should succeed");
 
         assert_eq!(mount.name(), "no-op");
     }

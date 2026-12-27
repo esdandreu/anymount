@@ -69,6 +69,42 @@ jobs:
                   disable_search: true
                   fail_ci_if_error: false
 
+    browser:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install Rust
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-unknown-unknown
+
+            - name: Cache Rust
+              uses: Swatinem/rust-cache@v2
+              with:
+                  key: browser
+
+            - name: Install Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+
+            - uses: taiki-e/install-action@wasm-pack
+
+            - name: Install mise
+              uses: jdx/mise-action@v2
+
+            - name: Install custom lint tooling
+              run: |
+                  rustup toolchain install nightly-2026-08-20 --component rustc-dev --component llvm-tools-preview --target wasm32-unknown-unknown
+                  cargo install --locked --version 6.5.0 cargo-dylint dylint-link
+
+            - name: Lint browser test targets
+              run: mise run lint -- -p anymount --target wasm32-unknown-unknown
+
+            - name: Run Wasm tests in Node
+              run: mise run test:browser
+
     windows:
         runs-on: windows-latest
         steps:

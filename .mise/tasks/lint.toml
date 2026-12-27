@@ -1,8 +1,8 @@
 [lint]
-description = "Run custom Rust lints"
+description = "Run custom Rust lints, including test targets"
 depends = ["lint:build"]
 env = { DYLINT_LIBRARY_PATH = "{{ config_root }}/target/lint-libraries/dylint" }
-run = "cargo dylint --all --no-metadata"
+run = "cargo dylint --all --no-metadata --fail-on-no-libraries -- --tests"
 
 ["lint:test"]
 description = "Test custom Rust lints"

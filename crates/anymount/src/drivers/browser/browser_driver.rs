@@ -269,6 +269,7 @@ impl Mount for BrowserMount {
 
 #[cfg(test)]
 mod tests {
+    use super::{BrowserMount, BrowserWorkspace};
     use crate::domain::{
         Config, DirEntry, Mount, MountConfig, Storage, StorageConfig,
     };
@@ -284,8 +285,8 @@ mod tests {
     use wasm_bindgen::JsValue;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    fn workspace(storage: &FakeStorage) -> super::BrowserWorkspace {
-        super::BrowserWorkspace::new(Rc::new(storage.clone()))
+    fn workspace(storage: &FakeStorage) -> BrowserWorkspace {
+        BrowserWorkspace::new(Rc::new(storage.clone()))
     }
 
     fn connector(storage: &FakeStorage) -> JsStorageConnector {
@@ -353,7 +354,7 @@ mod tests {
     async fn browser_mount_checks_root_access() {
         let storage = FakeStorage::default();
         storage.0.permission.set(Some(false));
-        let mount = super::BrowserMount::new(
+        let mount = BrowserMount::new(
             "workspace".into(),
             "workspace".into(),
             Rc::new(storage.clone()),
@@ -700,7 +701,6 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn browser_keeps_remote_workspace_connected_after_item_denial() {
-        use super::BrowserWorkspace;
         use crate::domain::{ReadDirError, StoragePath};
         use crate::test_utils::mocks::{MockStorage, TestDirEntry};
         use futures::StreamExt;
