@@ -98,11 +98,10 @@ impl<T: StorageConfig> StorageConfigKind for T {
 pub struct StorageRegistration {
     kind: fn() -> &'static str,
     fields: fn() -> Option<&'static [StorageField]>,
-    deserialize:
-        for<'de> fn(
-            &mut dyn erased_serde::Deserializer<'de>,
-        )
-            -> Result<Box<dyn StorageConfig>, erased_serde::Error>,
+    decode: for<'de> fn(
+        &mut dyn erased_serde::Deserializer<'de>,
+    )
+        -> Result<Box<dyn StorageConfig>, erased_serde::Error>,
 }
 
 impl StorageRegistration {
@@ -111,7 +110,7 @@ impl StorageRegistration {
         Self {
             kind: T::kind,
             fields: T::fields,
-            deserialize: |deserializer| {
+            decode: |deserializer| {
                 erased_serde::deserialize::<T>(deserializer)
                     .map(|config| Box::new(config) as Box<dyn StorageConfig>)
             },
@@ -144,9 +143,7 @@ impl Serialize for StorageRegistration {
 
 inventory::collect!(StorageRegistration);
 
-struct ConfigSeed(&'static StorageRegistration);
-
-impl<'de> DeserializeSeed<'de> for ConfigSeed {
+impl<'de> DeserializeSeed<'de> for &StorageRegistration {
     type Value = Box<dyn StorageConfig>;
 
     fn deserialize<D: Deserializer<'de>>(
@@ -154,15 +151,15 @@ impl<'de> DeserializeSeed<'de> for ConfigSeed {
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
         let mut erased = <dyn erased_serde::Deserializer>::erase(deserializer);
-        (self.0.deserialize)(&mut erased).map_err(de::Error::custom)
+        (self.decode)(&mut erased).map_err(de::Error::custom)
     }
 }
 
-struct ConfigSeedFactory;
+struct ConfigVisitor;
 
-impl<'de> SeedFactory<'de, String> for ConfigSeedFactory {
+impl<'de> SeedFactory<'de, String> for ConfigVisitor {
     type Value = Box<dyn StorageConfig>;
-    type Seed = ConfigSeed;
+    type Seed = &'static StorageRegistration;
 
     fn seed<E: de::Error>(self, tag: String) -> Result<Self::Seed, E> {
         let mut matches = inventory::iter::<StorageRegistration>
@@ -176,11 +173,9 @@ impl<'de> SeedFactory<'de, String> for ConfigSeedFactory {
                 "duplicate storage registration {tag}"
             )));
         }
-        Ok(ConfigSeed(entry))
+        Ok(entry)
     }
 }
-
-struct ConfigVisitor;
 
 impl<'de> Visitor<'de> for ConfigVisitor {
     type Value = Box<dyn StorageConfig>;
@@ -196,40 +191,36 @@ impl<'de> Visitor<'de> for ConfigVisitor {
         let first = map
             .next_key::<String>()?
             .ok_or_else(|| <A::Error as de::Error>::missing_field("type"))?;
-        let tagged = internal::Visitor::new(
-            "type",
-            ConfigSeedFactory,
-            PhantomData::<String>,
-        );
+        let buffered =
+            internal::Visitor::new("type", Self, PhantomData::<String>);
         if first != "type" {
-            return tagged.visit_map(ConfigEntries {
+            return buffered.visit_map(ConfigEntries {
                 map,
-                pending: Some(first),
-                reject_tag: false,
+                first_key: Some(first),
+                tag_already_read: false,
             });
         }
 
         let tag = map.next_value::<String>()?;
         let Some(first_setting) = map.next_key::<String>()? else {
-            return tagged.visit_map(MapDeserializer::new(std::iter::once((
-                "type", tag,
-            ))));
+            return buffered.visit_map(MapDeserializer::new(std::iter::once(
+                ("type", tag),
+            )));
         };
         // Keep typed reads intact when the tag comes first.
-        ConfigSeedFactory.seed::<A::Error>(tag)?.deserialize(
-            MapAccessDeserializer::new(ConfigEntries {
+        self.seed::<A::Error>(tag)?
+            .deserialize(MapAccessDeserializer::new(ConfigEntries {
                 map,
-                pending: Some(first_setting),
-                reject_tag: true,
-            }),
-        )
+                first_key: Some(first_setting),
+                tag_already_read: true,
+            }))
     }
 }
 
 struct ConfigEntries<A> {
     map: A,
-    pending: Option<String>,
-    reject_tag: bool,
+    first_key: Option<String>,
+    tag_already_read: bool,
 }
 
 impl<'de, A: MapAccess<'de>> MapAccess<'de> for ConfigEntries<A> {
@@ -239,17 +230,15 @@ impl<'de, A: MapAccess<'de>> MapAccess<'de> for ConfigEntries<A> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, Self::Error> {
-        let key = match self.pending.take() {
+        let key = match self.first_key.take() {
             Some(key) => Some(key),
             None => self.map.next_key::<String>()?,
         };
-        key.map(|key| {
-            if self.reject_tag && key == "type" {
-                return Err(de::Error::duplicate_field("type"));
-            }
-            seed.deserialize(key.into_deserializer())
-        })
-        .transpose()
+        if self.tag_already_read && key.as_deref() == Some("type") {
+            return Err(de::Error::duplicate_field("type"));
+        }
+        key.map(|key| seed.deserialize(key.into_deserializer()))
+            .transpose()
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(
@@ -268,23 +257,12 @@ impl<'de> Deserialize<'de> for Box<dyn StorageConfig> {
     }
 }
 
-struct UntaggedConfig<'a>(&'a dyn StorageConfig);
-
-impl Serialize for UntaggedConfig<'_> {
-    fn serialize<S: Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        erased_serde::serialize(self.0, serializer)
-    }
-}
-
 #[derive(Serialize)]
 struct TaggedConfig<'a> {
     #[serde(rename = "type")]
     tag: &'static str,
     #[serde(flatten)]
-    settings: UntaggedConfig<'a>,
+    settings: &'a dyn erased_serde::Serialize,
 }
 
 impl Serialize for dyn StorageConfig {
@@ -294,7 +272,7 @@ impl Serialize for dyn StorageConfig {
     ) -> Result<S::Ok, S::Error> {
         TaggedConfig {
             tag: self.storage_kind(),
-            settings: UntaggedConfig(self),
+            settings: self,
         }
         .serialize(serializer)
     }
