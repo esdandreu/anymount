@@ -1,12 +1,11 @@
-pub fn parse_local_source(source: &str) -> Option<(&str, Option<&str>)> {
-    fn valid_component(value: &str) -> bool {
-        !value.is_empty()
-            && value != "."
-            && value != ".."
-            && !value.contains('\0')
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParsedPath<'a> {
+    pub root_key: &'a str,
+    pub child_name: Option<&'a str>,
+}
 
-    if let Some(root) = source.strip_prefix("root:") {
+pub fn parse_path(path: &str) -> Option<ParsedPath<'_>> {
+    if let Some(root) = path.strip_prefix("root:") {
         let (root_key, child_name) = root.split_once('/')?;
         let bytes = root_key.as_bytes();
         if bytes.len() != 36
@@ -21,16 +20,19 @@ pub fn parse_local_source(source: &str) -> Option<(&str, Option<&str>)> {
         {
             return None;
         }
-        return Some((root_key, Some(child_name)));
+        return Some(ParsedPath {
+            root_key,
+            child_name: Some(child_name),
+        });
     }
 
-    let bytes = source.as_bytes();
+    let bytes = path.as_bytes();
     let drive = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && matches!(bytes[2], b'/' | b'\\');
-    let unc = source.starts_with("\\\\") || source.starts_with("//");
-    let unix = source.starts_with('/') && !unc;
+    let unc = path.starts_with("\\\\") || path.starts_with("//");
+    let unix = path.starts_with('/') && !unc;
     if !drive && !unc && !unix {
         return None;
     }
@@ -43,10 +45,13 @@ pub fn parse_local_source(source: &str) -> Option<(&str, Option<&str>)> {
     } else {
         1
     };
-    let relative = source[prefix_len..].trim_end_matches(separator);
-    let path = &source[..prefix_len + relative.len()];
+    let relative = path[prefix_len..].trim_end_matches(separator);
+    let path = &path[..prefix_len + relative.len()];
     if relative.is_empty() {
-        return (!unc).then_some((path, None));
+        return (!unc).then_some(ParsedPath {
+            root_key: path,
+            child_name: None,
+        });
     }
 
     let mut parts = relative.split(separator);
@@ -63,29 +68,42 @@ pub fn parse_local_source(source: &str) -> Option<(&str, Option<&str>)> {
         parts.next()?;
         parts.next()?;
         if parts.next().is_none() {
-            return Some((path, None));
+            return Some(ParsedPath {
+                root_key: path,
+                child_name: None,
+            });
         }
     }
 
-    let (parent, child) = path.rsplit_once(separator)?;
-    let parent = if parent.len() < prefix_len {
+    let (parent, child_name) = path.rsplit_once(separator)?;
+    let root_key = if parent.len() < prefix_len {
         &path[..prefix_len]
     } else {
         parent
     };
-    Some((parent, Some(child)))
+    Some(ParsedPath {
+        root_key,
+        child_name: Some(child_name),
+    })
+}
+
+fn valid_component(value: &str) -> bool {
+    !value.is_empty() && value != "." && value != ".." && !value.contains('\0')
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_local_source;
+    use super::{ParsedPath, parse_path};
 
     #[test]
     fn parses_portable_and_cross_platform_absolute_sources() {
         let id = "550e8400-e29b-41d4-a716-446655440000";
         assert_eq!(
-            parse_local_source(&format!("root:{id}/notes")),
-            Some((id, Some("notes")))
+            parse_path(&format!("root:{id}/notes")),
+            Some(ParsedPath {
+                root_key: id,
+                child_name: Some("notes"),
+            })
         );
         for (source, parent, child) in [
             ("/notes", "/", "notes"),
@@ -98,10 +116,22 @@ mod tests {
             (r"\\server\share\notes", r"\\server\share", "notes"),
             ("//server/share/notes", "//server/share", "notes"),
         ] {
-            assert_eq!(parse_local_source(source), Some((parent, Some(child))));
+            assert_eq!(
+                parse_path(source),
+                Some(ParsedPath {
+                    root_key: parent,
+                    child_name: Some(child),
+                })
+            );
         }
         for root in ["/", "C:\\", r"\\server\share"] {
-            assert_eq!(parse_local_source(root), Some((root, None)));
+            assert_eq!(
+                parse_path(root),
+                Some(ParsedPath {
+                    root_key: root,
+                    child_name: None,
+                })
+            );
         }
     }
 
@@ -124,7 +154,7 @@ mod tests {
             "root:550e8400-e29b-41d4-a716-446655440000/a\\b",
             "binding:550e8400-e29b-41d4-a716-446655440000/notes",
         ] {
-            assert_eq!(parse_local_source(source), None, "{source}");
+            assert_eq!(parse_path(source), None, "{source}");
         }
     }
 }

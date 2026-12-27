@@ -1,6 +1,6 @@
 use super::{
     file_system_browser::{call, resolve_child_directory},
-    parse_local_source,
+    parse_path,
 };
 use js_sys::{Array, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
@@ -63,7 +63,7 @@ pub async fn save_directory_handle(
         }
         _ => return Err(invalid_source()),
     };
-    let (key, child) = parse_local_source(&source)
+    let parsed = parse_path(&source)
         .ok_or_else(|| js_error("SetupError", "invalid local source path"))?;
     let parent_handle = Reflect::get(options, &"parentHandle".into())?;
     if !parent_handle.is_object()
@@ -73,7 +73,7 @@ pub async fn save_directory_handle(
     {
         return Err(js_error("SetupError", "expected a directory handle"));
     }
-    if let Some(child) = child {
+    if let Some(child) = parsed.child_name {
         let child_handle =
             resolve_child_directory(&parent_handle, child).await?;
         if !child_handle.is_object()
@@ -85,14 +85,17 @@ pub async fn save_directory_handle(
             ));
         }
     }
-    open_directory_handle(&JsValue::from_str(key), Some(parent_handle))
-        .await
-        .map_err(|_| {
-            js_error(
-                "DirectoryHandleStorageError",
-                "could not save the directory handle in IndexedDB",
-            )
-        })?;
+    open_directory_handle(
+        &JsValue::from_str(parsed.root_key),
+        Some(parent_handle),
+    )
+    .await
+    .map_err(|_| {
+        js_error(
+            "DirectoryHandleStorageError",
+            "could not save the directory handle in IndexedDB",
+        )
+    })?;
     Ok(source)
 }
 
@@ -169,7 +172,7 @@ pub async fn open_directory_handle(
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectoryHandleOptions, open_directory_handle, parse_local_source,
+        DirectoryHandleOptions, open_directory_handle, parse_path,
         save_directory_handle,
     };
     use crate::test_utils::mock_directory_handle_store;
@@ -227,10 +230,9 @@ mod tests {
                 .await
                 .expect("create source");
         assert!(source.starts_with("root:"));
-        let (key, child) =
-            parse_local_source(&source).expect("generated UUIDv4 source");
-        assert_eq!(child, Some("notes"));
-        assert_eq!(handles.get(&key.into()), parent);
+        let parsed = parse_path(&source).expect("generated UUIDv4 source");
+        assert_eq!(parsed.child_name, Some("notes"));
+        assert_eq!(handles.get(&parsed.root_key.into()), parent);
 
         let rebound = save_directory_handle(&options(
             &replacement,
@@ -240,7 +242,7 @@ mod tests {
         .expect("replace handle");
         assert_eq!(rebound, source);
         assert_eq!(handles.size(), 1);
-        assert_eq!(handles.get(&key.into()), replacement);
+        assert_eq!(handles.get(&parsed.root_key.into()), replacement);
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore IndexedDB global");

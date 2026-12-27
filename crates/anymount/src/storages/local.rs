@@ -4,7 +4,7 @@ mod file_system_browser;
 mod file_system_native;
 #[cfg(target_arch = "wasm32")]
 mod open_directory_handle;
-mod parse_local_source;
+mod parse_path;
 #[cfg(target_arch = "wasm32")]
 mod write_session_browser;
 #[cfg(not(target_arch = "wasm32"))]
@@ -14,7 +14,7 @@ mod write_session_native;
 use file_system_browser::{FileSystem, connect_local};
 #[cfg(not(target_arch = "wasm32"))]
 use file_system_native::{FileSystem, connect_local};
-use parse_local_source::parse_local_source;
+use parse_path::parse_path;
 #[cfg(target_arch = "wasm32")]
 use write_session_browser::WriteSession;
 #[cfg(not(target_arch = "wasm32"))]

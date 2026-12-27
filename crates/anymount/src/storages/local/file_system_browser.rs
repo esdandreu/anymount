@@ -1,6 +1,6 @@
 use super::{
     LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession,
-    open_directory_handle::open_directory_handle, parse_local_source,
+    open_directory_handle::open_directory_handle, parse_path,
 };
 
 use crate::domain::{
@@ -285,21 +285,21 @@ impl FileSystem {
 pub async fn connect_local(
     path: &str,
 ) -> Result<Box<dyn Storage>, ConnectStorageError> {
-    let (key, child) = parse_local_source(path).ok_or_else(|| {
-        ConnectStorageError::Failed {
+    let parsed =
+        parse_path(path).ok_or_else(|| ConnectStorageError::Failed {
             kind: "local",
             message: "invalid local source path".into(),
-        }
-    })?;
-    let handle = open_directory_handle(&JsValue::from_str(key), None)
-        .await
-        .map_err(|error| ConnectStorageError::Failed {
-            kind: "local",
-            message: format!(
-                "could not read saved directory handle: {}",
-                js_message(&error)
-            ),
         })?;
+    let handle =
+        open_directory_handle(&JsValue::from_str(parsed.root_key), None)
+            .await
+            .map_err(|error| ConnectStorageError::Failed {
+                kind: "local",
+                message: format!(
+                    "could not read saved directory handle: {}",
+                    js_message(&error)
+                ),
+            })?;
     if handle.is_null() || handle.is_undefined() {
         return Err(ConnectStorageError::MissingInput {
             kind: "local",
@@ -309,7 +309,7 @@ pub async fn connect_local(
     Ok(Box::new(LocalStorage {
         file_system: FileSystem {
             handle,
-            child: child.map(str::to_owned),
+            child: parsed.child_name.map(str::to_owned),
         },
     }))
 }

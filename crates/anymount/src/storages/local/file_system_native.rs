@@ -1,6 +1,5 @@
 use super::{
-    LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession,
-    parse_local_source,
+    LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession, parse_path,
 };
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -36,14 +35,14 @@ fn connect_with_settings(
     path: &str,
     settings: Option<&Path>,
 ) -> Result<Box<dyn Storage>, ConnectStorageError> {
-    let (key, child) = parse_local_source(path)
-        .ok_or_else(|| local_error("invalid local source"))?;
+    let parsed =
+        parse_path(path).ok_or_else(|| local_error("invalid local source"))?;
     let binding = if let Some(settings) = settings {
         match std::fs::read(settings) {
             Ok(data) => {
                 let bindings: std::collections::HashMap<String, PathBuf> =
                     serde_json::from_slice(&data).map_err(local_error)?;
-                bindings.get(key).cloned()
+                bindings.get(parsed.root_key).cloned()
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(local_error(error)),
@@ -56,11 +55,12 @@ fn connect_with_settings(
         Some(_) => {
             return Err(local_error("local binding parent must be absolute"));
         }
-        None if Path::new(key).is_absolute()
+        None if Path::new(parsed.root_key).is_absolute()
             && !(cfg!(unix)
-                && (key.starts_with("\\\\") || key.starts_with("//"))) =>
+                && (parsed.root_key.starts_with("\\\\")
+                    || parsed.root_key.starts_with("//"))) =>
         {
-            PathBuf::from(key)
+            PathBuf::from(parsed.root_key)
         }
         None => {
             return Err(ConnectStorageError::MissingInput {
@@ -71,7 +71,7 @@ fn connect_with_settings(
     };
     let parent = Dir::open_ambient_dir(parent, ambient_authority())
         .map_err(local_error)?;
-    let root = match child {
+    let root = match parsed.child_name {
         Some(child) => {
             if cfg!(windows)
                 && (child.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
