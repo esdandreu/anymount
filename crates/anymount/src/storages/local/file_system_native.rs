@@ -1,17 +1,95 @@
-use super::{LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession};
-use std::path::PathBuf;
+use super::{
+    LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession,
+    parse_local_source,
+};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
 use crate::domain::{
-    DirEntry, ReadDirError, ReadFileAtError, StartWriteFileError, StoragePath,
-    WriteFileSession,
+    ConnectStorageError, DirEntry, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StoragePath, WriteFileSession,
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
 const DEFAULT_LOCAL_CHUNK_SIZE: usize = 65536;
+
+fn local_error(message: impl std::fmt::Display) -> ConnectStorageError {
+    ConnectStorageError::Failed {
+        kind: "local",
+        message: message.to_string(),
+    }
+}
+
+pub async fn connect_local(
+    path: &str,
+) -> Result<Box<dyn Storage>, ConnectStorageError> {
+    let settings = dirs::config_local_dir()
+        .map(|dir| dir.join("anymount").join("local").join("bindings.json"));
+    connect_with_settings(path, settings.as_deref())
+}
+
+fn connect_with_settings(
+    path: &str,
+    settings: Option<&Path>,
+) -> Result<Box<dyn Storage>, ConnectStorageError> {
+    let (key, child) = parse_local_source(path)
+        .ok_or_else(|| local_error("invalid local source"))?;
+    let binding = if let Some(settings) = settings {
+        match std::fs::read(settings) {
+            Ok(data) => {
+                let bindings: std::collections::HashMap<String, PathBuf> =
+                    serde_json::from_slice(&data).map_err(local_error)?;
+                bindings.get(key).cloned()
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(local_error(error)),
+        }
+    } else {
+        None
+    };
+    let parent = match binding {
+        Some(parent) if parent.is_absolute() => parent,
+        Some(_) => {
+            return Err(local_error("local binding parent must be absolute"));
+        }
+        None if !path.starts_with("binding:")
+            && Path::new(key).is_absolute()
+            && !(cfg!(unix)
+                && (key.starts_with("\\\\") || key.starts_with("//"))) =>
+        {
+            PathBuf::from(key)
+        }
+        None => {
+            return Err(ConnectStorageError::MissingInput {
+                kind: "local",
+                input: "parent directory binding",
+            });
+        }
+    };
+    let parent = Dir::open_ambient_dir(parent, ambient_authority())
+        .map_err(local_error)?;
+    let root = match child {
+        Some(child) => {
+            if cfg!(windows)
+                && (child.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+                    || child.ends_with(['.', ' ']))
+            {
+                return Err(local_error("invalid child name for Windows"));
+            }
+            parent.open_dir(child).map_err(local_error)?
+        }
+        None => parent,
+    };
+    Ok(Box::new(LocalStorage {
+        file_system: FileSystem {
+            root: Ok(std::sync::Arc::new(root)),
+            chunk_size: DEFAULT_LOCAL_CHUNK_SIZE,
+        },
+    }))
+}
 
 #[derive(Clone)]
 pub struct FileSystem {
@@ -223,6 +301,110 @@ mod tests {
     fn storage_path(value: impl Into<PathBuf>) -> StoragePath {
         StoragePath::try_from(value.into())
             .expect("test storage path should be valid")
+    }
+
+    #[test]
+    fn local_config_round_trips() {
+        let dir = TempDir::new().expect("temporary directory");
+        let child = dir.path().join("notes");
+        std::fs::create_dir(&child).expect("create child");
+        let config: Box<dyn crate::domain::StorageConfig> =
+            serde_json::from_value(
+                serde_json::json!({"type": "local", "path": child}),
+            )
+            .expect("deserialize local config");
+        let serialized =
+            serde_json::to_value(&config).expect("serialize local config");
+        assert_eq!(serialized["type"], "local");
+        let restored: Box<dyn crate::domain::StorageConfig> =
+            serde_json::from_value(serialized.clone())
+                .expect("restore local config");
+        assert_eq!(
+            serde_json::to_value(restored).expect("serialize restored config"),
+            serialized
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_child_cannot_escape_through_symlink() {
+        let dir = TempDir::new().expect("temporary directory");
+        let parent = dir.path().join("parent");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&parent).expect("create parent");
+        std::fs::create_dir(&outside).expect("create outside directory");
+        std::os::unix::fs::symlink(&outside, parent.join("notes"))
+            .expect("create symlink");
+        let source = parent.join("notes");
+        assert!(
+            connect_with_settings(source.to_str().expect("UTF-8 path"), None)
+                .is_err()
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_bindings_resolve_child_and_reject_missing_inputs() {
+        let dir = TempDir::new().expect("temporary directory");
+        let parent = dir.path().join("parent");
+        std::fs::create_dir_all(parent.join("notes")).expect("create child");
+        std::fs::write(parent.join("notes").join("example"), b"content")
+            .expect("write file");
+        let settings = dir.path().join("bindings.json");
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let source = format!("binding:{id}/notes");
+        assert!(matches!(
+            connect_with_settings(&source, Some(&settings)),
+            Err(ConnectStorageError::MissingInput { .. })
+        ));
+        std::fs::write(
+            &settings,
+            serde_json::to_vec(
+                &serde_json::json!({(id): &parent, "/foreign": &parent}),
+            )
+            .expect("json"),
+        )
+        .expect("write bindings");
+        let storage = connect_with_settings(&source, Some(&settings))
+            .expect("connect bound child");
+        let entries = storage
+            .read_dir(StoragePath::root())
+            .await
+            .expect("read child");
+        let entries: Vec<_> = futures::TryStreamExt::try_collect(entries)
+            .await
+            .expect("entries");
+        assert!(entries.iter().any(|entry| entry.file_name() == "example"));
+        assert!(
+            connect_with_settings(
+                &format!("binding:{id}/missing"),
+                Some(&settings)
+            )
+            .is_err()
+        );
+        assert!(
+            connect_with_settings(&format!("binding:{id}/.."), Some(&settings))
+                .is_err()
+        );
+        assert!(
+            connect_with_settings("relative/notes", Some(&settings)).is_err()
+        );
+        assert!(
+            connect_with_settings("/foreign/notes", Some(&settings)).is_ok()
+        );
+        assert!(connect_with_settings(&source, Some(&settings)).is_ok());
+
+        let absolute = parent.join("notes");
+        let absolute = absolute.to_str().expect("UTF-8 path");
+        assert!(connect_with_settings(absolute, None).is_ok());
+        assert!(
+            connect_with_settings(
+                parent.join("missing").to_str().expect("UTF-8 path"),
+                None
+            )
+            .is_err()
+        );
+        std::fs::write(&settings, b"{").expect("write invalid settings");
+        assert!(connect_with_settings(absolute, Some(&settings)).is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]

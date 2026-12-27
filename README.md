@@ -38,6 +38,23 @@ directory.
 mise run anymount -- connect demo
 ```
 
+Local storage uses `type = "local"` and a source `path` distinct from the mount
+path. The source can be an absolute directory path or
+`binding:<uuid-v4>/<directory-name>`. For a portable binding, create
+`anymount/local/bindings.json` under the per-device configuration directory
+(`%LOCALAPPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux,
+`~/Library/Application Support` on macOS). Map the UUID to an absolute parent
+directory, for example:
+
+```json
+{"123e4567-e89b-42d3-a456-426614174000": "/home/me"}
+```
+
+The child directory must already exist under that parent. An absolute source
+normally uses the native filesystem directly; its parent path can also be
+mapped to another absolute parent in the same file. Remapping a parent changes
+the location for every source that uses that key.
+
 Build the release binary (`target/release/anymount-cli`):
 
 ```bash

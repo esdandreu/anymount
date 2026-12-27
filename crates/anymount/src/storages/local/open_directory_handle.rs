@@ -1,3 +1,4 @@
+use super::{file_system_browser::resolve_child_directory, parse_local_source};
 use js_sys::{Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
@@ -6,29 +7,37 @@ use web_sys::{IdbDatabase, IdbFactory, IdbTransactionMode};
 const DATABASE: &str = "anymount-browser";
 const STORE: &str = "directory-handles";
 
-/// Saves a browser directory handle under a storage configuration identity.
+/// Saves a parent directory handle for a local source.
 ///
 /// # Errors
 ///
-/// Returns an error if the identity or handle is invalid or persistence fails.
+/// Returns an error if the source, directory, or child is invalid or cannot
+/// be accessed, or if persistence fails.
 #[wasm_bindgen]
 pub async fn remember_directory_handle(
-    identity: &str,
+    path: &str,
     handle: JsValue,
 ) -> Result<(), JsValue> {
-    if identity.is_empty() || identity.len() > 256 {
-        return Err(js_error(
-            "SetupError",
-            "invalid storage configuration identity",
-        ));
-    }
+    let (key, child) = parse_local_source(path)
+        .ok_or_else(|| js_error("SetupError", "invalid local source path"))?;
     if !handle.is_object()
         || Reflect::get(&handle, &"kind".into())? != "directory"
-        || !Reflect::get(&handle, &"values".into())?.is_function()
+        || !Reflect::get(&handle, &"getDirectoryHandle".into())?.is_function()
     {
         return Err(js_error("SetupError", "expected a directory handle"));
     }
-    open_directory_handle(&JsValue::from_str(identity), Some(handle))
+    if let Some(child) = child {
+        let child_handle = resolve_child_directory(&handle, child).await?;
+        if !child_handle.is_object()
+            || Reflect::get(&child_handle, &"kind".into())? != "directory"
+        {
+            return Err(js_error(
+                "SetupError",
+                "expected a child directory handle",
+            ));
+        }
+    }
+    open_directory_handle(&JsValue::from_str(key), Some(handle))
         .await
         .map_err(|_| {
             js_error(
@@ -120,27 +129,73 @@ mod tests {
     #[wasm_bindgen_test]
     async fn saves_only_valid_handles_and_propagates_transaction_aborts() {
         let (restore, _) = mock_directory_handle_store();
-        let directory =
-            Function::new_no_args("return { kind: 'directory', values() {} }")
-                .call0(&JsValue::UNDEFINED)
-                .expect("directory handle");
+        let directory = Function::new_no_args(
+            "return { kind: 'directory', async getDirectoryHandle(name) { if (name !== 'child') throw new Error('missing'); return { kind: 'directory' }; } }",
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("directory handle");
 
-        remember_directory_handle("workspace", directory.clone())
+        remember_directory_handle("/workspace/child", directory.clone())
             .await
             .expect("save selected directory");
         let invalid =
-            remember_directory_handle("workspace", Object::new().into())
+            remember_directory_handle("/workspace/child", Object::new().into())
                 .await
                 .expect_err("invalid replacement");
         assert_eq!(invalid.unchecked_into::<Error>().name(), "SetupError");
         assert_eq!(
-            open_directory_handle(&"workspace".into(), None)
+            open_directory_handle(&"/workspace".into(), None)
                 .await
                 .expect("read saved directory"),
             directory
         );
 
-        let aborted = remember_directory_handle("aborted", directory)
+        let wrong_parent = Function::new_no_args(
+            "return { kind: 'directory', async getDirectoryHandle() { throw new Error('missing'); } }",
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("wrong parent");
+        assert!(
+            remember_directory_handle("/workspace/child", wrong_parent)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            open_directory_handle(&"/workspace".into(), None)
+                .await
+                .expect("read unchanged directory"),
+            directory
+        );
+        let file_child = Function::new_no_args(
+            "return { kind: 'directory', async getDirectoryHandle() { return { kind: 'file' }; } }",
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("file child");
+        assert!(
+            remember_directory_handle("/workspace/child", file_child)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            open_directory_handle(&"/workspace".into(), None)
+                .await
+                .expect("read unchanged directory"),
+            directory
+        );
+        let uuid = "123e4567-e89b-42d3-a456-426614174000";
+        remember_directory_handle(
+            &format!("binding:{uuid}/child"),
+            directory.clone(),
+        )
+        .await
+        .expect("save UUID binding");
+        assert_eq!(
+            open_directory_handle(&uuid.into(), None)
+                .await
+                .expect("read UUID binding"),
+            directory
+        );
+        let aborted = remember_directory_handle("/aborted/child", directory)
             .await
             .expect_err("transaction aborted");
         assert_eq!(
@@ -148,7 +203,7 @@ mod tests {
             "DirectoryHandleStorageError"
         );
         assert!(
-            open_directory_handle(&"aborted".into(), None)
+            open_directory_handle(&"/aborted".into(), None)
                 .await
                 .expect("read aborted selection")
                 .is_undefined()
