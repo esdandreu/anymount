@@ -60,7 +60,7 @@ test("selection binds a direct child and reuses the source on rebind", async (t)
   const bindings = new Map();
   const remember = async (path, directory) => bindings.set(path, directory);
   const source = await bindWorkspace(await selectParentDirectory(), remember);
-  assert.equal(source, `binding:${id}/notes`);
+  assert.equal(source, `root:${id}/notes`);
   assert.equal(bindings.get(source), parent);
   await bindWorkspace(await selectParentDirectory(), remember, source);
   assert.equal(bindings.get(source), replacement);
@@ -85,7 +85,7 @@ test("canceling, choosing a non-child, or losing permission leaves the binding u
     if (canceled) throw new DOMException("Canceled", "AbortError");
     return child;
   });
-  const source = "binding:123e4567-e89b-42d3-a456-426614174000/notes";
+  const source = "root:123e4567-e89b-42d3-a456-426614174000/notes";
   const original = {};
   const bindings = new Map([[source, original]]);
   const remember = async (path, directory) => bindings.set(path, directory);

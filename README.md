@@ -40,7 +40,7 @@ mise run anymount -- connect demo
 
 Local storage uses `type = "local"` and a source `path` distinct from the mount
 path. The source can be an absolute directory path or
-`binding:<uuid-v4>/<directory-name>`. For a portable binding, create
+`root:<uuid-v4>/<directory-name>`. For a portable binding, create
 `anymount/local/bindings.json` under the per-device configuration directory
 (`%LOCALAPPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` on Linux,
 `~/Library/Application Support` on macOS). Map the UUID to an absolute parent

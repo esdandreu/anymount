@@ -55,8 +55,7 @@ fn connect_with_settings(
         Some(_) => {
             return Err(local_error("local binding parent must be absolute"));
         }
-        None if !path.starts_with("binding:")
-            && Path::new(key).is_absolute()
+        None if Path::new(key).is_absolute()
             && !(cfg!(unix)
                 && (key.starts_with("\\\\") || key.starts_with("//"))) =>
         {
@@ -351,7 +350,7 @@ mod tests {
             .expect("write file");
         let settings = dir.path().join("bindings.json");
         let id = "550e8400-e29b-41d4-a716-446655440000";
-        let source = format!("binding:{id}/notes");
+        let source = format!("root:{id}/notes");
         assert!(matches!(
             connect_with_settings(&source, Some(&settings)),
             Err(ConnectStorageError::MissingInput { .. })
@@ -376,13 +375,13 @@ mod tests {
         assert!(entries.iter().any(|entry| entry.file_name() == "example"));
         assert!(
             connect_with_settings(
-                &format!("binding:{id}/missing"),
+                &format!("root:{id}/missing"),
                 Some(&settings)
             )
             .is_err()
         );
         assert!(
-            connect_with_settings(&format!("binding:{id}/.."), Some(&settings))
+            connect_with_settings(&format!("root:{id}/.."), Some(&settings))
                 .is_err()
         );
         assert!(

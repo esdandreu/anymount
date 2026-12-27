@@ -32,7 +32,7 @@ or replacement. If callback cleanup fails, start sign-in again. The grant
 remains in memory, so reloading after completion can require sign-in again.
 Start a fresh connector before signing in again after its credentials change.
 
-For `{"type":"local","path":"binding:<uuid-v4>/<directory-name>"}`, pick
+For `{"type":"local","path":"root:<uuid-v4>/<directory-name>"}`, pick
 a parent directory from a user gesture and call
 `await remember_directory_handle(path, parentHandle)`. Generate the UUID once
 with `crypto.randomUUID()`. The child must exist under the selected parent.

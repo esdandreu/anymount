@@ -21,7 +21,7 @@ export async function bindWorkspace(parent, rememberDirectory, source) {
     if (!relative || relative.length !== 1 || relative[0] !== child.name) {
       throw new Error("Choose a direct child of the selected parent directory.");
     }
-    nextSource = `binding:${globalThis.crypto.randomUUID()}/${child.name}`;
+    nextSource = `root:${globalThis.crypto.randomUUID()}/${child.name}`;
   }
   if ((await parent.queryPermission(options)) !== "granted") {
     throw new Error("Workspace permission is needed.");

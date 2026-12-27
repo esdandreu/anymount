@@ -36,7 +36,7 @@ fn parse_local_source(path: &str) -> Option<(&str, Option<&str>)> {
             && !value.contains('\0')
     }
 
-    if let Some(source) = path.strip_prefix("binding:") {
+    if let Some(source) = path.strip_prefix("root:") {
         let (key, child) = source.split_once('/')?;
         let bytes = key.as_bytes();
         if bytes.len() != 36
@@ -233,7 +233,7 @@ mod tests {
     fn parses_portable_and_cross_platform_absolute_sources() {
         let id = "550e8400-e29b-41d4-a716-446655440000";
         assert_eq!(
-            parse_local_source(&format!("binding:{id}/notes")),
+            parse_local_source(&format!("root:{id}/notes")),
             Some((id, Some("notes")))
         );
         for (source, parent, child) in [
@@ -267,10 +267,11 @@ mod tests {
             r"\\server",
             r"\\?\C:\notes",
             r"C:\parent\name:stream",
-            "binding:550e8400-e29b-11d4-a716-446655440000/notes",
-            "binding:550e8400-e29b-41d4-c716-446655440000/notes",
-            "binding:550e8400-e29b-41d4-a716-446655440000/..",
-            "binding:550e8400-e29b-41d4-a716-446655440000/a\\b",
+            "root:550e8400-e29b-11d4-a716-446655440000/notes",
+            "root:550e8400-e29b-41d4-c716-446655440000/notes",
+            "root:550e8400-e29b-41d4-a716-446655440000/..",
+            "root:550e8400-e29b-41d4-a716-446655440000/a\\b",
+            "binding:550e8400-e29b-41d4-a716-446655440000/notes",
         ] {
             assert_eq!(parse_local_source(source), None, "{source}");
         }

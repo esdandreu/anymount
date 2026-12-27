@@ -562,7 +562,7 @@ mod tests {
         assert_eq!(requests.length(), 3);
 
         let (restore_directory_store, handles) = mock_directory_handle_store();
-        let browser_config = r#"{"type":"local","path":"binding:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
+        let browser_config = r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
@@ -659,7 +659,7 @@ mod tests {
         assert_eq!(
             error_name(
                 JsStorageConnector::new(
-                    r#"{"type":"local","path":"binding:123e4567-e89b-42d3-a456-426614174001/folder"}"#,
+                    r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174001/folder"}"#,
                     "local".into(),
                 )
                 .expect("other source")

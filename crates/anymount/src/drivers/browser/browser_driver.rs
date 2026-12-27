@@ -310,7 +310,7 @@ mod tests {
     #[wasm_bindgen_test]
     fn shared_read_helpers_are_available() {
         let config: Box<dyn StorageConfig> = serde_json::from_str(
-            r#"{"type":"local","path":"binding:123e4567-e89b-42d3-a456-426614174000/folder"}"#,
+            r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#,
         )
         .expect("local storage configuration is registered");
         let _ = config;
