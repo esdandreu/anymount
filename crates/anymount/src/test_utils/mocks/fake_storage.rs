@@ -25,19 +25,15 @@ struct FakeStorageConfig {
 inventory::submit! { StorageRegistration::new::<FakeStorageConfig>() }
 
 impl StorageConfig for FakeStorageConfig {
-    fn tag() -> &'static str {
+    fn kind() -> &'static str {
         "test-memory"
     }
 
-    fn label() -> Option<&'static str> {
-        Some("Test memory")
-    }
-
-    fn fields() -> &'static [StorageField] {
-        &[StorageField::Text {
+    fn fields() -> Option<&'static [StorageField]> {
+        Some(&[StorageField::Text {
             key: "note",
             label: "Initial note",
-        }]
+        }])
     }
 
     fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {

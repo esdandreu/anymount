@@ -86,8 +86,7 @@ function renderFields() {
 }
 
 function addWorkspaceOption(record) {
-  const kind = kinds.get(record.config.type);
-  workspace.add(new Option(`${record.name} — ${kind?.label ?? record.config.type}`, record.id));
+  workspace.add(new Option(`${record.name} — ${record.config.type}`, record.id));
 }
 
 async function loadNote(draft) {
@@ -200,7 +199,7 @@ await run(async () => {
   for (const kind of JsStorageConnector.storageKinds()) {
     kinds.set(kind.kind, kind);
     const needsSupport = directoryField(kind) && !supportsDirectory();
-    const option = new Option(needsSupport ? `${kind.label} (unavailable)` : kind.label, kind.kind);
+    const option = new Option(needsSupport ? `${kind.kind} (unavailable)` : kind.kind, kind.kind);
     option.disabled = needsSupport;
     kindInput.add(option);
   }

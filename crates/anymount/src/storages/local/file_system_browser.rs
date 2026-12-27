@@ -285,20 +285,12 @@ struct BrowserStorageConfig;
 inventory::submit! { StorageRegistration::new::<BrowserStorageConfig>() }
 
 impl StorageConfig for BrowserStorageConfig {
-    fn tag() -> &'static str {
+    fn kind() -> &'static str {
         "browser"
     }
 
-    fn label() -> Option<&'static str> {
-        Some("Local folder")
-    }
-
-    fn fields() -> &'static [StorageField] {
-        &[StorageField::Directory { label: "Folder" }]
-    }
-
-    fn kind(&self) -> &'static str {
-        Self::tag()
+    fn fields() -> Option<&'static [StorageField]> {
+        Some(&[StorageField::Directory { label: "Folder" }])
     }
 
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
@@ -318,7 +310,7 @@ impl StorageConnector for BrowserStorageConnector {
         let directory = open_directory_handle(&self.identity, None)
             .await
             .map_err(|error| ConnectStorageError::Failed {
-                kind: "browser",
+                kind: BrowserStorageConfig::kind(),
                 message: format!(
                     "could not read saved directory handle: {}",
                     js_message(&error)
@@ -326,7 +318,7 @@ impl StorageConnector for BrowserStorageConnector {
             })?;
         if directory.is_null() || directory.is_undefined() {
             return Err(ConnectStorageError::MissingInput {
-                kind: "browser",
+                kind: BrowserStorageConfig::kind(),
                 input: "directory handle",
             });
         }

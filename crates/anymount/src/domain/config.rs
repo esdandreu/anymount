@@ -46,27 +46,21 @@ pub enum StorageField {
 /// Serialize settings as a map, or use a unit struct for providers with no
 /// settings. The registry adds the reserved `type` field.
 pub trait StorageConfig:
-    StorageConfigTag + erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
+    StorageConfigKind + erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
 {
-    /// Returns the tag used by saved configurations and discovery.
-    fn tag() -> &'static str
+    /// Returns the stable kind stored as `type` and used for discovery.
+    fn kind() -> &'static str
     where
         Self: Sized;
 
-    /// Returns the public setup label, or `None` to omit the provider.
-    fn label() -> Option<&'static str>
+    /// Returns the public setup fields, or `None` to omit this provider.
+    ///
+    /// `Some(&[])` advertises a provider that needs no setup inputs.
+    fn fields() -> Option<&'static [StorageField]>
     where
         Self: Sized,
     {
         None
-    }
-
-    /// Lists the public inputs required for setup.
-    fn fields() -> &'static [StorageField]
-    where
-        Self: Sized,
-    {
-        &[]
     }
 
     /// Creates a local connector for the host's stable record identity.
@@ -82,31 +76,28 @@ pub trait StorageConfig:
     fn start_authorization(
         self: Box<Self>,
     ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
-        Err(AuthStorageError::NotImplemented { kind: self.kind() })
-    }
-
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
+        Err(AuthStorageError::NotImplemented {
+            kind: self.storage_kind(),
+        })
     }
 }
 
 #[doc(hidden)]
-pub trait StorageConfigTag {
-    fn storage_tag(&self) -> &'static str;
+pub trait StorageConfigKind {
+    fn storage_kind(&self) -> &'static str;
 }
 
-impl<T: StorageConfig> StorageConfigTag for T {
-    fn storage_tag(&self) -> &'static str {
-        T::tag()
+impl<T: StorageConfig> StorageConfigKind for T {
+    fn storage_kind(&self) -> &'static str {
+        T::kind()
     }
 }
 
 /// Links a concrete config to discovery and tagged deserialization.
 #[derive(Debug)]
 pub struct StorageRegistration {
-    tag: fn() -> &'static str,
-    label: fn() -> Option<&'static str>,
-    fields: fn() -> &'static [StorageField],
+    kind: fn() -> &'static str,
+    fields: fn() -> Option<&'static [StorageField]>,
     deserialize:
         for<'de> fn(
             &mut dyn erased_serde::Deserializer<'de>,
@@ -118,8 +109,7 @@ impl StorageRegistration {
     /// Creates a registration to submit through `inventory`.
     pub const fn new<T: StorageConfig + DeserializeOwned + 'static>() -> Self {
         Self {
-            tag: T::tag,
-            label: T::label,
+            kind: T::kind,
             fields: T::fields,
             deserialize: |deserializer| {
                 erased_serde::deserialize::<T>(deserializer)
@@ -128,14 +118,14 @@ impl StorageRegistration {
         }
     }
 
-    /// Returns the tag used to decode this config.
-    pub fn tag(&self) -> &'static str {
-        (self.tag)()
+    /// Returns the kind used to decode this config.
+    pub fn kind(&self) -> &'static str {
+        (self.kind)()
     }
 
-    /// Reports whether the provider supplies public setup metadata.
-    pub fn discoverable(&self) -> bool {
-        (self.label)().is_some()
+    /// Returns the provider's public setup schema, if any.
+    pub fn fields(&self) -> Option<&'static [StorageField]> {
+        (self.fields)()
     }
 }
 
@@ -145,10 +135,9 @@ impl Serialize for StorageRegistration {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let mut state =
-            serializer.serialize_struct("StorageRegistration", 3)?;
-        state.serialize_field("kind", &(self.tag)())?;
-        state.serialize_field("label", &(self.label)())?;
-        state.serialize_field("fields", &(self.fields)())?;
+            serializer.serialize_struct("StorageRegistration", 2)?;
+        state.serialize_field("kind", &self.kind())?;
+        state.serialize_field("fields", &self.fields())?;
         state.end()
     }
 }
@@ -178,7 +167,7 @@ impl<'de> SeedFactory<'de, String> for ConfigSeedFactory {
     fn seed<E: de::Error>(self, tag: String) -> Result<Self::Seed, E> {
         let mut matches = inventory::iter::<StorageRegistration>
             .into_iter()
-            .filter(|entry| entry.tag() == tag);
+            .filter(|entry| entry.kind() == tag);
         let entry = matches.next().ok_or_else(|| {
             E::custom(format_args!("unknown storage type {tag}"))
         })?;
@@ -304,7 +293,7 @@ impl Serialize for dyn StorageConfig {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         TaggedConfig {
-            tag: self.storage_tag(),
+            tag: self.storage_kind(),
             settings: UntaggedConfig(self),
         }
         .serialize(serializer)
@@ -324,20 +313,20 @@ mod tests {
     fn discovery_uses_the_registered_config() {
         let registration = inventory::iter::<StorageRegistration>
             .into_iter()
-            .find(|entry| entry.tag() == "test-memory")
+            .find(|entry| entry.kind() == "test-memory")
             .expect("test provider registered");
         assert_eq!(
             serde_json::to_value(registration).expect("serialize provider"),
             serde_json::json!({
                 "kind": "test-memory",
-                "label": "Test memory",
                 "fields": [{"type": "text", "key": "note", "label": "Initial note"}],
             }),
         );
         let input =
-            format!(r#"{{"note":"hello","type":"{}"}}"#, registration.tag());
+            format!(r#"{{"note":"hello","type":"{}"}}"#, registration.kind());
         let config: Box<dyn StorageConfig> = serde_json::from_str(&input)
             .expect("deserialize discovered provider");
+        assert_eq!(config.storage_kind(), "test-memory");
         assert_eq!(
             serde_json::to_value(config).expect("serialize config"),
             serde_json::json!({"note": "hello", "type": "test-memory"}),
@@ -370,7 +359,7 @@ mod tests {
 
         assert!(matches!(
             config.start_authorization(),
-            Err(AuthStorageError::NotImplemented { .. })
+            Err(AuthStorageError::NotImplemented { kind: "empty" })
         ));
     }
 
@@ -394,7 +383,8 @@ mod tests {
         let connector = cloned.create_connector("fixture".to_owned());
         assert!(matches!(
             connector.connect().await,
-            Err(ConnectStorageError::Failed { message, .. }) if message == "configured failure"
+            Err(ConnectStorageError::Failed { kind: "cannot-connect", message })
+                if message == "configured failure"
         ));
     }
 }

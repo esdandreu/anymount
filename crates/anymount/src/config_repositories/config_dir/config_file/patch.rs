@@ -828,10 +828,7 @@ driver:
                 repository.find("demo").expect("read replaced settings");
             assert_eq!(config.mount.name, "demo");
             assert_eq!(config.mount.path, std::path::Path::new("/mnt/demo"));
-            assert_eq!(
-                config.mount.storage.kind(),
-                std::any::type_name::<EmptyStorageConfig>()
-            );
+            assert_eq!(config.mount.storage.storage_kind(), "empty");
             assert_eq!(
                 config.driver.expect("configured driver").kind(),
                 std::any::type_name::<NoOpDriverConfig>()

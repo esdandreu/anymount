@@ -13,9 +13,9 @@ mise run examples:note-editor:build
 mise run examples:note-editor:serve
 ```
 
-Open `http://localhost:4173` and add a workspace. For Local folder, choose a
-directory. For OneDrive, enter your Microsoft application (client) ID, then
-select **Sign in**. Register `http://localhost:4173/` as a single-page
+Open `http://localhost:4173` and add a workspace. For `browser`, choose a
+local directory. For `onedrive`, enter your Microsoft application (client) ID,
+then select **Sign in**. Register `http://localhost:4173/` as a single-page
 application redirect URI in that app registration. Use **Active workspace** to
 switch between notes.
 

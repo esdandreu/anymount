@@ -311,21 +311,24 @@ mod tests {
                 .expect("storage catalog");
         assert!(catalog.iter().map(|row| row["kind"].as_str()).eq([
             Some("browser"),
+            Some("empty"),
             Some("onedrive"),
             Some("test-memory"),
         ]));
         let kind = catalog
             .iter()
-            .find(|row| row["label"] == "Test memory")
-            .expect("discover third kind");
+            .find(|row| row["kind"] == "test-memory")
+            .expect("discover test provider");
         assert!(catalog.contains(&serde_json::json!({
             "kind": "browser",
-            "label": "Local folder",
             "fields": [{"type": "directory", "label": "Folder"}]
         })));
         assert!(catalog.contains(&serde_json::json!({
+            "kind": "empty",
+            "fields": []
+        })));
+        assert!(catalog.contains(&serde_json::json!({
             "kind": "onedrive",
-            "label": "OneDrive",
             "fields": [{
                 "type": "text",
                 "key": "client_id",

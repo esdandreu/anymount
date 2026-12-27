@@ -109,11 +109,12 @@ impl OneDriveConfig {
     }
 }
 fn connect_error(error: AuthorizationError) -> ConnectStorageError {
+    let kind = OneDriveConfig::kind();
     if error == AuthorizationError::SignInRequired {
-        ConnectStorageError::NotAuthenticated { kind: "onedrive" }
+        ConnectStorageError::NotAuthenticated { kind }
     } else {
         ConnectStorageError::Failed {
-            kind: "onedrive",
+            kind,
             message: error.to_string(),
         }
     }
@@ -121,19 +122,15 @@ fn connect_error(error: AuthorizationError) -> ConnectStorageError {
 inventory::submit! { StorageRegistration::new::<OneDriveConfig>() }
 
 impl StorageConfig for OneDriveConfig {
-    fn tag() -> &'static str {
+    fn kind() -> &'static str {
         "onedrive"
     }
 
-    fn label() -> Option<&'static str> {
-        Some("OneDrive")
-    }
-
-    fn fields() -> &'static [StorageField] {
-        &[StorageField::Text {
+    fn fields() -> Option<&'static [StorageField]> {
+        Some(&[StorageField::Text {
             key: "client_id",
             label: "Microsoft application (client) ID",
-        }]
+        }])
     }
 
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
@@ -172,10 +169,10 @@ mod tests {
     fn discovered_configuration_round_trips_native_formats() {
         let kind = inventory::iter::<StorageRegistration>
             .into_iter()
-            .find(|kind| kind.tag() == "onedrive")
+            .find(|entry| entry.kind() == "onedrive")
             .expect("discover OneDrive");
         let config: Box<dyn StorageConfig> = serde_json::from_value(json!({
-            "type": kind.tag(),
+            "type": kind.kind(),
             "client_id": "test-client",
         }))
         .expect("deserialize discovered type");

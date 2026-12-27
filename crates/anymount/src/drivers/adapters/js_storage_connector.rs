@@ -29,7 +29,7 @@ impl fmt::Debug for JsStorageConnector {
 impl JsStorageConnector {
     /// Lists the storage kinds registered for discovery in this build.
     ///
-    /// Entries include the config tag, label, and typed public setup fields.
+    /// Entries include the config kind and typed public setup fields.
     /// No provider is contacted.
     ///
     /// # Errors
@@ -39,16 +39,17 @@ impl JsStorageConnector {
     pub fn storage_kinds() -> Result<JsValue, JsValue> {
         let mut kinds: Vec<_> =
             inventory::iter::<StorageRegistration>.into_iter().collect();
-        kinds.sort_unstable_by_key(|kind| kind.tag());
-        if let Some(pair) =
-            kinds.windows(2).find(|pair| pair[0].tag() == pair[1].tag())
+        kinds.sort_unstable_by_key(|entry| entry.kind());
+        if let Some(pair) = kinds
+            .windows(2)
+            .find(|pair| pair[0].kind() == pair[1].kind())
         {
             return Err(js_error(
                 "SetupError",
-                &format!("duplicate storage registration {}", pair[0].tag()),
+                &format!("duplicate storage registration {}", pair[0].kind()),
             ));
         }
-        kinds.retain(|kind| kind.discoverable());
+        kinds.retain(|entry| entry.fields().is_some());
         let json = serde_json::to_string(&kinds)
             .map_err(|error| js_error("SetupError", &error.to_string()))?;
         js_sys::JSON::parse(&json)

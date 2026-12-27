@@ -17,14 +17,14 @@ File writes use streaming sessions. Call `finish` to commit or await `abort`
 to discard staged changes. Dropping a session does not guarantee cleanup.
 
 `JsStorageConnector.storageKinds()` lists discoverable providers in this build
-without opening them. Each entry includes its config tag (`kind`), display
-`label`, and required public `fields`. A `text` field has a label and config
-key. A `directory` field tells the host to offer a folder picker and save the
-handle separately from the configuration JSON.
+without opening them. Each entry includes the provider `kind` stored as `type`
+in configuration JSON and its required public `fields`. A `text` field has a
+label and a config key. A `directory` field tells the host to offer a folder
+picker and save the handle separately from the configuration JSON.
 To include a new provider, implement `StorageConfig` and submit
 `StorageRegistration::new::<YourConfig>()` with `inventory::submit!` in the Wasm
-build. The config provides its tag and public setup fields. A provider with no
-setup label can still be decoded, but does not appear in the browser catalog.
+build. Return `None` from `fields()` to omit it from the catalog without
+disabling config decoding. Return `Some(&[])` if setup requires no inputs.
 
 Create a `JsStorageConnector` with tagged storage JSON, such as
 `{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.
