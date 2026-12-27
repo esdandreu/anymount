@@ -1,7 +1,7 @@
 import init, {
   BrowserDriverApi,
   JsStorageConnector,
-  remember_directory_handle,
+  save_directory_handle,
 } from "./pkg/anymount_browser.js";
 import {
   bindWorkspace,
@@ -72,7 +72,7 @@ workspaceButton.addEventListener("click", async () => {
 
 childButton.addEventListener("click", async () => {
   try {
-    const nextSource = await bindWorkspace(parent, remember_directory_handle);
+    const nextSource = await bindWorkspace(parent, save_directory_handle);
     localStorage.setItem(sourceKey, nextSource);
     source = nextSource;
     rebindButton.hidden = false;
@@ -86,7 +86,7 @@ childButton.addEventListener("click", async () => {
 rebindButton.addEventListener("click", async () => {
   try {
     const selected = await selectParentDirectory();
-    await bindWorkspace(selected, remember_directory_handle, source);
+    await bindWorkspace(selected, save_directory_handle, source);
     await openWorkspace(source);
     childButton.hidden = true;
   } catch (error) {

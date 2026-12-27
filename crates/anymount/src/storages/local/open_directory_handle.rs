@@ -7,27 +7,32 @@ use web_sys::{IdbDatabase, IdbFactory, IdbTransactionMode};
 const DATABASE: &str = "anymount-browser";
 const STORE: &str = "directory-handles";
 
-/// Saves a parent directory handle for a local source.
+/// Saves a parent directory handle in IndexedDB for a local source.
+///
+/// If the source names a child, checks that the child exists before replacing
+/// any previously saved handle for the same key.
 ///
 /// # Errors
 ///
 /// Returns an error if the source, directory, or child is invalid or cannot
 /// be accessed, or if persistence fails.
 #[wasm_bindgen]
-pub async fn remember_directory_handle(
-    path: &str,
-    handle: JsValue,
+pub async fn save_directory_handle(
+    source: &str,
+    parent_handle: JsValue,
 ) -> Result<(), JsValue> {
-    let (key, child) = parse_local_source(path)
+    let (key, child) = parse_local_source(source)
         .ok_or_else(|| js_error("SetupError", "invalid local source path"))?;
-    if !handle.is_object()
-        || Reflect::get(&handle, &"kind".into())? != "directory"
-        || !Reflect::get(&handle, &"getDirectoryHandle".into())?.is_function()
+    if !parent_handle.is_object()
+        || Reflect::get(&parent_handle, &"kind".into())? != "directory"
+        || !Reflect::get(&parent_handle, &"getDirectoryHandle".into())?
+            .is_function()
     {
         return Err(js_error("SetupError", "expected a directory handle"));
     }
     if let Some(child) = child {
-        let child_handle = resolve_child_directory(&handle, child).await?;
+        let child_handle =
+            resolve_child_directory(&parent_handle, child).await?;
         if !child_handle.is_object()
             || Reflect::get(&child_handle, &"kind".into())? != "directory"
         {
@@ -37,7 +42,7 @@ pub async fn remember_directory_handle(
             ));
         }
     }
-    open_directory_handle(&JsValue::from_str(key), Some(handle))
+    open_directory_handle(&JsValue::from_str(key), Some(parent_handle))
         .await
         .map_err(|_| {
             js_error(
@@ -120,7 +125,7 @@ pub async fn open_directory_handle(
 
 #[cfg(test)]
 mod tests {
-    use super::{open_directory_handle, remember_directory_handle};
+    use super::{open_directory_handle, save_directory_handle};
     use crate::test_utils::mock_directory_handle_store;
     use js_sys::{Error, Function, Object};
     use wasm_bindgen::{JsCast, JsValue};
@@ -135,11 +140,11 @@ mod tests {
         .call0(&JsValue::UNDEFINED)
         .expect("directory handle");
 
-        remember_directory_handle("/workspace/child", directory.clone())
+        save_directory_handle("/workspace/child", directory.clone())
             .await
             .expect("save selected directory");
         let invalid =
-            remember_directory_handle("/workspace/child", Object::new().into())
+            save_directory_handle("/workspace/child", Object::new().into())
                 .await
                 .expect_err("invalid replacement");
         assert_eq!(invalid.unchecked_into::<Error>().name(), "SetupError");
@@ -156,7 +161,7 @@ mod tests {
         .call0(&JsValue::UNDEFINED)
         .expect("wrong parent");
         assert!(
-            remember_directory_handle("/workspace/child", wrong_parent)
+            save_directory_handle("/workspace/child", wrong_parent)
                 .await
                 .is_err()
         );
@@ -172,7 +177,7 @@ mod tests {
         .call0(&JsValue::UNDEFINED)
         .expect("file child");
         assert!(
-            remember_directory_handle("/workspace/child", file_child)
+            save_directory_handle("/workspace/child", file_child)
                 .await
                 .is_err()
         );
@@ -183,19 +188,16 @@ mod tests {
             directory
         );
         let uuid = "123e4567-e89b-42d3-a456-426614174000";
-        remember_directory_handle(
-            &format!("root:{uuid}/child"),
-            directory.clone(),
-        )
-        .await
-        .expect("save UUID binding");
+        save_directory_handle(&format!("root:{uuid}/child"), directory.clone())
+            .await
+            .expect("save UUID binding");
         assert_eq!(
             open_directory_handle(&uuid.into(), None)
                 .await
                 .expect("read UUID binding"),
             directory
         );
-        let aborted = remember_directory_handle("/aborted/child", directory)
+        let aborted = save_directory_handle("/aborted/child", directory)
             .await
             .expect_err("transaction aborted");
         assert_eq!(

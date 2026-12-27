@@ -34,7 +34,7 @@ Start a fresh connector before signing in again after its credentials change.
 
 For `{"type":"local","path":"root:<uuid-v4>/<directory-name>"}`, pick
 a parent directory from a user gesture and call
-`await remember_directory_handle(path, parentHandle)`. Generate the UUID once
+`await save_directory_handle(source, parentHandle)`. Generate the UUID once
 with `crypto.randomUUID()`. The child must exist under the selected parent.
 This saves the parent handle in IndexedDB under the UUID, separately from the
 portable configuration. A native absolute source path instead uses its parent
