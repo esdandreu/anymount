@@ -48,6 +48,11 @@ jobs:
             - name: Run mise test task
               run: mise run test
 
+            - name: Lint browser test targets
+              run: |
+                  rustup target add wasm32-unknown-unknown --toolchain nightly-2026-08-20
+                  mise run lint -- -p anymount --target wasm32-unknown-unknown
+
             - name: Run tests (JUnit for analytics)
               run: cargo nextest run --all-features --profile ci
 
