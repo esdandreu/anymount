@@ -395,7 +395,13 @@ mod tests {
                     if (note === undefined) return Response.json({}, { status: 404 });
                     return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/note' });
                 }
+                if (url.pathname.endsWith('/missing-download.dat:')) {
+                    return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/missing' });
+                }
                 return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/fixture' });
+            }
+            if (request.url === 'https://download.example/missing') {
+                return new Response(null, { status: 404 });
             }
             if (request.url === 'https://download.example/note') {
                 const bytes = new TextEncoder().encode(note);
@@ -597,6 +603,15 @@ mod tests {
             "abc"
         );
         assert_eq!(requests.length(), 3);
+        assert_eq!(
+            error_name(
+                driver
+                    .read_text("drive".into(), "missing-download.dat".into())
+                    .await
+                    .expect_err("download failed after the file was found")
+            ),
+            "Error"
+        );
 
         let note = || "anymount-note.txt".to_owned();
         assert_eq!(

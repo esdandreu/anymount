@@ -10,7 +10,7 @@ use serde::{
 use serde_tagged::de::{SeedFactory, internal};
 use std::{fmt, marker::PhantomData};
 
-use super::{AuthStorageError, StartedAuthorization, StorageConnector};
+use super::StorageConnector;
 
 /// Describes a required, non-secret provider setup input.
 #[derive(Debug, serde::Serialize)]
@@ -54,19 +54,6 @@ pub trait StorageConfig:
     ///
     /// Drivers may clone these settings first. Keep live state in the connector.
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
-
-    /// Starts authorization for this storage configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when authorization is unsupported or cannot start.
-    fn start_authorization(
-        self: Box<Self>,
-    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
-        Err(AuthStorageError::NotImplemented {
-            kind: self.storage_kind(),
-        })
-    }
 }
 
 #[doc(hidden)]
@@ -269,10 +256,8 @@ dyn_clone::clone_trait_object!(StorageConfig);
 
 #[cfg(test)]
 mod tests {
-    use super::{AuthStorageError, StorageConfig, StorageRegistration};
-    use crate::{
-        domain::ConnectStorageError, test_utils::mocks::EmptyStorageConfig,
-    };
+    use super::{StorageConfig, StorageRegistration};
+    use crate::domain::ConnectStorageError;
 
     #[test]
     fn discovery_uses_the_registered_config() {
@@ -316,16 +301,6 @@ mod tests {
                 "{input}"
             );
         }
-    }
-
-    #[test]
-    fn authorization_is_not_implemented_by_default() {
-        let config = Box::new(EmptyStorageConfig);
-
-        assert!(matches!(
-            config.start_authorization(),
-            Err(AuthStorageError::NotImplemented { kind: "empty" })
-        ));
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -132,8 +132,10 @@ impl OneDriveStorage {
         path: &StoragePath,
     ) -> Result<String, ReadFileAtError> {
         let metadata = self.graph_get(&self.item_url(path)).await?;
-        if metadata.status() != 200 {
-            return Err(read_status(metadata.status().as_u16()));
+        match metadata.status().as_u16() {
+            200 => {}
+            404 => return Err(ReadFileAtError::NotFound),
+            status => return Err(read_status(status)),
         }
         let metadata: DownloadMetadata =
             serde_json::from_slice(metadata.body()).map_err(|_| {
@@ -202,7 +204,6 @@ fn read_status(status: u16) -> ReadFileAtError {
     match status {
         401 => AuthorizationError::SignInRequired.into(),
         403 => ReadFileAtError::PermissionDenied,
-        404 => ReadFileAtError::NotFound,
         416 => ReadFileAtError::RangeNotSatisfiable,
         429 | 500..=599 => AuthorizationError::Temporary.into(),
         _ => ReadFileAtError::Unknown {
@@ -738,6 +739,29 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "range" && value == "bytes=4-6")
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_missing_metadata_reports_file_not_found() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let storage = connector(&fake).connect().expect("connect");
+        let path =
+            StoragePath::try_from(PathBuf::from("note.txt")).expect("path");
+
+        fake.push_body(404, Vec::new());
+        assert!(matches!(
+            storage
+                .read_file_at(path.clone(), &mut Vec::new(), 0..1)
+                .await,
+            Err(ReadFileAtError::NotFound)
+        ));
+
+        download_metadata(&fake);
+        fake.push_body(404, Vec::new());
+        assert!(matches!(
+            storage.read_file_at(path, &mut Vec::new(), 0..1).await,
+            Err(ReadFileAtError::Unknown { .. })
+        ));
     }
 
     #[tokio::test(flavor = "current_thread")]
