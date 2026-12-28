@@ -2,7 +2,7 @@
 name = "storage_exports"
 version = "0.1.0"
 authors = ["esdandreu"]
-description = "Dylint lint that restricts the storages module to storage implementations"
+description = "Dylint lints for storage module exports and provider types"
 edition = "2024"
 publish = false
 

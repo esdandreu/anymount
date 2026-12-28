@@ -20,7 +20,7 @@ pub fn mock_directory_handle_store() -> (Function, Map) {
                             if (mode !== 'readonly') throw new Error('wrong mode for get');
                             const request = {};
                             queueMicrotask(() => {
-                                if (key === 'unavailable') return transaction.onabort();
+                                if (key === '/unavailable') return transaction.onabort();
                                 request.result = handles.get(key);
                                 transaction.oncomplete();
                             });
@@ -29,7 +29,7 @@ pub fn mock_directory_handle_store() -> (Function, Map) {
                         put(value, key) {
                             if (mode !== 'readwrite') throw new Error('wrong mode for put');
                             queueMicrotask(() => {
-                                if (key === 'aborted') return transaction.onabort();
+                                if (key === '/aborted') return transaction.onabort();
                                 handles.set(key, value);
                                 transaction.oncomplete();
                             });

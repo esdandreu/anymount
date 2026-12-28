@@ -339,6 +339,10 @@ mod tests {
         const directory = {
             kind: 'directory',
             async queryPermission() { return 'granted'; },
+            async getDirectoryHandle(name) {
+                if (name !== 'folder') throw new DOMException('missing', 'NotFoundError');
+                return this;
+            },
             async *values() { yield { name: 'folder', kind: 'directory' }; }
         };
         const location = { href: 'https://host.example/' };
@@ -558,7 +562,7 @@ mod tests {
         assert_eq!(requests.length(), 3);
 
         let (restore_directory_store, handles) = mock_directory_handle_store();
-        let browser_config = r#"{"type":"browser"}"#;
+        let browser_config = r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
@@ -591,14 +595,14 @@ mod tests {
         assert_eq!(String::from(missing.name()), "SetupError");
         assert_eq!(
             String::from(missing.message()),
-            "missing input for browser storage: directory handle"
+            "missing input for local storage: directory handle"
         );
         assert!(matches!(
             crate::mount(&config).await,
             Err(crate::MountError::CannotMount(
                 MountError::CannotMountAtPath { path, message }
             )) if path == config.mount.path
-                && message == "missing input for browser storage: directory handle"
+                && message == "missing input for local storage: directory handle"
         ));
         assert_eq!(picks.length(), 0);
 
@@ -625,7 +629,11 @@ mod tests {
                     .mount_workspace(
                         "drive".into(),
                         "drive".into(),
-                        &local("unavailable")
+                        &JsStorageConnector::new(
+                            r#"{"type":"local","path":"/unavailable/folder"}"#,
+                            "unavailable".into(),
+                        )
+                        .expect("local config")
                     )
                     .await
                     .expect_err("saved handle read failed")
@@ -633,7 +641,10 @@ mod tests {
             "StorageConnectionError"
         );
         assert!(driver.is_connected("drive".into()).expect("original drive"));
-        handles.set(&JsValue::from_str("local"), &directory);
+        handles.set(
+            &JsValue::from_str("123e4567-e89b-42d3-a456-426614174000"),
+            &directory,
+        );
         driver
             .mount_workspace("local".into(), "local".into(), &first)
             .await
@@ -647,11 +658,15 @@ mod tests {
 
         assert_eq!(
             error_name(
-                local("other")
-                    .connect()
-                    .await
-                    .err()
-                    .expect("different identity")
+                JsStorageConnector::new(
+                    r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174001/folder"}"#,
+                    "local".into(),
+                )
+                .expect("other source")
+                .connect()
+                .await
+                .err()
+                .expect("different source")
             ),
             "SetupError"
         );

@@ -4,27 +4,60 @@ mod file_system_browser;
 mod file_system_native;
 #[cfg(target_arch = "wasm32")]
 mod open_directory_handle;
+mod parse_path;
 #[cfg(target_arch = "wasm32")]
 mod write_session_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod write_session_native;
 
 #[cfg(target_arch = "wasm32")]
-use file_system_browser::FileSystem;
+use file_system_browser::{FileSystem, connect_local};
 #[cfg(not(target_arch = "wasm32"))]
-use file_system_native::FileSystem;
+use file_system_native::{FileSystem, connect_local};
+use parse_path::parse_path;
 #[cfg(target_arch = "wasm32")]
 use write_session_browser::WriteSession;
 #[cfg(not(target_arch = "wasm32"))]
 use write_session_native::WriteSession;
 
 use crate::domain::{
-    DirEntry, DirStream, ReadDirError, ReadFileAtError, StartWriteFileError,
-    Storage, StorageAccess, StoragePath, WriteFileSession,
+    ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StorageAccess, StorageConfig,
+    StorageConnector, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::time::SystemTime;
+
+#[derive(Clone, Deserialize, Serialize)]
+struct LocalStorageConfig {
+    path: String,
+}
+
+#[typetag::serde(name = "local")]
+impl StorageConfig for LocalStorageConfig {
+    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
+        Box::new(LocalStorageConnector {
+            path: self.path.clone(),
+        })
+    }
+
+    fn kind(&self) -> &'static str {
+        "local"
+    }
+}
+
+struct LocalStorageConnector {
+    path: String,
+}
+
+#[async_trait::async_trait(?Send)]
+impl StorageConnector for LocalStorageConnector {
+    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
+        connect_local(&self.path).await
+    }
+}
 
 trait LocalFileSystem {
     fn access(&self) -> Option<&dyn StorageAccess> {
