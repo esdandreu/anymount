@@ -7,84 +7,66 @@ pub struct ParsedPath<'a> {
 pub fn parse_path(path: &str) -> Option<ParsedPath<'_>> {
     if let Some(root) = path.strip_prefix("root:") {
         let (root_key, child_name) = root.split_once('/')?;
-        let bytes = root_key.as_bytes();
-        if bytes.len() != 36
-            || !bytes.iter().enumerate().all(|(index, byte)| match index {
-                8 | 13 | 18 | 23 => *byte == b'-',
-                14 => *byte == b'4',
-                19 => matches!(*byte, b'8' | b'9' | b'a' | b'b' | b'A' | b'B'),
-                _ => byte.is_ascii_hexdigit(),
-            })
-            || !valid_component(child_name)
-            || child_name.contains(['/', '\\'])
-        {
-            return None;
-        }
-        return Some(ParsedPath {
+        return (is_uuid_v4(root_key)
+            && valid_component(child_name)
+            && !child_name.contains(['/', '\\']))
+        .then_some(ParsedPath {
             root_key,
             child_name: Some(child_name),
         });
     }
 
-    let bytes = path.as_bytes();
-    let drive = bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'/' | b'\\');
-    let unc = path.starts_with("\\\\") || path.starts_with("//");
-    let unix = path.starts_with('/') && !unc;
-    if !drive && !unc && !unix {
-        return None;
-    }
-    let windows = drive || unc;
-    let separator = |c| c == '/' || (windows && c == '\\');
-    let prefix_len = if drive {
-        3
-    } else if unc {
-        2
-    } else {
-        1
+    let (prefix_len, windows, root_components) = match path.as_bytes() {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
+            (3, true, 0)
+        }
+        [b'\\', b'\\', ..] | [b'/', b'/', ..] => (2, true, 2),
+        [b'/', ..] => (1, false, 0),
+        _ => return None,
     };
+    let separator = |c| c == '/' || (windows && c == '\\');
     let relative = path[prefix_len..].trim_end_matches(separator);
     let path = &path[..prefix_len + relative.len()];
-    if relative.is_empty() {
-        return (!unc).then_some(ParsedPath {
+
+    let mut component_count = 0;
+    for part in relative.split_terminator(separator) {
+        if !valid_component(part)
+            || (windows
+                && (part.contains([':', '*', '?', '"', '<', '>', '|'])
+                    || part.ends_with(['.', ' '])))
+        {
+            return None;
+        }
+        component_count += 1;
+    }
+
+    if component_count < root_components {
+        return None;
+    }
+    if component_count == root_components {
+        return Some(ParsedPath {
             root_key: path,
             child_name: None,
         });
     }
 
-    let mut parts = relative.split(separator);
-    if !parts.clone().all(|part| {
-        valid_component(part)
-            && (!windows
-                || (!part.contains([':', '*', '?', '"', '<', '>', '|'])
-                    && !part.ends_with(['.', ' '])))
-    }) {
-        return None;
-    }
-
-    if unc {
-        parts.next()?;
-        parts.next()?;
-        if parts.next().is_none() {
-            return Some(ParsedPath {
-                root_key: path,
-                child_name: None,
-            });
-        }
-    }
-
     let (parent, child_name) = path.rsplit_once(separator)?;
-    let root_key = if parent.len() < prefix_len {
-        &path[..prefix_len]
-    } else {
-        parent
-    };
     Some(ParsedPath {
-        root_key,
+        root_key: &path[..parent.len().max(prefix_len)],
         child_name: Some(child_name),
     })
+}
+
+fn is_uuid_v4(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            14 => byte == b'4',
+            19 => {
+                matches!(byte.to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
+            }
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 fn valid_component(value: &str) -> bool {
