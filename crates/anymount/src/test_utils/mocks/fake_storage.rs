@@ -22,18 +22,21 @@ struct FakeStorageConfig {
     note: String,
 }
 
-inventory::submit! { StorageRegistration::new::<FakeStorageConfig>() }
-
-impl StorageConfig for FakeStorageConfig {
-    fn kind() -> &'static str {
-        "test-memory"
-    }
-
-    fn fields() -> Option<&'static [StorageField]> {
+impl FakeStorageConfig {
+    const REGISTRATION: StorageRegistration = StorageRegistration::new::<Self>(
+        "test-memory",
         Some(&[StorageField::Text {
             key: "note",
             label: "Initial note",
-        }])
+        }]),
+    );
+}
+
+inventory::submit! { FakeStorageConfig::REGISTRATION }
+
+impl StorageConfig for FakeStorageConfig {
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
     }
 
     fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {

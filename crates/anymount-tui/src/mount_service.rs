@@ -42,7 +42,7 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
             .map(|config| MountConfig {
                 name: config.name,
                 path: config.path,
-                storage_type: config.storage.storage_kind().to_owned(),
+                storage_type: config.storage.kind().to_owned(),
                 is_connected: false,
             })
             .collect();
@@ -67,7 +67,7 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
         let config = MountConfig {
             name: config.name,
             path: config.path,
-            storage_type: config.storage.storage_kind().to_owned(),
+            storage_type: config.storage.kind().to_owned(),
             is_connected: true,
         };
         self.active_mounts

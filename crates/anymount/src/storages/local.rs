@@ -36,18 +36,21 @@ struct LocalStorageConfig {
     path: String,
 }
 
-inventory::submit! { StorageRegistration::new::<LocalStorageConfig>() }
-
-impl StorageConfig for LocalStorageConfig {
-    fn kind() -> &'static str {
-        "local"
-    }
-
-    fn fields() -> Option<&'static [StorageField]> {
+impl LocalStorageConfig {
+    const REGISTRATION: StorageRegistration = StorageRegistration::new::<Self>(
+        "local",
         Some(&[StorageField::Directory {
             key: "path",
             label: "Folder",
-        }])
+        }]),
+    );
+}
+
+inventory::submit! { LocalStorageConfig::REGISTRATION }
+
+impl StorageConfig for LocalStorageConfig {
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
     }
 
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {

@@ -5,7 +5,6 @@ use serde::{
         Visitor,
         value::{MapAccessDeserializer, MapDeserializer},
     },
-    ser::SerializeStruct,
 };
 use serde_tagged::de::{SeedFactory, internal};
 use std::{fmt, marker::PhantomData};
@@ -35,22 +34,10 @@ pub enum StorageField {
 /// Serialize settings as a map, or use a unit struct for providers with no
 /// settings. The registry adds the reserved `type` field.
 pub trait StorageConfig:
-    StorageConfigKind + erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
+    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
 {
-    /// Returns the stable kind stored as `type` and used for discovery.
-    fn kind() -> &'static str
-    where
-        Self: Sized;
-
-    /// Returns the public setup fields, or `None` to omit this provider.
-    ///
-    /// `Some(&[])` advertises a provider that needs no setup inputs.
-    fn fields() -> Option<&'static [StorageField]>
-    where
-        Self: Sized,
-    {
-        None
-    }
+    /// Returns the registration's kind, stored as `type`.
+    fn kind(&self) -> &'static str;
 
     /// Creates a local connector for the host's stable record identity.
     ///
@@ -58,22 +45,12 @@ pub trait StorageConfig:
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
 }
 
-#[doc(hidden)]
-pub trait StorageConfigKind {
-    fn storage_kind(&self) -> &'static str;
-}
-
-impl<T: StorageConfig> StorageConfigKind for T {
-    fn storage_kind(&self) -> &'static str {
-        T::kind()
-    }
-}
-
 /// Links a concrete config to discovery and tagged deserialization.
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct StorageRegistration {
-    kind: fn() -> &'static str,
-    fields: fn() -> Option<&'static [StorageField]>,
+    kind: &'static str,
+    fields: Option<&'static [StorageField]>,
+    #[serde(skip)]
     decode: for<'de> fn(
         &mut dyn erased_serde::Deserializer<'de>,
     )
@@ -82,10 +59,16 @@ pub struct StorageRegistration {
 
 impl StorageRegistration {
     /// Creates a registration to submit through `inventory`.
-    pub const fn new<T: StorageConfig + DeserializeOwned + 'static>() -> Self {
+    ///
+    /// Pass `None` to omit the provider from discovery, or `Some(&[])` when
+    /// it needs no setup inputs.
+    pub const fn new<T: StorageConfig + DeserializeOwned + 'static>(
+        kind: &'static str,
+        fields: Option<&'static [StorageField]>,
+    ) -> Self {
         Self {
-            kind: T::kind,
-            fields: T::fields,
+            kind,
+            fields,
             decode: |deserializer| {
                 erased_serde::deserialize::<T>(deserializer)
                     .map(|config| Box::new(config) as Box<dyn StorageConfig>)
@@ -95,25 +78,12 @@ impl StorageRegistration {
 
     /// Returns the kind used to decode this config.
     pub fn kind(&self) -> &'static str {
-        (self.kind)()
+        self.kind
     }
 
     /// Returns the provider's public setup schema, if any.
     pub fn fields(&self) -> Option<&'static [StorageField]> {
-        (self.fields)()
-    }
-}
-
-impl Serialize for StorageRegistration {
-    fn serialize<S: Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let mut state =
-            serializer.serialize_struct("StorageRegistration", 2)?;
-        state.serialize_field("kind", &self.kind())?;
-        state.serialize_field("fields", &self.fields())?;
-        state.end()
+        self.fields
     }
 }
 
@@ -247,7 +217,7 @@ impl Serialize for dyn StorageConfig {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         TaggedConfig {
-            tag: self.storage_kind(),
+            tag: self.kind(),
             settings: self,
         }
         .serialize(serializer)
@@ -278,7 +248,7 @@ mod tests {
             format!(r#"{{"note":"hello","type":"{}"}}"#, registration.kind());
         let config: Box<dyn StorageConfig> = serde_json::from_str(&input)
             .expect("deserialize discovered provider");
-        assert_eq!(config.storage_kind(), "test-memory");
+        assert_eq!(config.kind(), "test-memory");
         assert_eq!(
             serde_json::to_value(config).expect("serialize config"),
             serde_json::json!({"note": "hello", "type": "test-memory"}),

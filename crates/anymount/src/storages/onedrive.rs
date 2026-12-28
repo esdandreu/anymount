@@ -58,6 +58,14 @@ impl fmt::Debug for OneDriveConfig {
     }
 }
 impl OneDriveConfig {
+    const REGISTRATION: StorageRegistration = StorageRegistration::new::<Self>(
+        "onedrive",
+        Some(&[StorageField::Text {
+            key: "client_id",
+            label: "Microsoft application (client) ID",
+        }]),
+    );
+
     /// Creates an independent connector from the saved credentials.
     ///
     /// # Errors
@@ -102,7 +110,7 @@ impl OneDriveConfig {
     }
 }
 fn connect_error(error: AuthorizationError) -> ConnectStorageError {
-    let kind = OneDriveConfig::kind();
+    let kind = OneDriveConfig::REGISTRATION.kind();
     if error == AuthorizationError::SignInRequired {
         ConnectStorageError::NotAuthenticated { kind }
     } else {
@@ -112,18 +120,11 @@ fn connect_error(error: AuthorizationError) -> ConnectStorageError {
         }
     }
 }
-inventory::submit! { StorageRegistration::new::<OneDriveConfig>() }
+inventory::submit! { OneDriveConfig::REGISTRATION }
 
 impl StorageConfig for OneDriveConfig {
-    fn kind() -> &'static str {
-        "onedrive"
-    }
-
-    fn fields() -> Option<&'static [StorageField]> {
-        Some(&[StorageField::Text {
-            key: "client_id",
-            label: "Microsoft application (client) ID",
-        }])
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
     }
 
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {

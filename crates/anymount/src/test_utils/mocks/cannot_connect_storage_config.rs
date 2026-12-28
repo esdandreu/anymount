@@ -8,11 +8,16 @@ pub struct CannotConnectStorageConfig {
     error_message: String,
 }
 
-inventory::submit! { StorageRegistration::new::<CannotConnectStorageConfig>() }
+impl CannotConnectStorageConfig {
+    const REGISTRATION: StorageRegistration =
+        StorageRegistration::new::<Self>("cannot-connect", None);
+}
+
+inventory::submit! { CannotConnectStorageConfig::REGISTRATION }
 
 impl StorageConfig for CannotConnectStorageConfig {
-    fn kind() -> &'static str {
-        "cannot-connect"
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
     }
 
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
@@ -24,7 +29,7 @@ impl StorageConfig for CannotConnectStorageConfig {
 impl StorageConnector for CannotConnectStorageConfig {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
         Err(ConnectStorageError::Failed {
-            kind: Self::kind(),
+            kind: self.kind(),
             message: self.error_message.clone(),
         })
     }

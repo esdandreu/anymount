@@ -1,21 +1,22 @@
 use super::NoOpStorage;
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector,
-    StorageField, StorageRegistration,
+    StorageRegistration,
 };
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EmptyStorageConfig;
 
-inventory::submit! { StorageRegistration::new::<EmptyStorageConfig>() }
+impl EmptyStorageConfig {
+    const REGISTRATION: StorageRegistration =
+        StorageRegistration::new::<Self>("empty", Some(&[]));
+}
+
+inventory::submit! { EmptyStorageConfig::REGISTRATION }
 
 impl StorageConfig for EmptyStorageConfig {
-    fn kind() -> &'static str {
-        "empty"
-    }
-
-    fn fields() -> Option<&'static [StorageField]> {
-        Some(&[])
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
     }
 
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
