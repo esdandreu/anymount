@@ -310,8 +310,8 @@ mod tests {
             serde_json::from_str(&String::from(catalog))
                 .expect("storage catalog");
         assert!(catalog.iter().map(|row| row["kind"].as_str()).eq([
-            Some("browser"),
             Some("empty"),
+            Some("local"),
             Some("onedrive"),
             Some("test-memory"),
         ]));
@@ -320,8 +320,8 @@ mod tests {
             .find(|row| row["kind"] == "test-memory")
             .expect("discover test provider");
         assert!(catalog.contains(&serde_json::json!({
-            "kind": "browser",
-            "fields": [{"type": "directory", "label": "Folder"}]
+            "kind": "local",
+            "fields": [{"type": "directory", "key": "path", "label": "Folder"}]
         })));
         assert!(catalog.contains(&serde_json::json!({
             "kind": "empty",

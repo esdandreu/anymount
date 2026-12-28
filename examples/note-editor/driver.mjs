@@ -8,12 +8,31 @@ export function supportsDirectory(host = globalThis) {
   return !!host.isSecureContext && typeof host.showDirectoryPicker === "function" && !!host.indexedDB;
 }
 
-export async function pickDirectory(identity, rememberDirectory, host = globalThis) {
+const options = { mode: "readwrite" };
+
+export async function selectParentDirectory(host = globalThis) {
   if (!supportsDirectory(host)) {
     throw new Error("This browser does not support local folders.");
   }
-  const handle = await host.showDirectoryPicker({ mode: "readwrite" });
-  await rememberDirectory(identity, handle);
+  return host.showDirectoryPicker(options);
+}
+
+export async function bindWorkspace(parentHandle, saveDirectoryHandle, source, host = globalThis) {
+  let selection;
+  if (source === undefined) {
+    const child = await host.showDirectoryPicker(options);
+    const relative = await parentHandle.resolve(child);
+    if (!relative || relative.length !== 1 || relative[0] !== child.name) {
+      throw new Error("Choose a direct child of the selected parent directory.");
+    }
+    selection = { parentHandle, childName: child.name };
+  } else {
+    selection = { parentHandle, source };
+  }
+  if ((await parentHandle.queryPermission(options)) !== "granted") {
+    throw new Error("Workspace permission is needed.");
+  }
+  return saveDirectoryHandle(selection);
 }
 
 export class NoteWorkspace {

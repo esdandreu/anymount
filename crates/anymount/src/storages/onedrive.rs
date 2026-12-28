@@ -1,5 +1,6 @@
 //! Implements OneDrive storage and authorization.
 
+mod grant_binding;
 mod oauth_runtime;
 mod one_drive_connector;
 mod one_drive_storage;
@@ -11,21 +12,13 @@ use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,
     StorageConnector, StorageField, StorageRegistration,
 };
+use grant_binding::GrantBinding;
 use oauth_runtime::OAuthRuntime;
 use one_drive_connector::{OneDriveConnector, RequestCredential};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
 const DEFAULT_TOKEN_EXPIRY_BUFFER_SECS: u64 = 60;
-
-/// Records the registration and resource to which the provider grant belongs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct GrantBinding {
-    pub provider: String,
-    pub client_id: String,
-    pub authority: String,
-    pub resource: String,
-}
 
 /// Encodes OneDrive credentials directly in the host's local configuration.
 ///

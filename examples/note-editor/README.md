@@ -13,11 +13,19 @@ mise run examples:note-editor:build
 mise run examples:note-editor:serve
 ```
 
-Open `http://localhost:4173` and add a workspace. For `browser`, choose a
-local directory. For `onedrive`, enter your Microsoft application (client) ID,
-then select **Sign in**. Register `http://localhost:4173/` as a single-page
-application redirect URI in that app registration. Use **Active workspace** to
-switch between notes.
+Open `http://localhost:4173`. For a local workspace, select `local`, enter a
+workspace name, and click **Choose parent directory**. Then click **Choose
+workspace directory** and select a direct child of that parent to add the
+workspace. **Cancel folder setup** clears the parent selection.
+
+For `onedrive`, enter your Microsoft application (client) ID, add the workspace,
+and select **Sign in**. Register `http://localhost:4173/` as a single-page
+application redirect URI in that app registration.
+
+Use **Active workspace** to switch between notes. Click **Reconnect workspace**
+if the browser needs permission again. To replace the parent of the active local
+workspace, including when its saved handle is missing, click **Rebind existing
+workspace** and select a parent that contains a child with the original name.
 
 Run the adapter tests with:
 
@@ -35,12 +43,12 @@ access. Directory permission is browser access control, not multi-user
 authorization.
 
 The browser remembers workspace names and public settings on this device.
-IndexedDB remembers Local folder handles. OneDrive credentials are kept in
-memory; reload can require sign-in again. OneDrive writes are limited to
+IndexedDB remembers the selected parent directories. OneDrive credentials are
+kept in memory; reload can require sign-in again. OneDrive writes are limited to
 1 MiB. Notes are not copied between workspaces.
 
 The shared `Driver`, `Mount`, and `Storage` traits allow non-`Send`
 implementations and futures, including single-threaded browser handles. Native
 filesystem callbacks use a worker that owns the storage provider. The browser
-`Mount` represents a logical user workspace; native mounts expose operating-system
-mount points.
+`Mount` represents a logical user workspace; native mounts expose
+operating-system mount points.

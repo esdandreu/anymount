@@ -18,9 +18,9 @@ to discard staged changes. Dropping a session does not guarantee cleanup.
 
 `JsStorageConnector.storageKinds()` lists discoverable providers in this build
 without opening them. Each entry includes the provider `kind` stored as `type`
-in configuration JSON and its required public `fields`. A `text` field has a
-label and a config key. A `directory` field tells the host to offer a folder
-picker and save the handle separately from the configuration JSON.
+in configuration JSON and its required public `fields`. Each field has a
+label and a config key. A `text` field takes a string; a `directory` field
+takes the source returned by the browser's directory binding step.
 To include a new provider, implement `StorageConfig` and submit
 `StorageRegistration::new::<YourConfig>()` with `inventory::submit!` in the Wasm
 build. Return `None` from `fields()` to omit it from the catalog without
@@ -42,17 +42,15 @@ or replacement. If callback cleanup fails, start sign-in again. The grant
 remains in memory, so reloading after completion can require sign-in again.
 Start a fresh connector before signing in again after its credentials change.
 
-For `{"type":"browser"}`, pick a directory from a
-user gesture and call `await remember_directory_handle(identity, handle)`.
-This saves the handle in IndexedDB under the configuration identity. Use the
-same identity when creating the connector. `mount_workspace` uses the saved
-handle without taking a directory handle argument.
-After a reload or browser restart, recreate the connector with the same
-identity and call `await driver.restore_workspace(name, path, connector)`.
-No picker opens. If no handle was saved or site data was cleared, it returns
-`SetupError`. If it returns `false`, the workspace is mounted but needs
-permission; call `await driver.connect_workspace(name, true)` from a user gesture
-to reconnect.
+For new local storage, pick a parent directory from a user gesture and call
+`await save_directory_handle({ parentHandle, childName })`. Use the returned
+source as `path` in the `local` storage config. To rebind, call
+`await save_directory_handle({ parentHandle, source })` with the existing source.
+
+After a reload, recreate the connector with the same config and call
+`await driver.restore_workspace(name, path, connector)`. If no directory was
+saved, it returns `SetupError`. If it returns `false`, call
+`await driver.connect_workspace(name, true)` from a user gesture to reconnect.
 
 For OneDrive, register the exact same-origin redirect URI as a Microsoft
 single-page application (SPA) redirect. The token, Graph, and download endpoints

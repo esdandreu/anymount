@@ -1,36 +1,101 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { NoteWorkspace, pickDirectory, supportsDirectory } from "./driver.mjs";
+import { bindWorkspace, NoteWorkspace, selectParentDirectory, supportsDirectory } from "./driver.mjs";
 
-test("a folder picker is only available in a secure context with IndexedDB", () => {
+test("a folder picker is only available in a secure context with IndexedDB", async () => {
   const host = { isSecureContext: true, showDirectoryPicker() {}, indexedDB: {} };
   assert.equal(supportsDirectory(host), true);
-  assert.equal(supportsDirectory({ ...host, isSecureContext: false }), false);
-  assert.equal(supportsDirectory({ ...host, showDirectoryPicker: undefined }), false);
-  assert.equal(supportsDirectory({ ...host, indexedDB: undefined }), false);
+  for (const unsupported of [
+    { ...host, isSecureContext: false },
+    { ...host, showDirectoryPicker: undefined },
+    { ...host, indexedDB: undefined },
+  ]) {
+    assert.equal(supportsDirectory(unsupported), false);
+    await assert.rejects(selectParentDirectory(unsupported), /does not support local folders/);
+  }
 });
 
-test("canceling folder selection never replaces the remembered folder", async () => {
-  const saved = new Map([["workspace", { name: "original" }]]);
-  const remember = (id, handle) => saved.set(id, handle);
-  const selected = { name: "selected" };
-  let canceled = true;
+test("selection uses the saved source and rebinds without picking another child", async () => {
+  const savedSource = "root:123e4567-e89b-42d3-a456-426614174000/notes";
+  const child = { name: "notes" };
+  const queryPermission = async ({ mode }) => {
+    assert.equal(mode, "readwrite");
+    return "granted";
+  };
+  const parent = {
+    resolve: async (handle) => handle === child ? ["notes"] : null,
+    queryPermission,
+  };
+  const replacement = { queryPermission };
+  const selections = [parent, child, replacement];
   const host = {
     isSecureContext: true,
     indexedDB: {},
     async showDirectoryPicker({ mode }) {
       assert.equal(mode, "readwrite");
-      if (canceled) throw new DOMException("Canceled", "AbortError");
-      return selected;
+      assert.ok(selections.length, "rebind should not open a second picker");
+      return selections.shift();
     },
   };
-  await assert.rejects(() => pickDirectory("workspace", remember, host), { name: "AbortError" });
-  assert.equal(saved.get("workspace").name, "original");
+  const calls = [];
+  const save = async (selection) => {
+    calls.push(selection);
+    return selection.source ?? savedSource;
+  };
+  const source = await bindWorkspace(await selectParentDirectory(host), save, undefined, host);
+  assert.equal(source, savedSource);
+  assert.equal(await bindWorkspace(await selectParentDirectory(host), save, source, host), source);
+  assert.deepEqual(calls, [
+    { parentHandle: parent, childName: "notes" },
+    { parentHandle: replacement, source },
+  ]);
+});
 
+test("canceling, choosing a non-child, or losing permission leaves the binding unchanged", async () => {
+  const child = { name: "notes" };
+  let relative = ["notes"];
+  let permission = "granted";
+  let canceled = false;
+  const parent = {
+    resolve: async () => relative,
+    queryPermission: async () => permission,
+  };
+  const host = {
+    isSecureContext: true,
+    indexedDB: {},
+    async showDirectoryPicker() {
+      if (canceled) throw new DOMException("Canceled", "AbortError");
+      return child;
+    },
+  };
+  const source = "root:123e4567-e89b-42d3-a456-426614174000/notes";
+  const original = {};
+  const bindings = new Map([[source, original]]);
+  const save = async ({ source, parentHandle }) => bindings.set(source, parentHandle);
+
+  canceled = true;
+  await assert.rejects(selectParentDirectory(host), { name: "AbortError" });
+  await assert.rejects(bindWorkspace(parent, save, undefined, host), { name: "AbortError" });
   canceled = false;
-  await pickDirectory("workspace", remember, host);
-  assert.equal(saved.get("workspace"), selected);
+  for (const result of [null, [], ["nested", "notes"], ["different"]]) {
+    relative = result;
+    await assert.rejects(bindWorkspace(parent, save, undefined, host), /direct child/);
+  }
+  relative = ["notes"];
+  permission = "prompt";
+  await assert.rejects(bindWorkspace(parent, save, undefined, host), /permission is needed/);
+  await assert.rejects(bindWorkspace(parent, save, source, host), /permission is needed/);
+  assert.deepEqual([...bindings], [[source, original]]);
+});
+
+test("a failed IndexedDB write does not return a source to save", async () => {
+  const parent = { resolve: async () => ["notes"], queryPermission: async () => "granted" };
+  const host = { showDirectoryPicker: async () => ({ name: "notes" }) };
+  await assert.rejects(
+    bindWorkspace(parent, async () => { throw new Error("registration failed"); }, undefined, host),
+    /registration failed/,
+  );
 });
 
 test("a missing note can be created, but a failed load cannot overwrite a workspace", async () => {
@@ -69,7 +134,7 @@ test("missing setup offers a picker only for a declared directory field", async 
   const missing = new DOMException("Missing setup", "SetupError");
   const driver = { async restore_workspace() { throw missing; } };
   for (const [field, recovery] of [
-    [{ type: "directory", label: "Folder" }, "directory"],
+    [{ type: "directory", key: "path", label: "Folder" }, "directory"],
     [{ type: "text", key: "directory", label: "Folder" }, null],
   ]) {
     const note = new NoteWorkspace(driver, () => ({}), "workspace", { fields: [field] });
@@ -90,7 +155,7 @@ test("restoring a workspace never prompts; permission can be requested to reopen
     async read_text() { return "private note"; },
   };
   const note = new NoteWorkspace(driver, () => ({}), "permission", {
-    fields: [{ type: "directory", label: "Folder" }],
+    fields: [{ type: "directory", key: "path", label: "Folder" }],
   });
   await assert.rejects(() => note.load(), (error) => note.recoveryFor(error) === "permission");
   assert.equal(granted, false);

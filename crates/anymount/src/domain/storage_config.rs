@@ -21,11 +21,13 @@ pub enum StorageField {
         key: &'static str,
         label: &'static str,
     },
-    /// A directory selected by the host.
+    /// A directory source stored under its configuration key.
     ///
-    /// The browser host stores one handle per configuration identity,
-    /// outside the serialized settings.
-    Directory { label: &'static str },
+    /// Browser hosts persist directory handles separately from the settings.
+    Directory {
+        key: &'static str,
+        label: &'static str,
+    },
 }
 
 /// Configures a storage provider.

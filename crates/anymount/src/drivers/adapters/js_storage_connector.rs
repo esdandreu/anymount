@@ -368,6 +368,14 @@ mod tests {
         const requests = [];
         const picks = [];
         let note;
+        const parent = {
+            kind: 'directory',
+            async queryPermission() { return 'granted'; },
+            async getDirectoryHandle(name) {
+                if (name !== 'folder') throw new DOMException('missing', 'NotFoundError');
+                return directory;
+            }
+        };
         const location = { href: 'https://host.example/' };
         const storage = {
             getItem(key) { return entries.get(key) ?? null; },
@@ -430,14 +438,14 @@ mod tests {
             fetch: { configurable: true, value: fetch },
             showDirectoryPicker: { configurable: true, value: async () => {
                 picks.push(true);
-                return directory;
+                return parent;
             } }
         });
         const restore = () => names.forEach((name, i) => {
             if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
             else delete globalThis[name];
         });
-        return [restore, requests, picks, directory];
+        return [restore, requests, picks, parent];
         "#,
         )
         .call1(&JsValue::UNDEFINED, &FakeBrowserDirectoryHandle::default().into())
@@ -629,27 +637,27 @@ mod tests {
             .expect("save OneDrive note");
 
         let (restore_directory_store, handles) = mock_directory_handle_store();
-        let browser_config = r#"{"type":"browser"}"#;
+        let local_config = r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
-                    JsStorageConnector::new(browser_config, identity)
+                    JsStorageConnector::new(local_config, identity)
                         .expect_err("invalid identity"),
                 ),
                 "SetupError"
             );
         }
         let local = |identity: &str| {
-            JsStorageConnector::new(browser_config, identity.into())
-                .expect("browser storage config")
+            JsStorageConnector::new(local_config, identity.into())
+                .expect("local storage config")
         };
         let config = Config {
             driver: None,
             mount: MountConfig {
                 name: "local".into(),
                 path: "local".into(),
-                storage: serde_json::from_str(browser_config)
-                    .expect("registered browser storage"),
+                storage: serde_json::from_str(local_config)
+                    .expect("registered local storage"),
             },
         };
         let missing = local("local")
@@ -662,14 +670,14 @@ mod tests {
         assert_eq!(String::from(missing.name()), "SetupError");
         assert_eq!(
             String::from(missing.message()),
-            "missing input for browser storage: directory handle"
+            "missing input for local storage: directory handle"
         );
         assert!(matches!(
             crate::mount(&config).await,
             Err(crate::MountError::CannotMount(
                 MountError::CannotMountAtPath { path, message }
             )) if path == config.mount.path
-                && message == "missing input for browser storage: directory handle"
+                && message == "missing input for local storage: directory handle"
         ));
         assert_eq!(picks.length(), 0);
 
@@ -696,7 +704,11 @@ mod tests {
                     .mount_workspace(
                         "drive".into(),
                         "drive".into(),
-                        &local("unavailable")
+                        &JsStorageConnector::new(
+                            r#"{"type":"local","path":"/unavailable/folder"}"#,
+                            "unavailable".into(),
+                        )
+                        .expect("local config")
                     )
                     .await
                     .expect_err("saved handle read failed")
@@ -704,7 +716,10 @@ mod tests {
             "StorageConnectionError"
         );
         assert!(driver.is_connected("drive".into()).expect("original drive"));
-        handles.set(&JsValue::from_str("local"), &directory);
+        handles.set(
+            &JsValue::from_str("123e4567-e89b-42d3-a456-426614174000"),
+            &directory,
+        );
         driver
             .mount_workspace("local".into(), "local".into(), &first)
             .await
@@ -736,11 +751,15 @@ mod tests {
 
         assert_eq!(
             error_name(
-                local("other")
-                    .connect()
-                    .await
-                    .err()
-                    .expect("different identity")
+                JsStorageConnector::new(
+                    r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174001/folder"}"#,
+                    "local".into(),
+                )
+                .expect("other source")
+                .connect()
+                .await
+                .err()
+                .expect("different source")
             ),
             "SetupError"
         );

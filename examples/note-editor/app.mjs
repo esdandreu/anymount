@@ -1,18 +1,26 @@
 import init, {
   BrowserDriverApi,
   JsStorageConnector,
-  remember_directory_handle,
+  save_directory_handle,
 } from "./pkg/anymount_browser.js";
-import { NoteWorkspace, directoryField, pickDirectory, supportsDirectory } from "./driver.mjs";
+import {
+  NoteWorkspace,
+  bindWorkspace,
+  directoryField,
+  selectParentDirectory,
+  supportsDirectory,
+} from "./driver.mjs";
 
 const status = document.querySelector("#status");
 const workspace = document.querySelector("#workspace");
 const addForm = document.querySelector("#add-workspace");
 const addButton = addForm.querySelector('button[type="submit"]');
+const cancelFolderSetup = document.querySelector("#cancel-folder-setup");
 const addInputs = document.querySelector("#add-inputs");
 const kindInput = document.querySelector("#storage-kind");
 const nameInput = document.querySelector("#workspace-name");
 const fields = document.querySelector("#storage-fields");
+const rebind = document.querySelector("#rebind");
 const reconnect = document.querySelector("#reconnect");
 const load = document.querySelector("#load");
 const save = document.querySelector("#save");
@@ -21,7 +29,6 @@ const content = document.querySelector("#content");
 const recordsKey = "anymount.notes.workspaces";
 const redirectKey = "anymount.notes.redirect-workspace";
 const recoveryLabels = {
-  "directory": "Choose folder",
   "permission": "Reconnect workspace",
   "sign-in": "Sign in",
 };
@@ -32,14 +39,22 @@ let records;
 let active;
 let baseline = "";
 let recovery;
+let pendingParent;
 let busy = false;
 
 function render() {
   workspace.disabled = busy || !records?.length;
   addInputs.disabled = busy || !kindInput.value;
-  reconnect.hidden = !recovery;
+  addButton.textContent = pendingParent ? "Choose workspace directory"
+    : directoryField(kinds.get(kindInput.value)) ? "Choose parent directory"
+    : "Add workspace";
+  cancelFolderSetup.hidden = !pendingParent;
+  rebind.hidden = !directoryField(active?.kind);
+  rebind.disabled = busy || !supportsDirectory();
+  const reconnectLabel = recoveryLabels[recovery];
+  reconnect.hidden = !reconnectLabel;
   reconnect.disabled = busy;
-  if (recovery) reconnect.textContent = recoveryLabels[recovery];
+  if (reconnectLabel) reconnect.textContent = reconnectLabel;
   load.disabled = busy || !active || !!recovery;
   save.disabled = busy || !active?.canSave || !!recovery;
   content.readOnly = save.disabled;
@@ -71,9 +86,8 @@ function confirmDiscard() {
 }
 
 function renderFields() {
+  pendingParent = undefined;
   const kind = kinds.get(kindInput.value);
-  const directory = directoryField(kind);
-  addButton.textContent = directory ? `Choose ${directory.label} and add workspace` : "Add workspace";
   const textFields = kind?.fields.filter(({ type }) => type === "text") ?? [];
   fields.replaceChildren(...textFields.map(({ key, label }) => {
     const row = document.createElement("label");
@@ -83,6 +97,7 @@ function renderFields() {
     row.append(label, input);
     return row;
   }));
+  render();
 }
 
 function addWorkspaceOption(record) {
@@ -131,19 +146,33 @@ async function activate(record, callback = false) {
 
 kindInput.addEventListener("change", renderFields);
 
+cancelFolderSetup.addEventListener("click", () => {
+  pendingParent = undefined;
+  render();
+  addButton.focus();
+});
+
 addForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!confirmDiscard()) return;
+  const kind = kinds.get(kindInput.value);
+  const directory = directoryField(kind);
+  if ((!directory || pendingParent) && !confirmDiscard()) return;
   return run(async () => {
-    const kind = kinds.get(kindInput.value);
     const name = nameInput.value.trim();
     const settings = Object.fromEntries([...fields.querySelectorAll("input")]
       .map((input) => [input.name, input.value.trim()]));
     if (!name || Object.values(settings).some((value) => !value)) {
       throw new Error("Fill in the workspace name and all required storage fields.");
     }
+    if (directory) {
+      if (!pendingParent) {
+        pendingParent = await selectParentDirectory();
+        return;
+      }
+      settings[directory.key] = await bindWorkspace(pendingParent, save_directory_handle);
+      pendingParent = undefined;
+    }
     const record = { id: crypto.randomUUID(), name, config: { ...settings, type: kind.kind } };
-    if (directoryField(kind)) await pickDirectory(record.id, remember_directory_handle);
     records.push(record);
     addWorkspaceOption(record);
     nameInput.value = "";
@@ -159,6 +188,18 @@ workspace.addEventListener("change", () => {
   return run(() => activate(records.find(({ id }) => id === workspace.value)));
 });
 
+rebind.addEventListener("click", () => {
+  if (!confirmDiscard()) return;
+  return run(async () => {
+    const record = records.find(({ id }) => id === active.id);
+    const directory = directoryField(active.kind);
+    const parentHandle = await selectParentDirectory();
+    await bindWorkspace(parentHandle, save_directory_handle, record.config[directory.key]);
+    workspaces.delete(record.id);
+    await activate(record);
+  });
+});
+
 reconnect.addEventListener("click", () => {
   if (recovery === "sign-in" && !confirmDiscard()) return;
   return run(async () => {
@@ -169,11 +210,7 @@ reconnect.addEventListener("click", () => {
       location.assign(url);
       return;
     }
-    if (recovery === "directory") {
-      await pickDirectory(active.id, remember_directory_handle);
-    } else {
-      await active.requestPermission();
-    }
+    await active.requestPermission();
     await loadNote(content.value !== baseline ? content.value : undefined);
   });
 });

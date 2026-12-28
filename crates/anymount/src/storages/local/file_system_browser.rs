@@ -1,18 +1,16 @@
 use super::{
     LocalDirEntry, LocalFileSystem, LocalStorage, WriteSession,
-    open_directory_handle::open_directory_handle,
+    open_directory_handle::open_directory_handle, parse_path,
 };
 
 use crate::domain::{
     ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
-    StorageAccessError, StorageConfig, StorageConnector, StorageField,
-    StoragePath, StorageRegistration, WriteFileError, WriteFileSession,
+    StorageAccessError, StoragePath, WriteFileError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
-use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -20,6 +18,7 @@ use wasm_bindgen_futures::JsFuture;
 #[derive(Clone)]
 pub struct FileSystem {
     handle: JsValue,
+    child: Option<String>,
 }
 
 impl LocalStorage {
@@ -33,7 +32,10 @@ impl LocalStorage {
 
 impl FileSystem {
     fn new(handle: JsValue) -> Self {
-        Self { handle }
+        Self {
+            handle,
+            child: None,
+        }
     }
 }
 
@@ -53,9 +55,7 @@ impl LocalFileSystem for FileSystem {
             .map_err(|error| self.read_dir_error(error))?;
         let iterator = call(&directory, "values", &Array::new())
             .map_err(|error| self.read_dir_error(error))?;
-        let storage = Self {
-            handle: self.handle.clone(),
-        };
+        let storage = self.clone();
         Ok(Box::pin(futures::stream::unfold(
             Some((iterator, storage)),
             |state| async move {
@@ -237,6 +237,9 @@ impl FileSystem {
         directories: &[&std::ffi::OsStr],
     ) -> Result<JsValue, JsValue> {
         let mut parent = self.handle.clone();
+        if let Some(child) = &self.child {
+            parent = resolve_child_directory(&parent, child).await?;
+        }
         for directory in directories {
             let name = directory
                 .to_str()
@@ -279,51 +282,48 @@ impl FileSystem {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-struct BrowserStorageConfig;
-
-inventory::submit! { StorageRegistration::new::<BrowserStorageConfig>() }
-
-impl StorageConfig for BrowserStorageConfig {
-    fn kind() -> &'static str {
-        "browser"
-    }
-
-    fn fields() -> Option<&'static [StorageField]> {
-        Some(&[StorageField::Directory { label: "Folder" }])
-    }
-
-    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
-        Box::new(BrowserStorageConnector {
-            identity: JsValue::from_str(&identity),
-        })
-    }
-}
-
-struct BrowserStorageConnector {
-    identity: JsValue,
-}
-
-#[async_trait(?Send)]
-impl StorageConnector for BrowserStorageConnector {
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        let directory = open_directory_handle(&self.identity, None)
+pub async fn connect_local(
+    path: &str,
+) -> Result<Box<dyn Storage>, ConnectStorageError> {
+    let parsed =
+        parse_path(path).ok_or_else(|| ConnectStorageError::Failed {
+            kind: "local",
+            message: "invalid local source path".into(),
+        })?;
+    let handle =
+        open_directory_handle(&JsValue::from_str(parsed.root_key), None)
             .await
             .map_err(|error| ConnectStorageError::Failed {
-                kind: BrowserStorageConfig::kind(),
+                kind: "local",
                 message: format!(
                     "could not read saved directory handle: {}",
                     js_message(&error)
                 ),
             })?;
-        if directory.is_null() || directory.is_undefined() {
-            return Err(ConnectStorageError::MissingInput {
-                kind: BrowserStorageConfig::kind(),
-                input: "directory handle",
-            });
-        }
-        Ok(Box::new(LocalStorage::from_directory_handle(directory)))
+    if handle.is_null() || handle.is_undefined() {
+        return Err(ConnectStorageError::MissingInput {
+            kind: "local",
+            input: "directory handle",
+        });
     }
+    Ok(Box::new(LocalStorage {
+        file_system: FileSystem {
+            handle,
+            child: parsed.child_name.map(str::to_owned),
+        },
+    }))
+}
+
+pub async fn resolve_child_directory(
+    parent: &JsValue,
+    child: &str,
+) -> Result<JsValue, JsValue> {
+    call_async(
+        parent,
+        "getDirectoryHandle",
+        &Array::of1(&JsValue::from_str(child)),
+    )
+    .await
 }
 
 async fn call_async(
@@ -400,16 +400,116 @@ impl StorageAccess for FileSystem {
             .await
             .map_err(connect_permission_error)?;
         }
-        Ok(permission.as_string().as_deref() == Some("granted"))
+        if permission.as_string().as_deref() != Some("granted") {
+            return Ok(false);
+        }
+        match self
+            .directory_handle(&[])
+            .await
+            .map_err(connect_permission_error)
+        {
+            Ok(_) => Ok(true),
+            Err(StorageAccessError::PermissionDenied)
+                if !request_permission =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalStorage, ReadFileAtError, Storage, StoragePath};
-    use crate::test_utils::mocks::{FakeBrowserDirectoryHandle, FakeWriter};
+    use super::{
+        LocalStorage, ReadFileAtError, Storage, StoragePath, connect_local,
+    };
+    use crate::test_utils::{
+        mock_directory_handle_store,
+        mocks::{FakeBrowserDirectoryHandle, FakeWriter},
+    };
+    use js_sys::{Function, Reflect};
     use std::path::PathBuf;
+    use wasm_bindgen::JsValue;
     use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    async fn reconnect_defers_child_lookup_until_permission_is_granted() {
+        let (restore, handles) = mock_directory_handle_store();
+        let parent = Function::new_no_args(
+            r#"
+            const parent = {
+                permission: 'prompt', lookups: 0, requests: 0,
+                async queryPermission() { return this.permission; },
+                async requestPermission() { this.requests++; this.permission = 'granted'; return this.permission; },
+                async getDirectoryHandle(name) {
+                    this.lookups++;
+                    if (this.permission !== 'granted' || this.revoked) throw new DOMException('denied', 'NotAllowedError');
+                    if (name !== 'child') throw new DOMException('missing', 'NotFoundError');
+                    return { async getFileHandle() {
+                        return { async getFile() { return { slice() {
+                            return { async arrayBuffer() { return new Uint8Array([42]).buffer; } };
+                        } }; } };
+                    } };
+                }
+            };
+            return parent;
+            "#,
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("parent handle");
+        handles.set(&"/workspace".into(), &parent);
+        let storage = connect_local("/workspace/child").await.expect("connect");
+        let missing = connect_local("/workspace/missing")
+            .await
+            .expect("deferred connect");
+        assert_eq!(
+            Reflect::get(&parent, &"lookups".into())
+                .expect("lookups")
+                .as_f64(),
+            Some(0.0)
+        );
+        let access = storage.access().expect("access");
+        assert!(!access.check(false).await.expect("check permission"));
+        assert!(access.check(true).await.expect("request permission"));
+        assert!(missing.access().expect("access").check(true).await.is_err());
+        let mut writer = FakeWriter::new();
+        storage
+            .read_file_at(
+                StoragePath::try_from(PathBuf::from("file")).expect("path"),
+                &mut writer,
+                0..1,
+            )
+            .await
+            .expect("read child");
+        assert_eq!(writer.bytes, [42]);
+        assert_eq!(
+            Reflect::get(&parent, &"requests".into())
+                .expect("requests")
+                .as_f64(),
+            Some(1.0)
+        );
+        assert!(
+            missing
+                .access()
+                .expect("access")
+                .check(false)
+                .await
+                .is_err()
+        );
+        Reflect::set(&parent, &"revoked".into(), &JsValue::TRUE)
+            .expect("revoke permission");
+        assert!(
+            !access
+                .check(false)
+                .await
+                .expect("revoked while resolving child")
+        );
+        assert!(access.check(true).await.is_err());
+        restore
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB");
+    }
 
     #[wasm_bindgen_test]
     async fn browser_reads_bound_ranges_before_writing_to_the_sink() {
