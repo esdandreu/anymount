@@ -23,8 +23,7 @@ use write_session_native::WriteSession;
 use crate::domain::{
     ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageConfig,
-    StorageConnector, StorageField, StoragePath, StorageRegistration,
-    WriteFileSession,
+    StorageConnector, StorageField, StorageKind, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,7 @@ struct LocalStorageConfig {
 }
 
 impl LocalStorageConfig {
-    const REGISTRATION: StorageRegistration = StorageRegistration::new::<Self>(
+    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
         "local",
         Some(&[StorageField::Directory {
             key: "path",

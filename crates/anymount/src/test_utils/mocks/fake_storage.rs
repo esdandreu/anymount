@@ -2,8 +2,8 @@ use super::WriteSessionState;
 use crate::domain::{
     ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConfig, StorageConnector, StorageField, StoragePath,
-    StorageRegistration, WriteFileSession,
+    StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
+    WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{
@@ -23,7 +23,7 @@ struct FakeStorageConfig {
 }
 
 impl FakeStorageConfig {
-    const REGISTRATION: StorageRegistration = StorageRegistration::new::<Self>(
+    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
         "test-memory",
         Some(&[StorageField::Text {
             key: "note",

@@ -22,7 +22,7 @@ in configuration JSON and its required public `fields`. Each field has a
 label and a config key. A `text` field takes a string; a `directory` field
 takes the source returned by the browser's directory binding step.
 To include a new provider, create a registration constant with
-`StorageRegistration::new::<YourConfig>(kind, fields)` and submit it with
+`StorageKind::new::<YourConfig>(kind, fields)` and submit it with
 `inventory::submit!` in the Wasm build. Have `StorageConfig::kind()` return the
 kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.

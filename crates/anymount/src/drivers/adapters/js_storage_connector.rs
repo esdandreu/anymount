@@ -1,7 +1,7 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
-    StorageConnector, StorageRegistration,
+    StorageConnector, StorageKind,
 };
 use js_sys::{Function, Object, Reflect};
 use std::{
@@ -38,7 +38,7 @@ impl JsStorageConnector {
     #[wasm_bindgen(js_name = storageKinds)]
     pub fn storage_kinds() -> Result<JsValue, JsValue> {
         let mut kinds: Vec<_> =
-            inventory::iter::<StorageRegistration>.into_iter().collect();
+            inventory::iter::<StorageKind>.into_iter().collect();
         kinds.sort_unstable_by_key(|entry| entry.kind());
         if let Some(pair) = kinds
             .windows(2)

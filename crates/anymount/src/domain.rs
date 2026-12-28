@@ -28,4 +28,4 @@ pub use storage::{
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConnector, StoragePath, WriteFileError, WriteFileSession,
 };
-pub use storage_config::{StorageConfig, StorageField, StorageRegistration};
+pub use storage_config::{StorageConfig, StorageField, StorageKind};

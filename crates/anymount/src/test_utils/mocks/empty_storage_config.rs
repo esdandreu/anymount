@@ -1,15 +1,14 @@
 use super::NoOpStorage;
 use crate::domain::{
-    ConnectStorageError, Storage, StorageConfig, StorageConnector,
-    StorageRegistration,
+    ConnectStorageError, Storage, StorageConfig, StorageConnector, StorageKind,
 };
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EmptyStorageConfig;
 
 impl EmptyStorageConfig {
-    const REGISTRATION: StorageRegistration =
-        StorageRegistration::new::<Self>("empty", Some(&[]));
+    const REGISTRATION: StorageKind =
+        StorageKind::new::<Self>("empty", Some(&[]));
 }
 
 inventory::submit! { EmptyStorageConfig::REGISTRATION }

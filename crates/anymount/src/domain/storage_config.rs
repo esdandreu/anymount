@@ -47,7 +47,7 @@ pub trait StorageConfig:
 
 /// Links a concrete config to discovery and tagged deserialization.
 #[derive(Debug, Serialize)]
-pub struct StorageRegistration {
+pub struct StorageKind {
     kind: &'static str,
     fields: Option<&'static [StorageField]>,
     #[serde(skip)]
@@ -57,7 +57,7 @@ pub struct StorageRegistration {
         -> Result<Box<dyn StorageConfig>, erased_serde::Error>,
 }
 
-impl StorageRegistration {
+impl StorageKind {
     /// Creates a registration to submit through `inventory`.
     ///
     /// Pass `None` to omit the provider from discovery, or `Some(&[])` when
@@ -87,9 +87,9 @@ impl StorageRegistration {
     }
 }
 
-inventory::collect!(StorageRegistration);
+inventory::collect!(StorageKind);
 
-impl<'de> DeserializeSeed<'de> for &StorageRegistration {
+impl<'de> DeserializeSeed<'de> for &StorageKind {
     type Value = Box<dyn StorageConfig>;
 
     fn deserialize<D: Deserializer<'de>>(
@@ -105,10 +105,10 @@ struct ConfigVisitor;
 
 impl<'de> SeedFactory<'de, String> for ConfigVisitor {
     type Value = Box<dyn StorageConfig>;
-    type Seed = &'static StorageRegistration;
+    type Seed = &'static StorageKind;
 
     fn seed<E: de::Error>(self, tag: String) -> Result<Self::Seed, E> {
-        let mut matches = inventory::iter::<StorageRegistration>
+        let mut matches = inventory::iter::<StorageKind>
             .into_iter()
             .filter(|entry| entry.kind() == tag);
         let entry = matches.next().ok_or_else(|| {
@@ -228,12 +228,12 @@ dyn_clone::clone_trait_object!(StorageConfig);
 
 #[cfg(test)]
 mod tests {
-    use super::{StorageConfig, StorageRegistration};
+    use super::{StorageConfig, StorageKind};
     use crate::domain::ConnectStorageError;
 
     #[test]
     fn discovery_uses_the_registered_config() {
-        let registration = inventory::iter::<StorageRegistration>
+        let registration = inventory::iter::<StorageKind>
             .into_iter()
             .find(|entry| entry.kind() == "test-memory")
             .expect("test provider registered");

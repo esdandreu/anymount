@@ -10,7 +10,7 @@ pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,
-    StorageConnector, StorageField, StorageRegistration,
+    StorageConnector, StorageField, StorageKind,
 };
 use grant_binding::GrantBinding;
 use oauth_runtime::OAuthRuntime;
@@ -58,7 +58,7 @@ impl fmt::Debug for OneDriveConfig {
     }
 }
 impl OneDriveConfig {
-    const REGISTRATION: StorageRegistration = StorageRegistration::new::<Self>(
+    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
         "onedrive",
         Some(&[StorageField::Text {
             key: "client_id",
@@ -154,14 +154,12 @@ mod tests {
         one_drive_connector::with_runtime,
         test_utils::{FakeOAuthRuntime, config, connector},
     };
-    use crate::domain::{
-        AuthorizationError, StorageConfig, StorageRegistration,
-    };
+    use crate::domain::{AuthorizationError, StorageConfig, StorageKind};
     use serde_json::json;
 
     #[test]
     fn discovered_configuration_round_trips_native_formats() {
-        let kind = inventory::iter::<StorageRegistration>
+        let kind = inventory::iter::<StorageKind>
             .into_iter()
             .find(|entry| entry.kind() == "onedrive")
             .expect("discover OneDrive");
