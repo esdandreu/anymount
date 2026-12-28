@@ -23,8 +23,8 @@ pub enum StorageField {
     },
     /// A directory selected by the host.
     ///
-    /// Declare at most one. Browser hosts save its handle by configuration
-    /// identity, outside the serialized settings.
+    /// The browser host stores one handle per configuration identity,
+    /// outside the serialized settings.
     Directory { label: &'static str },
 }
 
