@@ -10,8 +10,7 @@ pub fn get_default_driver_config()
 -> Result<&'static dyn DriverConfig, NoDefaultDriver> {
     DEFAULT_DRIVER_CONFIG
         .get_or_init(|| {
-            inventory::iter::<DefaultDriverConfig>
-                .into_iter()
+            DefaultDriverConfig::list()
                 .max_by_key(|entry| entry.priority)
                 .map(|entry| entry.config)
         })
