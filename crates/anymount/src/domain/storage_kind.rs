@@ -1,5 +1,5 @@
 use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
+    Deserialize, Deserializer, Serialize,
     de::{
         self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess,
         Visitor,
@@ -9,7 +9,7 @@ use serde::{
 use serde_tagged::de::{SeedFactory, internal};
 use std::{fmt, marker::PhantomData};
 
-use super::StorageConnector;
+use super::StorageConfig;
 
 /// Describes a required, non-secret provider setup input.
 #[derive(Debug, serde::Serialize)]
@@ -27,22 +27,6 @@ pub enum StorageField {
         key: &'static str,
         label: &'static str,
     },
-}
-
-/// Configures a storage provider.
-///
-/// Serialize settings as a map, or use a unit struct for providers with no
-/// settings. The registry adds the reserved `type` field.
-pub trait StorageConfig:
-    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
-{
-    /// Returns the registration's kind, stored as `type`.
-    fn kind(&self) -> &'static str;
-
-    /// Creates a local connector for the host's stable record identity.
-    ///
-    /// Drivers may clone these settings first. Keep live state in the connector.
-    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
 }
 
 /// Links a concrete config to discovery and tagged deserialization.
@@ -202,29 +186,6 @@ impl<'de> Deserialize<'de> for Box<dyn StorageConfig> {
         deserializer.deserialize_map(ConfigVisitor)
     }
 }
-
-#[derive(Serialize)]
-struct TaggedConfig<'a> {
-    #[serde(rename = "type")]
-    tag: &'static str,
-    #[serde(flatten)]
-    settings: &'a dyn erased_serde::Serialize,
-}
-
-impl Serialize for dyn StorageConfig {
-    fn serialize<S: Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        TaggedConfig {
-            tag: self.kind(),
-            settings: self,
-        }
-        .serialize(serializer)
-    }
-}
-
-dyn_clone::clone_trait_object!(StorageConfig);
 
 #[cfg(test)]
 mod tests {

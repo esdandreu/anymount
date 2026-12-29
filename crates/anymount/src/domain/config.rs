@@ -1,6 +1,7 @@
+use serde::{Serialize, Serializer};
 use std::path::PathBuf;
 
-use super::{DriverConfig, StorageConfig};
+use super::{DriverConfig, StorageConnector};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -12,3 +13,42 @@ pub struct MountConfig {
     pub path: PathBuf,
     pub storage: Box<dyn StorageConfig>,
 }
+
+/// Configures a storage provider.
+///
+/// Serialize settings as a map, or use a unit struct for providers with no
+/// settings. The registry adds the reserved `type` field.
+pub trait StorageConfig:
+    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
+{
+    /// Returns the registration's kind, stored as `type`.
+    fn kind(&self) -> &'static str;
+
+    /// Creates a local connector for the host's stable record identity.
+    ///
+    /// Drivers may clone these settings first. Keep live state in the connector.
+    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
+}
+
+#[derive(Serialize)]
+struct TaggedConfig<'a> {
+    #[serde(rename = "type")]
+    tag: &'static str,
+    #[serde(flatten)]
+    settings: &'a dyn erased_serde::Serialize,
+}
+
+impl Serialize for dyn StorageConfig {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        TaggedConfig {
+            tag: self.kind(),
+            settings: self,
+        }
+        .serialize(serializer)
+    }
+}
+
+dyn_clone::clone_trait_object!(StorageConfig);

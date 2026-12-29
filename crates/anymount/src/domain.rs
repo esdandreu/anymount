@@ -5,14 +5,14 @@ mod dir_entry;
 mod driver;
 mod mount;
 mod storage;
-mod storage_config;
+mod storage_kind;
 
 pub use authorization::{
     Authorization, AuthorizationAttempt, AuthorizationError, CredentialEdit,
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
-pub use config::{Config, MountConfig};
+pub use config::{Config, MountConfig, StorageConfig};
 pub use config_repository::{
     ConfigLookupError, ConfigRepository, ConfigUpdate, ConfigUpdateError,
     DriverUpdate, MountConfigUpdate, StorageUpdate,
@@ -28,4 +28,4 @@ pub use storage::{
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConnector, StoragePath, WriteFileError, WriteFileSession,
 };
-pub use storage_config::{StorageConfig, StorageField, StorageKind};
+pub use storage_kind::{StorageField, StorageKind};

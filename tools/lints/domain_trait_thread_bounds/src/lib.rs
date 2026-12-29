@@ -86,7 +86,7 @@ fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
     );
     let legacy_bounds = matches!(
         location,
-        (Some("storage_config"), Some("StorageConfig"))
+        (Some("config"), Some("StorageConfig"))
             | (Some("dir_entry"), Some("DirEntry"))
             | (Some("driver"), Some("DriverConfig"))
             | (Some("storage"), Some("StorageConnector"))
@@ -115,10 +115,7 @@ fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
     for &id in items {
         let item = cx.tcx.hir_trait_item(id);
         check.legacy_reference = match (location, item.ident.name.as_str()) {
-            (
-                (Some("storage_config"), Some("StorageConfig")),
-                "create_connector",
-            )
+            ((Some("config"), Some("StorageConfig")), "create_connector")
             | ((Some("driver"), Some("Driver")), "mount") => {
                 Some(["domain", "storage", "StorageConnector"])
             }
