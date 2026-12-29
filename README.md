@@ -96,6 +96,12 @@ flowchart TD
     mounting --> result["Mount"]
 ```
 
+## Storages
+
+### Onedrive
+
+Connecting Onedrive storages requires registering your application in [Microsoft Entra ID App Registration](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM).
+
 ## Notable dependencies
 
 ### Windows
