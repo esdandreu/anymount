@@ -7,15 +7,14 @@ use crate::domain::{
 pub struct EmptyStorageConfig;
 
 impl EmptyStorageConfig {
-    const REGISTRATION: StorageKind =
-        StorageKind::new::<Self>("empty", Some(&[]));
+    const KIND: StorageKind = StorageKind::new::<Self>("empty", Some(&[]));
 }
 
-inventory::submit! { EmptyStorageConfig::REGISTRATION }
+inventory::submit! { EmptyStorageConfig::KIND }
 
 impl StorageConfig for EmptyStorageConfig {
     fn kind(&self) -> &'static str {
-        Self::REGISTRATION.kind()
+        Self::KIND.kind()
     }
 
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
