@@ -10,8 +10,9 @@ pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,
-    StorageConnector, StorageField, StorageKind,
+    StorageConnector, StorageField,
 };
+use crate::register_storage_kind;
 use grant_binding::GrantBinding;
 use oauth_runtime::OAuthRuntime;
 use one_drive_connector::{OneDriveConnector, RequestCredential};
@@ -58,14 +59,6 @@ impl fmt::Debug for OneDriveConfig {
     }
 }
 impl OneDriveConfig {
-    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
-        "onedrive",
-        Some(&[StorageField::Text {
-            key: "client_id",
-            label: "Microsoft application (client) ID",
-        }]),
-    );
-
     /// Creates an independent connector from the saved credentials.
     ///
     /// # Errors
@@ -120,7 +113,14 @@ fn connect_error(error: AuthorizationError) -> ConnectStorageError {
         }
     }
 }
-inventory::submit! { OneDriveConfig::REGISTRATION }
+register_storage_kind!(
+    OneDriveConfig,
+    "onedrive",
+    Some(&[StorageField::Text {
+        key: "client_id",
+        label: "Microsoft application (client) ID",
+    }]),
+);
 
 impl StorageConfig for OneDriveConfig {
     fn kind(&self) -> &'static str {

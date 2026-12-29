@@ -21,11 +21,11 @@ without opening them. Each entry includes the provider `kind` stored as `type`
 in configuration JSON and its required public `fields`. Each field has a
 label and a config key. A `text` field takes a string; a `directory` field
 takes the source returned by the browser's directory binding step.
-To include a new provider, create a registration constant with
-`StorageKind::new::<YourConfig>(kind, fields)` and submit it with
-`inventory::submit!` in the Wasm build. Have `StorageConfig::kind()` return the
-kind from that same constant. Pass `None` for fields to omit the provider from
-discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
+Include a provider in the Wasm build with
+`anymount::register_storage_kind!(YourConfig, kind, fields)`. Have
+`StorageConfig::kind()` return `Self::REGISTRATION.kind()`. Pass `None` for fields
+to omit the kind from discovery without disabling decoding, or `Some(&[])` if
+setup needs no inputs.
 
 Create a `JsStorageConnector` with tagged storage JSON, such as
 `{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.

@@ -78,6 +78,26 @@ impl StorageKind {
 
 inventory::collect!(StorageKind);
 
+/// Registers a storage config with its kind and public setup fields.
+///
+/// Defines `REGISTRATION` on the config type. Return
+/// `Self::REGISTRATION.kind()` from its `StorageConfig::kind()` implementation.
+/// Pass `None` for fields to omit the kind from discovery, or `Some(&[])`
+/// if it needs no setup inputs.
+#[macro_export]
+macro_rules! register_storage_kind {
+    ($config:ty, $kind:expr, $fields:expr $(,)?) => {
+        impl $config {
+            const REGISTRATION: $crate::domain::StorageKind =
+                $crate::domain::StorageKind::new::<Self>($kind, $fields);
+        }
+
+        $crate::domain::__submit_storage_kind! {
+            <$config>::REGISTRATION
+        }
+    };
+}
+
 impl<'de> DeserializeSeed<'de> for &StorageKind {
     type Value = Box<dyn StorageConfig>;
 

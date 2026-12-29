@@ -19,6 +19,8 @@ pub use config_repository::{
 };
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
+#[doc(hidden)]
+pub use inventory::submit as __submit_storage_kind;
 pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };

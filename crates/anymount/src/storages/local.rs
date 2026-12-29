@@ -23,8 +23,9 @@ use write_session_native::WriteSession;
 use crate::domain::{
     ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageConfig,
-    StorageConnector, StorageField, StorageKind, StoragePath, WriteFileSession,
+    StorageConnector, StorageField, StoragePath, WriteFileSession,
 };
+use crate::register_storage_kind;
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -35,17 +36,14 @@ struct LocalStorageConfig {
     path: String,
 }
 
-impl LocalStorageConfig {
-    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
-        "local",
-        Some(&[StorageField::Directory {
-            key: "path",
-            label: "Folder",
-        }]),
-    );
-}
-
-inventory::submit! { LocalStorageConfig::REGISTRATION }
+register_storage_kind!(
+    LocalStorageConfig,
+    "local",
+    Some(&[StorageField::Directory {
+        key: "path",
+        label: "Folder",
+    }]),
+);
 
 impl StorageConfig for LocalStorageConfig {
     fn kind(&self) -> &'static str {
