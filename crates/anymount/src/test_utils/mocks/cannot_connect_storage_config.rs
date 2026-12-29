@@ -8,15 +8,14 @@ pub struct CannotConnectStorageConfig {
 }
 
 impl CannotConnectStorageConfig {
-    const REGISTRATION: StorageKind =
-        StorageKind::new::<Self>("cannot-connect", None);
+    const KIND: StorageKind = StorageKind::new::<Self>("cannot-connect", None);
 }
 
-inventory::submit! { CannotConnectStorageConfig::REGISTRATION }
+inventory::submit! { CannotConnectStorageConfig::KIND }
 
 impl StorageConfig for CannotConnectStorageConfig {
     fn kind(&self) -> &'static str {
-        Self::REGISTRATION.kind()
+        Self::KIND.kind()
     }
 
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {

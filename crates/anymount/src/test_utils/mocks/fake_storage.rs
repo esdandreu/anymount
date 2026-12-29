@@ -23,7 +23,7 @@ struct FakeStorageConfig {
 }
 
 impl FakeStorageConfig {
-    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
+    const KIND: StorageKind = StorageKind::new::<Self>(
         "test-memory",
         Some(&[StorageField::Text {
             key: "note",
@@ -32,11 +32,11 @@ impl FakeStorageConfig {
     );
 }
 
-inventory::submit! { FakeStorageConfig::REGISTRATION }
+inventory::submit! { FakeStorageConfig::KIND }
 
 impl StorageConfig for FakeStorageConfig {
     fn kind(&self) -> &'static str {
-        Self::REGISTRATION.kind()
+        Self::KIND.kind()
     }
 
     fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {
