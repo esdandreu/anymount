@@ -74,25 +74,6 @@ stateDiagram-v2
     For example, on Windows the Cloud Filter driver is not running and there are
     no callbacks for filesystem events.
 
-## Architecture
-
-`anymount` is organized around three layers.
-
-- `domain` models driver concepts and invariants. It owns driver,
-  storage, and telemetry specifications without filesystem, UI, or platform
-  code.
-- Application code orchestrates use cases such as connecting a saved mount or
-  updating its configuration using the domain interfaces.
-- Adapters live at the edges. CLI and TUI handle input and output, `config`
-  persists named drivers, `telemetry` builds observability, `auth`
-  handles external authorization flows, `service` hosts long-running
-  driver processes and control transport, and `drivers` / `storages`
-  integrate with platform APIs.
-
-Dependency direction flows inward: frontends call `application`,
-`application` works in terms of `domain`, and adapters implement the
-external details around those layers.
-
 ```mermaid
 flowchart TD
     app["App (TUI, CLI, or library caller)"]
@@ -115,36 +96,6 @@ flowchart TD
     mounting --> result["Mount"]
 ```
 
-Storage implementations return directory entries through the domain `DirEntry`
-trait. Each storage implementation defines its own entry type.
-
-Range reads accept `futures::io::AsyncWrite + Unpin` sinks, including
-`WriteFileSession` directly. Requested source bytes are written sequentially at
-the sink's current position, independently of the source offset. Reads await
-partial writes and backpressure, but never flush, close, finish, or abort the
-caller-owned sink. Storage reads return the copied byte count, including short
-reads at EOF; the `read_file_at` helper requires the entire requested range.
-Sink failures retain their `std::io::Error` in `ReadFileAtError::Write`.
-
-Writable storage starts a `WriteFileSession` through `Storage::start_write_file`.
-Startup failures return `StartWriteFileError`; session failures use
-`WriteFileError`.
-Sessions implement `futures::io::AsyncWrite` with incremental backpressure;
-neither flush nor close commits a file. Close seals input. Call `finish` to
-finalize any transforming wrappers before committing downstream, or await
-`abort` to discard staged output. Dropping a session cannot await cleanup, and
-canceling a finish cannot undo a commit already submitted to the provider.
-Native Local storage, browser directory storage, and OneDrive support writes
-(up to 1 MiB per file on OneDrive). This is a storage API capability: writes
-through OS-mounted paths are not sent back to storage by the FUSE or Windows
-Cloud Filter drivers.
-
-OneDrive uses the same connector on native and Wasm targets. Set `client_id`
-to your public app registration. Browser callers need a matching SPA redirect
-URI and endpoints that allow their origin to make OAuth and Graph requests.
-The download origin must expose `Content-Range` on partial responses. The
-connector updates credentials in memory; mounting does not save them.
-
 ## Notable dependencies
 
 ### Windows
@@ -164,10 +115,10 @@ mise run test
 ## Roadmap
 
 - [x] Storage write interface.
-- [ ] Storage auth interface.
+- [x] Storage auth interface.
 - [ ] Local storage.
 - [ ] FUSE driver.
-- [ ] OneDrive storage.
+- [x] OneDrive storage.
 - [ ] S3 storage.
 - [ ] GDrive storage.
 - [ ] Interface for mount management. List mounts, connect/disconnect, edit existing mounts and add new ones.
