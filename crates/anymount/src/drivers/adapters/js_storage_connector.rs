@@ -37,8 +37,7 @@ impl JsStorageConnector {
     /// Returns an error if the list cannot be encoded for JavaScript.
     #[wasm_bindgen(js_name = storageKinds)]
     pub fn storage_kinds() -> Result<JsValue, JsValue> {
-        let mut kinds: Vec<_> =
-            inventory::iter::<StorageKind>.into_iter().collect();
+        let mut kinds = StorageKind::list();
         kinds.sort_unstable_by_key(|entry| entry.kind());
         if let Some(pair) = kinds
             .windows(2)

@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn discovered_configuration_round_trips_native_formats() {
-        let kind = inventory::iter::<StorageKind>
+        let kind = StorageKind::list()
             .into_iter()
             .find(|entry| entry.kind() == "onedrive")
             .expect("discover OneDrive");

@@ -60,6 +60,11 @@ impl StorageKind {
         }
     }
 
+    /// Returns all registered storage kinds in unspecified order.
+    pub fn list() -> Vec<&'static Self> {
+        inventory::iter::<Self>.into_iter().collect()
+    }
+
     /// Returns the kind used to decode this config.
     pub fn kind(&self) -> &'static str {
         self.kind
@@ -194,7 +199,7 @@ mod tests {
 
     #[test]
     fn discovery_uses_the_registered_config() {
-        let registration = inventory::iter::<StorageKind>
+        let registration = StorageKind::list()
             .into_iter()
             .find(|entry| entry.kind() == "test-memory")
             .expect("test provider registered");
