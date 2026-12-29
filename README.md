@@ -2,6 +2,8 @@
 
 [![codecov](https://codecov.io/gh/esdandreu/anymount/graph/badge.svg)](https://codecov.io/gh/esdandreu/anymount)
 
+_Mount anything anywhere_
+
 Mount cloud storage as local filesystems using platform-native APIs. Today,
 storage providers offer both the storage service and the client software used to
 access it. Storage providers have no incentive to build client software that
