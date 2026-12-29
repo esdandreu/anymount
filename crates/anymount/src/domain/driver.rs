@@ -39,6 +39,13 @@ pub struct DefaultDriverConfig {
 
 inventory::collect!(DefaultDriverConfig);
 
+impl DefaultDriverConfig {
+    /// Lists registered default driver candidates in unspecified order.
+    pub fn list() -> impl Iterator<Item = &'static Self> {
+        inventory::iter::<Self>.into_iter()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MountError {
     /// The storage configuration could not be connected.
