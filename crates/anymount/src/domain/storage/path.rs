@@ -1,6 +1,9 @@
 //! Defines validated storage-relative paths.
 
-use std::path::{Component, Path, PathBuf};
+mod invalid_storage_path;
+
+pub use invalid_storage_path::InvalidStoragePath;
+use std::path::{Path, PathBuf};
 
 /// Identifies a path within a storage root.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -23,41 +26,9 @@ impl StoragePath {
     }
 }
 
-impl TryFrom<PathBuf> for StoragePath {
-    type Error = InvalidStoragePath;
-
-    fn try_from(path: PathBuf) -> Result<Self, Self::Error> {
-        let is_valid = path.as_os_str().is_empty()
-            || path
-                .components()
-                .all(|component| matches!(component, Component::Normal(_)));
-        if is_valid {
-            Ok(Self(path))
-        } else {
-            Err(InvalidStoragePath { path })
-        }
-    }
-}
-
 impl AsRef<Path> for StoragePath {
     fn as_ref(&self) -> &Path {
         self.as_path()
-    }
-}
-
-/// Reports a path that cannot be resolved within a storage root.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error(
-    "storage paths must be relative and contain only normal components: {path:?}"
-)]
-pub struct InvalidStoragePath {
-    path: PathBuf,
-}
-
-impl InvalidStoragePath {
-    /// Returns the rejected path.
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 

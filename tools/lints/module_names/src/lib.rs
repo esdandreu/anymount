@@ -25,14 +25,20 @@ rustc_lint_defs::declare_lint!(
     "module names and mock exports must follow project conventions"
 );
 
-rustc_lint_defs::declare_lint_pass!(ModuleNames => [MODULE_NAMES]);
+rustc_lint_defs::declare_lint!(
+    pub DOMAIN_ENTITY_PER_FILE,
+    Deny,
+    "each domain source file must define exactly one public trait or struct"
+);
+
+rustc_lint_defs::declare_lint_pass!(ModuleNames => [MODULE_NAMES, DOMAIN_ENTITY_PER_FILE]);
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
     _sess: &rustc_session::Session,
     lint_store: &mut rustc_lint::LintStore,
 ) {
-    lint_store.register_lints(&[MODULE_NAMES]);
+    lint_store.register_lints(&[MODULE_NAMES, DOMAIN_ENTITY_PER_FILE]);
     lint_store.register_late_lint_pass(Box::new(|_| Box::new(ModuleNames)));
 }
 
@@ -49,16 +55,21 @@ impl<'tcx> LateLintPass<'tcx> for ModuleNames {
             return;
         };
         for source_dir in ["crates", "tools"] {
-            match validate_module_names(&workspace_root.join(source_dir)) {
+            match validate_modules(&workspace_root.join(source_dir)) {
                 Ok(issues) => {
-                    for issue in issues {
-                        cx.opt_span_lint(
-                            MODULE_NAMES,
-                            Some(rustc_span::DUMMY_SP),
-                            rustc_errors::DiagDecorator(|diagnostic| {
-                                diagnostic.primary_message(issue);
-                            }),
-                        );
+                    for (lint, messages) in [
+                        (MODULE_NAMES, issues.names),
+                        (DOMAIN_ENTITY_PER_FILE, issues.domain_entities),
+                    ] {
+                        for message in messages {
+                            cx.opt_span_lint(
+                                lint,
+                                Some(rustc_span::DUMMY_SP),
+                                rustc_errors::DiagDecorator(|diagnostic| {
+                                    diagnostic.primary_message(message);
+                                }),
+                            );
+                        }
                     }
                 }
                 Err(error) => {
@@ -77,21 +88,50 @@ impl<'tcx> LateLintPass<'tcx> for ModuleNames {
     }
 }
 
-fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
+#[derive(Default)]
+struct ModuleIssues {
+    names: Vec<String>,
+    domain_entities: Vec<String>,
+}
+
+fn validate_modules(source_dir: &Path) -> std::io::Result<ModuleIssues> {
     let mut files = Vec::new();
     find_rust_files(source_dir, &mut files)?;
     files.sort();
 
-    let mut issues = Vec::new();
+    let domain_dir = source_dir.join("anymount/src/domain");
+    let mut issues = ModuleIssues::default();
     for file in files {
         let contents = fs::read_to_string(&file)?;
         let syntax = syn::parse_file(&contents).map_err(|error| {
             std::io::Error::new(std::io::ErrorKind::InvalidData, error)
         })?;
         let display_path = file.strip_prefix(source_dir).unwrap_or(&file);
+        if file.starts_with(&domain_dir) {
+            let count = syntax
+                .items
+                .iter()
+                .filter(|item| match item {
+                    syn::Item::Struct(item) => {
+                        matches!(item.vis, syn::Visibility::Public(_))
+                    }
+                    syn::Item::Trait(item) => {
+                        matches!(item.vis, syn::Visibility::Public(_))
+                    }
+                    _ => false,
+                })
+                .count();
+            if count != 1 {
+                issues.domain_entities.push(format!(
+                    "`{}` must define exactly one public trait or struct; found {count}",
+                    display_path.display()
+                ));
+            }
+        }
+
         PlatformModulePaths {
             source: display_path,
-            issues: &mut issues,
+            issues: &mut issues.names,
         }
         .visit_file(&syntax);
 
@@ -102,7 +142,7 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
             .collect::<Vec<_>>();
 
         if is_mock_module_file(&file) {
-            issues.extend(validate_mock_exports(&file, &syntax)?);
+            issues.names.extend(validate_mock_exports(&file, &syntax)?);
         }
 
         if public_items.is_empty() || is_special_module_file(&file) {
@@ -118,7 +158,7 @@ fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
         }) {
             let exports = public_items.join("`, `");
             let expected = expected.join("` or `");
-            issues.push(format!(
+            issues.names.push(format!(
                 "module `{}` exports `{exports}`; rename it to `{expected}`",
                 display_path.display()
             ));
@@ -409,6 +449,57 @@ fn to_snake_case(name: &str) -> String {
     }
 
     snake_case
+}
+
+#[test]
+fn requires_one_public_trait_or_struct_per_domain_source_file() {
+    let temp_dir = tempfile::tempdir().expect("temporary directory");
+    let source_dir = temp_dir.path();
+    let domain_dir: PathBuf =
+        ["anymount", "src", "domain"].into_iter().collect();
+    fs::create_dir_all(source_dir.join(&domain_dir).join("nested"))
+        .expect("nested domain directory");
+
+    for (file, source) in [
+        ("domain.rs", "mod sample; pub use sample::Sample;"),
+        ("outside.rs", "pub struct Outside; pub struct Other;"),
+        ("domain/sample.rs", "pub struct Sample; struct Private;"),
+        (
+            "domain/feature.rs",
+            "pub trait Feature {} pub enum FeatureError {}",
+        ),
+        (
+            "domain/nested/missing.rs",
+            "struct Private; pub(crate) struct Restricted; pub enum Other {} pub use crate::Sample;",
+        ),
+        (
+            "domain/nested/pair.rs",
+            "pub struct Pair; pub trait Extra {}",
+        ),
+    ] {
+        fs::write(source_dir.join("anymount/src").join(file), source)
+            .expect("write module");
+    }
+
+    let issues = validate_modules(source_dir).expect("validate modules");
+    assert_eq!(
+        issues.domain_entities,
+        [
+            format!(
+                "`{}` must define exactly one public trait or struct; found 0",
+                domain_dir.join("nested").join("missing.rs").display()
+            ),
+            format!(
+                "`{}` must define exactly one public trait or struct; found 2",
+                domain_dir.join("nested").join("pair.rs").display()
+            ),
+        ]
+    );
+}
+
+#[cfg(test)]
+fn validate_module_names(source_dir: &Path) -> std::io::Result<Vec<String>> {
+    Ok(validate_modules(source_dir)?.names)
 }
 
 #[test]

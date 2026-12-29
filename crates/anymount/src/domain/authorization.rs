@@ -1,6 +1,9 @@
 use async_trait::async_trait;
-use futures::future::LocalBoxFuture;
-use std::fmt;
+
+use super::{
+    AuthorizationAttempt, CredentialUpdate, DeviceAuthorizationFlow,
+    RedirectAuthorizationFlow,
+};
 
 /// Interactive sign-in and credential updates for a live connector.
 #[async_trait(?Send)]
@@ -45,49 +48,6 @@ pub trait Authorization {
     async fn wait_for_update(&self, after_generation: u64) -> u64;
 }
 
-/// OAuth device sign-in, when supported by the provider.
-#[async_trait(?Send)]
-pub trait DeviceAuthorizationFlow {
-    async fn begin_device(
-        &self,
-    ) -> Result<DeviceAuthorization, AuthorizationError>;
-
-    /// Polls until completion; a stale attempt cannot install a grant.
-    async fn poll_device(
-        &self,
-        attempt: AuthorizationAttempt,
-    ) -> Result<(), AuthorizationError>;
-}
-
-/// OAuth redirect sign-in, when supported by the provider.
-#[async_trait(?Send)]
-pub trait RedirectAuthorizationFlow {
-    /// Starts PKCE navigation; retain its continuation before leaving the page.
-    async fn begin_redirect(
-        &self,
-        redirect_uri: &str,
-    ) -> Result<RedirectAuthorization, AuthorizationError>;
-
-    fn resume_redirect(
-        &self,
-        continuation: &str,
-    ) -> Result<AuthorizationAttempt, AuthorizationError>;
-
-    /// Claims a matching callback once, without starting its exchange.
-    ///
-    /// A mismatch leaves the active attempt intact. Remove the host's persisted
-    /// continuation before polling the returned future. A dropped or failed
-    /// exchange cannot be replayed, and a superseded attempt cannot install a
-    /// grant.
-    fn claim_redirect(
-        &self,
-        callback: &str,
-    ) -> Result<
-        LocalBoxFuture<'_, Result<(), AuthorizationError>>,
-        AuthorizationError,
-    >;
-}
-
 /// Classifies actionable authorization outcomes without exposing provider data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -110,91 +70,12 @@ pub enum AuthorizationError {
     InvalidCallback,
 }
 
-/// An opaque attempt identity, scoped to one live connector.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AuthorizationAttempt(u64);
-
-impl AuthorizationAttempt {
-    /// Wraps a provider-supplied identifier not reused by this connector.
-    pub fn new(id: u64) -> Self {
-        Self(id)
-    }
-
-    /// Returns the identifier for comparison or transport by the host.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-}
-
-/// Describes navigation and the sensitive, short-lived continuation to retain.
-pub struct RedirectAuthorization {
-    pub attempt: AuthorizationAttempt,
-    pub authorization_url: String,
-    pub continuation: String,
-    pub expires_at: u64,
-}
-
-impl fmt::Debug for RedirectAuthorization {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RedirectAuthorization")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Contains provider-supplied instructions intended only for the signing-in user.
-pub struct DeviceAuthorization {
-    pub attempt: AuthorizationAttempt,
-    pub verification_uri: String,
-    pub user_code: String,
-    pub verification_uri_complete: Option<String>,
-    pub expires_at: u64,
-}
-
-impl fmt::Debug for DeviceAuthorization {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeviceAuthorization")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A change to one saved credential field.
-pub struct CredentialEdit {
-    /// Nonempty object path relative to `storage`, excluding its `type` tag.
-    pub path: &'static [&'static str],
-    /// Replacement value, or `None` to remove this field.
-    pub value: Option<serde_json::Value>,
-}
-
-impl fmt::Debug for CredentialEdit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CredentialEdit")
-            .field("path", &self.path)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The latest changed credentials for a connector, not its full configuration.
-pub struct CredentialUpdate {
-    pub generation: u64,
-    /// Provider tag used to reject updates to a different storage type.
-    pub storage_type: &'static str,
-    /// Unlisted fields, including siblings of a listed path, are left intact.
-    pub fields: Vec<CredentialEdit>,
-}
-
-impl fmt::Debug for CredentialUpdate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CredentialUpdate")
-            .field("generation", &self.generation)
-            .finish_non_exhaustive()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AuthorizationAttempt, CredentialUpdate};
+    use crate::domain::{
+        CredentialEdit, DeviceAuthorization, RedirectAuthorization,
+    };
 
     #[test]
     fn authorization_debug_output_does_not_disclose_secrets() {

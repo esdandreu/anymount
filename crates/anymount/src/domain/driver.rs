@@ -19,26 +19,6 @@ pub trait Driver {
     }
 }
 
-#[typetag::serde(tag = "type")]
-pub trait DriverConfig: Send + Sync {
-    /// Constructs the driver without opening mounted storage.
-    fn init(&self) -> Box<dyn Driver>;
-
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
-}
-
-/// Registers a default driver candidate; the highest priority wins.
-///
-/// Extension crates can submit a higher-priority candidate via `inventory`.
-pub struct DefaultDriverConfig {
-    pub priority: i32,
-    pub config: &'static dyn DriverConfig,
-}
-
-inventory::collect!(DefaultDriverConfig);
-
 #[derive(Debug, thiserror::Error)]
 pub enum MountError {
     /// The storage configuration could not be connected.

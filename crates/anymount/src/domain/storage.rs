@@ -11,88 +11,13 @@ use futures::{Stream, io::AsyncWrite};
 
 use async_trait::async_trait;
 
-use super::{Authorization, AuthorizationError, DirEntry};
-
-/// Opens storage handles that share a record's live provider state.
-///
-/// A connector can keep state on the thread that creates it.
-///
-/// ```
-/// use anymount::domain::{ConnectStorageError, Storage, StorageConnector};
-/// use std::rc::Rc;
-///
-/// struct LocalConnector(Rc<str>);
-///
-/// #[async_trait::async_trait(?Send)]
-/// impl StorageConnector for LocalConnector {
-///     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-///         Err(ConnectStorageError::Failed {
-///             kind: "local",
-///             message: self.0.to_string(),
-///         })
-///     }
-/// }
-///
-/// let _: Box<dyn StorageConnector> = Box::new(LocalConnector("offline".into()));
-/// ```
-#[async_trait(?Send)]
-pub trait StorageConnector {
-    /// Exposes sign-in before connecting, when supported by the provider.
-    fn authorization(&self) -> Option<&dyn Authorization> {
-        None
-    }
-
-    /// Opens a storage connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns a provider error if storage cannot be opened.
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError>;
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ConnectStorageError {
-    #[error("{kind} storage is not authenticated")]
-    NotAuthenticated { kind: &'static str },
-
-    #[error("missing input for {kind} storage: {input}")]
-    MissingInput {
-        kind: &'static str,
-        input: &'static str,
-    },
-
-    #[error("failed to connect {kind} storage: {message}")]
-    Failed { kind: &'static str, message: String },
-}
+use super::{AuthorizationError, DirEntry, StorageAccess};
 
 /// Maximum number of bytes a single range read may request.
 pub const MAX_READ_FILE_AT_RANGE_SIZE: usize = 65536;
 
 pub type DirStream =
     Pin<Box<dyn Stream<Item = Result<Box<dyn DirEntry>, ReadDirError>>>>;
-
-/// Checks permission to access the storage root.
-#[async_trait(?Send)]
-pub trait StorageAccess {
-    /// Returns whether access is granted, optionally prompting the user.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if permission cannot be checked or requested.
-    async fn check(
-        &self,
-        request_permission: bool,
-    ) -> Result<bool, StorageAccessError>;
-}
-
-/// Permission checking or requesting failed.
-#[derive(Debug, thiserror::Error)]
-pub enum StorageAccessError {
-    #[error("storage permission denied")]
-    PermissionDenied,
-    #[error("storage operation failed: {message}")]
-    Failed { message: String },
-}
 
 #[async_trait(?Send)]
 pub trait Storage {
