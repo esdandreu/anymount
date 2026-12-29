@@ -28,7 +28,7 @@ rustc_lint_defs::declare_lint!(
 rustc_lint_defs::declare_lint!(
     pub DOMAIN_ENTITY_PER_FILE,
     Deny,
-    "each domain source file must define exactly one public trait or struct"
+    "each domain source file must define exactly one public trait or non-error struct"
 );
 
 rustc_lint_defs::declare_lint_pass!(ModuleNames => [MODULE_NAMES, DOMAIN_ENTITY_PER_FILE]);
@@ -114,6 +114,7 @@ fn validate_modules(source_dir: &Path) -> std::io::Result<ModuleIssues> {
                 .filter(|item| match item {
                     syn::Item::Struct(item) => {
                         matches!(item.vis, syn::Visibility::Public(_))
+                            && !derives_error(&item.attrs)
                     }
                     syn::Item::Trait(item) => {
                         matches!(item.vis, syn::Visibility::Public(_))
@@ -123,7 +124,7 @@ fn validate_modules(source_dir: &Path) -> std::io::Result<ModuleIssues> {
                 .count();
             if count != 1 {
                 issues.domain_entities.push(format!(
-                    "`{}` must define exactly one public trait or struct; found {count}",
+                    "`{}` must define exactly one public trait or non-error struct; found {count}",
                     display_path.display()
                 ));
             }
@@ -166,6 +167,24 @@ fn validate_modules(source_dir: &Path) -> std::io::Result<ModuleIssues> {
     }
 
     Ok(issues)
+}
+
+fn derives_error(attrs: &[syn::Attribute]) -> bool {
+    // shortcut: detect derives only; extend if domain errors use manual impls.
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("derive")
+            && attr
+                .parse_args_with(
+                    Punctuated::<syn::Path, Token![,]>::parse_terminated,
+                )
+                .is_ok_and(|paths| {
+                    paths.iter().any(|path| {
+                        path.segments
+                            .last()
+                            .is_some_and(|segment| segment.ident == "Error")
+                    })
+                })
+    })
 }
 
 fn platform_module_base(path: &str) -> Option<&str> {
@@ -452,7 +471,7 @@ fn to_snake_case(name: &str) -> String {
 }
 
 #[test]
-fn requires_one_public_trait_or_struct_per_domain_source_file() {
+fn requires_one_public_domain_entity_and_allows_colocated_errors() {
     let temp_dir = tempfile::tempdir().expect("temporary directory");
     let source_dir = temp_dir.path();
     let domain_dir: PathBuf =
@@ -463,10 +482,17 @@ fn requires_one_public_trait_or_struct_per_domain_source_file() {
     for (file, source) in [
         ("domain.rs", "mod sample; pub use sample::Sample;"),
         ("outside.rs", "pub struct Outside; pub struct Other;"),
-        ("domain/sample.rs", "pub struct Sample; struct Private;"),
+        (
+            "domain/sample.rs",
+            "pub struct Sample; struct Private; #[derive(Debug, thiserror::Error)] pub struct InvalidSample;",
+        ),
         (
             "domain/feature.rs",
-            "pub trait Feature {} pub enum FeatureError {}",
+            "pub trait Feature {} #[derive(Debug, Error)] pub struct FeatureError;",
+        ),
+        (
+            "domain/nested/failure.rs",
+            "#[derive(Debug, thiserror::Error)] pub struct Failure;",
         ),
         (
             "domain/nested/missing.rs",
@@ -486,11 +512,15 @@ fn requires_one_public_trait_or_struct_per_domain_source_file() {
         issues.domain_entities,
         [
             format!(
-                "`{}` must define exactly one public trait or struct; found 0",
+                "`{}` must define exactly one public trait or non-error struct; found 0",
+                domain_dir.join("nested").join("failure.rs").display()
+            ),
+            format!(
+                "`{}` must define exactly one public trait or non-error struct; found 0",
                 domain_dir.join("nested").join("missing.rs").display()
             ),
             format!(
-                "`{}` must define exactly one public trait or struct; found 2",
+                "`{}` must define exactly one public trait or non-error struct; found 2",
                 domain_dir.join("nested").join("pair.rs").display()
             ),
         ]
