@@ -31,7 +31,7 @@ pub trait StorageConfig:
 }
 
 #[derive(Serialize)]
-struct TaggedConfig<'a> {
+struct TaggedStorageConfig<'a> {
     #[serde(rename = "type")]
     tag: &'static str,
     #[serde(flatten)]
@@ -43,7 +43,7 @@ impl Serialize for dyn StorageConfig {
         &self,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        TaggedConfig {
+        TaggedStorageConfig {
             tag: self.kind(),
             settings: self,
         }

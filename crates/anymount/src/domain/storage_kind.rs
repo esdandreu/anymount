@@ -85,9 +85,9 @@ impl<'de> DeserializeSeed<'de> for &StorageKind {
     }
 }
 
-struct ConfigVisitor;
+struct StorageConfigVisitor;
 
-impl<'de> SeedFactory<'de, String> for ConfigVisitor {
+impl<'de> SeedFactory<'de, String> for StorageConfigVisitor {
     type Value = Box<dyn StorageConfig>;
     type Seed = &'static StorageKind;
 
@@ -107,7 +107,7 @@ impl<'de> SeedFactory<'de, String> for ConfigVisitor {
     }
 }
 
-impl<'de> Visitor<'de> for ConfigVisitor {
+impl<'de> Visitor<'de> for StorageConfigVisitor {
     type Value = Box<dyn StorageConfig>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -124,7 +124,7 @@ impl<'de> Visitor<'de> for ConfigVisitor {
         let buffered =
             internal::Visitor::new("type", Self, PhantomData::<String>);
         if first != "type" {
-            return buffered.visit_map(ConfigEntries {
+            return buffered.visit_map(StorageConfigEntries {
                 map,
                 first_key: Some(first),
                 tag_already_read: false,
@@ -139,7 +139,7 @@ impl<'de> Visitor<'de> for ConfigVisitor {
         };
         // Keep typed reads intact when the tag comes first.
         self.seed::<A::Error>(tag)?
-            .deserialize(MapAccessDeserializer::new(ConfigEntries {
+            .deserialize(MapAccessDeserializer::new(StorageConfigEntries {
                 map,
                 first_key: Some(first_setting),
                 tag_already_read: true,
@@ -147,13 +147,13 @@ impl<'de> Visitor<'de> for ConfigVisitor {
     }
 }
 
-struct ConfigEntries<A> {
+struct StorageConfigEntries<A> {
     map: A,
     first_key: Option<String>,
     tag_already_read: bool,
 }
 
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for ConfigEntries<A> {
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for StorageConfigEntries<A> {
     type Error = A::Error;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(
@@ -183,7 +183,7 @@ impl<'de> Deserialize<'de> for Box<dyn StorageConfig> {
     fn deserialize<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(ConfigVisitor)
+        deserializer.deserialize_map(StorageConfigVisitor)
     }
 }
 
