@@ -5,7 +5,11 @@ pub use path::{InvalidStoragePath, StoragePath};
 #[doc(inline)]
 pub use write_file_session::{WriteFileError, WriteFileSession};
 
-use std::{ops::Range, pin::Pin};
+use std::{
+    io::{self, ErrorKind},
+    ops::Range,
+    pin::Pin,
+};
 
 use futures::{Stream, io::AsyncWrite};
 
@@ -65,7 +69,7 @@ pub enum ConnectStorageError {
     Failed { kind: &'static str, message: String },
 }
 
-/// Maximum number of bytes a single range read may request.
+/// Maximum chunk size in bytes for range reads.
 pub const MAX_READ_FILE_AT_RANGE_SIZE: usize = 65536;
 
 pub type DirStream =
@@ -122,7 +126,7 @@ pub trait Storage {
         &self,
         _path: StoragePath,
         _writer: &mut (dyn AsyncWrite + Unpin),
-        _range: std::ops::Range<u64>,
+        _range: Range<u64>,
     ) -> Result<u64, ReadFileAtError> {
         Err(ReadFileAtError::NotSupported)
     }
@@ -200,12 +204,12 @@ pub enum ReadDirError {
     Unknown { message: String },
 }
 
-impl From<std::io::Error> for ReadDirError {
-    fn from(source: std::io::Error) -> Self {
+impl From<io::Error> for ReadDirError {
+    fn from(source: io::Error) -> Self {
         match source.kind() {
-            std::io::ErrorKind::NotFound => Self::NotFound,
-            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
-            std::io::ErrorKind::NotADirectory => Self::NotADirectory,
+            ErrorKind::NotFound => Self::NotFound,
+            ErrorKind::PermissionDenied => Self::PermissionDenied,
+            ErrorKind::NotADirectory => Self::NotADirectory,
             _ => Self::Unknown {
                 message: source.to_string(),
             },
@@ -240,7 +244,7 @@ pub enum ReadFileAtError {
     Unavailable { message: String },
 
     #[error("failed to write content")]
-    Write(#[source] std::io::Error),
+    Write(#[source] io::Error),
 
     #[error(transparent)]
     Authorization(#[from] AuthorizationError),
@@ -270,13 +274,13 @@ pub enum StartWriteFileError {
     Failed { message: String },
 }
 
-impl From<std::io::Error> for ReadFileAtError {
-    fn from(source: std::io::Error) -> Self {
+impl From<io::Error> for ReadFileAtError {
+    fn from(source: io::Error) -> Self {
         match source.kind() {
-            std::io::ErrorKind::NotFound => Self::NotFound,
-            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
-            std::io::ErrorKind::IsADirectory => Self::NotAFile,
-            std::io::ErrorKind::UnexpectedEof => Self::RangeNotSatisfiable,
+            ErrorKind::NotFound => Self::NotFound,
+            ErrorKind::PermissionDenied => Self::PermissionDenied,
+            ErrorKind::IsADirectory => Self::NotAFile,
+            ErrorKind::UnexpectedEof => Self::RangeNotSatisfiable,
             _ => Self::Unknown {
                 message: source.to_string(),
             },

@@ -10,7 +10,7 @@ pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,
-    StorageConnector,
+    StorageConnector, StorageField, StorageKind,
 };
 use grant_binding::GrantBinding;
 use oauth_runtime::OAuthRuntime;
@@ -58,6 +58,14 @@ impl fmt::Debug for OneDriveConfig {
     }
 }
 impl OneDriveConfig {
+    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
+        "onedrive",
+        Some(&[StorageField::Text {
+            key: "client_id",
+            label: "Microsoft application (client) ID",
+        }]),
+    );
+
     /// Creates an independent connector from the saved credentials.
     ///
     /// # Errors
@@ -102,17 +110,23 @@ impl OneDriveConfig {
     }
 }
 fn connect_error(error: AuthorizationError) -> ConnectStorageError {
+    let kind = OneDriveConfig::REGISTRATION.kind();
     if error == AuthorizationError::SignInRequired {
-        ConnectStorageError::NotAuthenticated { kind: "onedrive" }
+        ConnectStorageError::NotAuthenticated { kind }
     } else {
         ConnectStorageError::Failed {
-            kind: "onedrive",
+            kind,
             message: error.to_string(),
         }
     }
 }
-#[typetag::serde(name = "onedrive")]
+inventory::submit! { OneDriveConfig::REGISTRATION }
+
 impl StorageConfig for OneDriveConfig {
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
+    }
+
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
         match self.clone().into_connector(identity) {
             Ok(connector) => Box::new(connector),
@@ -140,8 +154,63 @@ mod tests {
         one_drive_connector::with_runtime,
         test_utils::{FakeOAuthRuntime, config, connector},
     };
-    use crate::domain::AuthorizationError;
+    use crate::domain::{AuthorizationError, StorageConfig, StorageKind};
     use serde_json::json;
+
+    #[test]
+    fn discovered_configuration_round_trips_native_formats() {
+        let kind = StorageKind::list()
+            .into_iter()
+            .find(|entry| entry.kind() == "onedrive")
+            .expect("discover OneDrive");
+        let config: Box<dyn StorageConfig> = serde_json::from_value(json!({
+            "type": kind.kind(),
+            "client_id": "test-client",
+        }))
+        .expect("deserialize discovered type");
+        let toml = toml::to_string(&config).expect("serialize TOML");
+        let restored: Box<dyn StorageConfig> =
+            toml::from_str(&toml).expect("deserialize TOML");
+        let yaml = serde_yaml::to_string(&restored).expect("serialize YAML");
+        let restored: Box<dyn StorageConfig> =
+            serde_yaml::from_str(&yaml).expect("deserialize YAML");
+        assert_eq!(
+            serde_json::to_value(restored).expect("serialize restored config"),
+            serde_json::to_value(config).expect("serialize original config"),
+        );
+    }
+
+    #[test]
+    fn tagged_yaml_preserves_typed_string_reads_and_rejects_duplicates() {
+        let config: Box<dyn StorageConfig> =
+            serde_yaml::from_str("type: onedrive\nclient_id: 123\n")
+                .expect("read YAML client ID as text");
+        assert_eq!(
+            serde_json::to_value(config).expect("encode config")["client_id"],
+            "123"
+        );
+
+        for input in [
+            "type: onedrive\ntype: onedrive\nclient_id: test",
+            "type: onedrive\nclient_id: a\nclient_id: b",
+            "type: onedrive\n",
+        ] {
+            assert!(
+                serde_yaml::from_str::<Box<dyn StorageConfig>>(input).is_err(),
+                "{input}"
+            );
+        }
+        for input in [
+            "type = 'onedrive'\ntype = 'onedrive'\nclient_id = 'test'",
+            "type = 'onedrive'\nclient_id = 'a'\nclient_id = 'b'",
+            "type = 'onedrive'",
+        ] {
+            assert!(
+                toml::from_str::<Box<dyn StorageConfig>>(input).is_err(),
+                "{input}"
+            );
+        }
+    }
 
     #[test]
     fn configuration_requires_an_explicit_client_id() {

@@ -390,7 +390,7 @@ mod tests {
         let listed = service.list().await.expect("latest configuration");
         assert!(!listed[0].is_connected);
         assert_eq!(listed[0].path, std::path::Path::new("/updated"));
-        assert_ne!(listed[0].storage_type, "original");
+        assert_eq!(listed[0].storage_type, "onedrive");
         let error = service
             .connect("workspace")
             .await

@@ -1,7 +1,7 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
-    StorageConnector,
+    StorageConnector, StorageKind,
 };
 use js_sys::{Function, Object, Reflect};
 use std::{
@@ -27,6 +27,33 @@ impl fmt::Debug for JsStorageConnector {
 
 #[wasm_bindgen]
 impl JsStorageConnector {
+    /// Lists the storage kinds registered for discovery in this build.
+    ///
+    /// Entries include the config kind and typed public setup fields.
+    /// No provider is contacted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the list cannot be encoded for JavaScript.
+    #[wasm_bindgen(js_name = storageKinds)]
+    pub fn storage_kinds() -> Result<JsValue, JsValue> {
+        let mut kinds = StorageKind::list();
+        kinds.sort_unstable_by_key(|entry| entry.kind());
+        if let Some(pair) = kinds
+            .windows(2)
+            .find(|pair| pair[0].kind() == pair[1].kind())
+        {
+            return Err(js_error(
+                "SetupError",
+                &format!("duplicate storage registration {}", pair[0].kind()),
+            ));
+        }
+        kinds.retain(|entry| entry.fields().is_some());
+        let json = serde_json::to_string(&kinds)
+            .map_err(|error| js_error("SetupError", &error.to_string()))?;
+        js_sys::JSON::parse(&json)
+    }
+
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
     /// # Errors
@@ -318,7 +345,9 @@ mod tests {
     use crate::{
         domain::{Config, MountConfig, MountError},
         drivers::browser::BrowserDriverApi,
-        test_utils::mock_directory_handle_store,
+        test_utils::{
+            mock_directory_handle_store, mocks::FakeBrowserDirectoryHandle,
+        },
     };
     use js_sys::{Array, Function, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
@@ -327,7 +356,8 @@ mod tests {
     const REDIRECT: &str = "https://host.example/callback";
 
     fn install_browser_globals() -> (Function, Array, Array, JsValue) {
-        let fixture: Array = Function::new_no_args(
+        let fixture: Array = Function::new_with_args(
+            "directory",
             r#"
         const names = [
             'Window', 'location', 'history', 'sessionStorage', 'fetch', 'showDirectoryPicker'
@@ -336,14 +366,14 @@ mod tests {
         const entries = new Map();
         const requests = [];
         const picks = [];
-        const directory = {
+        let note;
+        const parent = {
             kind: 'directory',
             async queryPermission() { return 'granted'; },
             async getDirectoryHandle(name) {
                 if (name !== 'folder') throw new DOMException('missing', 'NotFoundError');
-                return this;
-            },
-            async *values() { yield { name: 'folder', kind: 'directory' }; }
+                return directory;
+            }
         };
         const location = { href: 'https://host.example/' };
         const storage = {
@@ -364,7 +394,27 @@ mod tests {
                 return Response.json({ access_token: 'test-access', token_type: 'Bearer', expires_in: 3600 });
             }
             if (url.hostname === 'graph.microsoft.com') {
+                if (url.pathname.endsWith('/anymount-note.txt:/content') && request.method === 'PUT') {
+                    note = await request.text();
+                    return Response.json({}, { status: 201 });
+                }
+                if (url.pathname.endsWith('/anymount-note.txt:')) {
+                    if (note === undefined) return Response.json({}, { status: 404 });
+                    return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/note' });
+                }
+                if (url.pathname.endsWith('/missing-download.dat:')) {
+                    return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/missing' });
+                }
                 return Response.json({ '@microsoft.graph.downloadUrl': 'https://download.example/fixture' });
+            }
+            if (request.url === 'https://download.example/missing') {
+                return new Response(null, { status: 404 });
+            }
+            if (request.url === 'https://download.example/note') {
+                const bytes = new TextEncoder().encode(note);
+                return new Response(bytes, {
+                    status: 206, headers: { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }
+                });
             }
             if (request.url === 'https://download.example/fixture' && request.headers.get('range') === 'bytes=0-65535') {
                 return new Response(new Uint8Array([97, 98, 99]), {
@@ -387,17 +437,17 @@ mod tests {
             fetch: { configurable: true, value: fetch },
             showDirectoryPicker: { configurable: true, value: async () => {
                 picks.push(true);
-                return directory;
+                return parent;
             } }
         });
         const restore = () => names.forEach((name, i) => {
             if (saved[i]) Object.defineProperty(globalThis, name, saved[i]);
             else delete globalThis[name];
         });
-        return [restore, requests, picks, directory];
+        return [restore, requests, picks, parent];
         "#,
         )
-        .call0(&JsValue::UNDEFINED)
+        .call1(&JsValue::UNDEFINED, &FakeBrowserDirectoryHandle::default().into())
         .expect("install browser globals")
         .unchecked_into();
         (
@@ -560,29 +610,53 @@ mod tests {
             "abc"
         );
         assert_eq!(requests.length(), 3);
+        assert_eq!(
+            error_name(
+                driver
+                    .read_text("drive".into(), "missing-download.dat".into())
+                    .await
+                    .expect_err("download failed after the file was found")
+            ),
+            "Error"
+        );
+
+        let note = || "anymount-note.txt".to_owned();
+        assert_eq!(
+            error_name(
+                driver
+                    .read_text("drive".into(), note())
+                    .await
+                    .expect_err("new note")
+            ),
+            "NotFoundError"
+        );
+        driver
+            .write_text("drive".into(), note(), "cloud note".into())
+            .await
+            .expect("save OneDrive note");
 
         let (restore_directory_store, handles) = mock_directory_handle_store();
-        let browser_config = r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
+        let local_config = r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
-                    JsStorageConnector::new(browser_config, identity)
+                    JsStorageConnector::new(local_config, identity)
                         .expect_err("invalid identity"),
                 ),
                 "SetupError"
             );
         }
         let local = |identity: &str| {
-            JsStorageConnector::new(browser_config, identity.into())
-                .expect("browser storage config")
+            JsStorageConnector::new(local_config, identity.into())
+                .expect("local storage config")
         };
         let config = Config {
             driver: None,
             mount: MountConfig {
                 name: "local".into(),
                 path: "local".into(),
-                storage: serde_json::from_str(browser_config)
-                    .expect("registered browser storage"),
+                storage: serde_json::from_str(local_config)
+                    .expect("registered local storage"),
             },
         };
         let missing = local("local")
@@ -649,6 +723,24 @@ mod tests {
             .mount_workspace("local".into(), "local".into(), &first)
             .await
             .expect("open selected directory");
+        driver
+            .write_text("local".into(), note(), "local note".into())
+            .await
+            .expect("save local note");
+        assert_eq!(
+            driver
+                .read_text("local".into(), note())
+                .await
+                .expect("read local note"),
+            "local note"
+        );
+        assert_eq!(
+            driver
+                .read_text("drive".into(), note())
+                .await
+                .expect("read OneDrive note"),
+            "cloud note"
+        );
         drop(first);
         drop(driver);
         let mount = crate::mount(&config)
@@ -671,11 +763,19 @@ mod tests {
             "SetupError"
         );
         let restored = local("local");
+        let driver = BrowserDriverApi::new();
         assert!(
-            BrowserDriverApi::new()
+            driver
                 .restore_workspace("local".into(), "local".into(), &restored)
                 .await
                 .expect("restore workspace from saved directory")
+        );
+        assert_eq!(
+            driver
+                .read_text("local".into(), note())
+                .await
+                .expect("reopen local note"),
+            "local note"
         );
         assert_eq!(picks.length(), 0);
         restore_directory_store

@@ -1,5 +1,5 @@
 use crate::domain::{
-    ConnectStorageError, Storage, StorageConfig, StorageConnector,
+    ConnectStorageError, Storage, StorageConfig, StorageConnector, StorageKind,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -7,8 +7,18 @@ pub struct CannotConnectStorageConfig {
     error_message: String,
 }
 
-#[typetag::serde(name = "cannot-connect")]
+impl CannotConnectStorageConfig {
+    const REGISTRATION: StorageKind =
+        StorageKind::new::<Self>("cannot-connect", None);
+}
+
+inventory::submit! { CannotConnectStorageConfig::REGISTRATION }
+
 impl StorageConfig for CannotConnectStorageConfig {
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
+    }
+
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
         Box::new(self.clone())
     }

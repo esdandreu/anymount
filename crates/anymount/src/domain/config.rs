@@ -1,8 +1,7 @@
+use serde::{Serialize, Serializer};
 use std::path::PathBuf;
 
-use super::{
-    AuthStorageError, DriverConfig, StartedAuthorization, StorageConnector,
-};
+use super::{DriverConfig, StorageConnector};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -15,69 +14,41 @@ pub struct MountConfig {
     pub storage: Box<dyn StorageConfig>,
 }
 
-#[typetag::serde(tag = "type")]
-pub trait StorageConfig: dyn_clone::DynClone + Send + Sync {
+/// Configures a storage provider.
+///
+/// Serialize settings as a map, or use a unit struct for providers with no
+/// settings. The registry adds the reserved `type` field.
+pub trait StorageConfig:
+    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
+{
+    /// Returns the registration's kind, stored as `type`.
+    fn kind(&self) -> &'static str;
+
     /// Creates a local connector for the host's stable record identity.
     ///
     /// Drivers may clone these settings first. Keep live state in the connector.
     fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
+}
 
-    /// Starts authorization for this storage configuration.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when authorization is unsupported or cannot start.
-    fn start_authorization(
-        self: Box<Self>,
-    ) -> Result<Box<dyn StartedAuthorization>, AuthStorageError> {
-        Err(AuthStorageError::NotImplemented { kind: self.kind() })
-    }
+#[derive(Serialize)]
+struct TaggedStorageConfig<'a> {
+    #[serde(rename = "type")]
+    tag: &'static str,
+    #[serde(flatten)]
+    settings: &'a dyn erased_serde::Serialize,
+}
 
-    fn kind(&self) -> &'static str {
-        std::any::type_name::<Self>()
+impl Serialize for dyn StorageConfig {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        TaggedStorageConfig {
+            tag: self.kind(),
+            settings: self,
+        }
+        .serialize(serializer)
     }
 }
 
 dyn_clone::clone_trait_object!(StorageConfig);
-
-#[cfg(test)]
-mod tests {
-    use super::{AuthStorageError, StorageConfig};
-    use crate::{
-        domain::ConnectStorageError, test_utils::mocks::EmptyStorageConfig,
-    };
-
-    #[test]
-    fn authorization_is_not_implemented_by_default() {
-        let config = Box::new(EmptyStorageConfig);
-
-        assert!(matches!(
-            config.start_authorization(),
-            Err(AuthStorageError::NotImplemented { .. })
-        ));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn storage_config_round_trip_preserves_connector_settings() {
-        let config: Box<dyn StorageConfig> = toml::from_str(
-            "type = \"cannot-connect\"\nerror_message = \"configured failure\"",
-        )
-        .expect("deserialize storage config");
-
-        let serialized =
-            toml::to_string(&config).expect("serialize storage config");
-        let restored: Box<dyn StorageConfig> = toml::from_str(&serialized)
-            .expect("deserialize serialized storage config");
-        let cloned = restored.clone();
-        drop(restored);
-        assert_eq!(
-            toml::to_string(&cloned).expect("serialize cloned storage config"),
-            serialized
-        );
-        let connector = cloned.create_connector("fixture".to_owned());
-        assert!(matches!(
-            connector.connect().await,
-            Err(ConnectStorageError::Failed { message, .. }) if message == "configured failure"
-        ));
-    }
-}

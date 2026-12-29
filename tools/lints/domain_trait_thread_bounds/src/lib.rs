@@ -119,10 +119,6 @@ fn check_trait<'tcx>(cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
             | ((Some("driver"), Some("Driver")), "mount") => {
                 Some(["domain", "storage", "StorageConnector"])
             }
-            (
-                (Some("started_authorization"), Some("StartedAuthorization")),
-                "wait",
-            ) => Some(["domain", "config", "StorageConfig"]),
             _ => None,
         };
         check.visit_trait_item(item);

@@ -1,3 +1,6 @@
+use std::io::{self, ErrorKind};
+
+use crate::domain::AuthorizationError;
 use async_trait::async_trait;
 use futures::io::AsyncWrite;
 
@@ -64,35 +67,35 @@ pub enum WriteFileError {
     Disconnected,
     #[error("storage is unavailable: {message}")]
     Unavailable { message: String },
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
     #[error("storage operation failed: {message}")]
     Failed { message: String },
 }
 
-impl From<WriteFileError> for std::io::Error {
+impl From<WriteFileError> for io::Error {
     fn from(error: WriteFileError) -> Self {
         let kind = match error {
-            WriteFileError::NotSupported => std::io::ErrorKind::Unsupported,
-            WriteFileError::NotFound => std::io::ErrorKind::NotFound,
-            WriteFileError::NotADirectory => std::io::ErrorKind::NotADirectory,
-            WriteFileError::NotAFile => std::io::ErrorKind::IsADirectory,
-            WriteFileError::PermissionDenied => {
-                std::io::ErrorKind::PermissionDenied
-            }
-            WriteFileError::Disconnected => std::io::ErrorKind::NotConnected,
-            _ => std::io::ErrorKind::Other,
+            WriteFileError::NotSupported => ErrorKind::Unsupported,
+            WriteFileError::NotFound => ErrorKind::NotFound,
+            WriteFileError::NotADirectory => ErrorKind::NotADirectory,
+            WriteFileError::NotAFile => ErrorKind::IsADirectory,
+            WriteFileError::PermissionDenied => ErrorKind::PermissionDenied,
+            WriteFileError::Disconnected => ErrorKind::NotConnected,
+            _ => ErrorKind::Other,
         };
         Self::new(kind, error)
     }
 }
 
-impl From<std::io::Error> for WriteFileError {
-    fn from(error: std::io::Error) -> Self {
+impl From<io::Error> for WriteFileError {
+    fn from(error: io::Error) -> Self {
         Self::from(&error)
     }
 }
 
-impl From<&std::io::Error> for WriteFileError {
-    fn from(error: &std::io::Error) -> Self {
+impl From<&io::Error> for WriteFileError {
+    fn from(error: &io::Error) -> Self {
         if let Some(error) = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<Self>())
@@ -100,12 +103,12 @@ impl From<&std::io::Error> for WriteFileError {
             return error.clone();
         }
         match error.kind() {
-            std::io::ErrorKind::Unsupported => Self::NotSupported,
-            std::io::ErrorKind::NotFound => Self::NotFound,
-            std::io::ErrorKind::NotADirectory => Self::NotADirectory,
-            std::io::ErrorKind::IsADirectory => Self::NotAFile,
-            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
-            std::io::ErrorKind::NotConnected => Self::Disconnected,
+            ErrorKind::Unsupported => Self::NotSupported,
+            ErrorKind::NotFound => Self::NotFound,
+            ErrorKind::NotADirectory => Self::NotADirectory,
+            ErrorKind::IsADirectory => Self::NotAFile,
+            ErrorKind::PermissionDenied => Self::PermissionDenied,
+            ErrorKind::NotConnected => Self::Disconnected,
             _ => Self::Failed {
                 message: error.to_string(),
             },

@@ -23,7 +23,7 @@ use write_session_native::WriteSession;
 use crate::domain::{
     ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageConfig,
-    StorageConnector, StoragePath, WriteFileSession,
+    StorageConnector, StorageField, StorageKind, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
@@ -35,16 +35,27 @@ struct LocalStorageConfig {
     path: String,
 }
 
-#[typetag::serde(name = "local")]
+impl LocalStorageConfig {
+    const REGISTRATION: StorageKind = StorageKind::new::<Self>(
+        "local",
+        Some(&[StorageField::Directory {
+            key: "path",
+            label: "Folder",
+        }]),
+    );
+}
+
+inventory::submit! { LocalStorageConfig::REGISTRATION }
+
 impl StorageConfig for LocalStorageConfig {
+    fn kind(&self) -> &'static str {
+        Self::REGISTRATION.kind()
+    }
+
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
         Box::new(LocalStorageConnector {
             path: self.path.clone(),
         })
-    }
-
-    fn kind(&self) -> &'static str {
-        "local"
     }
 }
 
