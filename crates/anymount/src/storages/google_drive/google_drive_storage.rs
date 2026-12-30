@@ -534,7 +534,7 @@ mod tests {
         ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
         StoragePath, WriteFileError,
     };
-    use crate::test_utils::mocks::FakeOAuthRuntime;
+    use crate::test_utils::mocks::{FakeOAuthRuntime, RecordedRequest};
     use futures::{FutureExt, StreamExt, io::AsyncWriteExt};
     use oauth2::http::{HeaderValue, Response};
     use serde_json::json;
@@ -552,6 +552,14 @@ mod tests {
     fn path(name: &str) -> StoragePath {
         StoragePath::try_from(std::path::PathBuf::from(name))
             .expect("storage path")
+    }
+
+    fn header<'a>(request: &'a RecordedRequest, name: &str) -> Option<&'a str> {
+        request
+            .headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
     }
 
     #[tokio::test]
@@ -578,12 +586,9 @@ mod tests {
         assert!(entries.next().await.is_none());
         let requests = http.requests();
         assert_eq!(requests.len(), 3);
-        assert!(
-            requests[0]
-                .headers
-                .iter()
-                .any(|(key, value)| key == "authorization"
-                    && value == "Bearer fixture")
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            Some("Bearer fixture")
         );
         let query = url::Url::parse(&requests[0].url).expect("URL");
         assert!(query.query_pairs().any(|(key, value)| key == "q"
@@ -688,19 +693,8 @@ mod tests {
         assert_eq!(sink.len(), 65544);
         let requests = http.requests();
         assert!(requests[1].url.ends_with("/files/file-id?alt=media"));
-        assert!(
-            requests[1]
-                .headers
-                .iter()
-                .any(|(key, value)| key == "range" && value == "bytes=1-65536")
-        );
-        assert!(
-            requests[2]
-                .headers
-                .iter()
-                .any(|(key, value)| key == "range"
-                    && value == "bytes=65537-65539")
-        );
+        assert_eq!(header(&requests[1], "range"), Some("bytes=1-65536"));
+        assert_eq!(header(&requests[2], "range"), Some("bytes=65537-65539"));
     }
 
     #[tokio::test]
@@ -733,14 +727,10 @@ mod tests {
                 .url
                 .ends_with("/upload/drive/v3/files?uploadType=multipart")
         );
-        assert!(
-            upload
-                .headers
-                .iter()
-                .any(|(key, value)| key == "content-type"
-                    && value.starts_with("multipart/related; boundary=")
-                    && !value.ends_with("-00000000"))
-        );
+        let content_type =
+            header(upload, "content-type").expect("content type");
+        assert!(content_type.starts_with("multipart/related; boundary="));
+        assert!(!content_type.ends_with("-00000000"));
         assert!(upload.body.windows(body.len()).any(|part| part == body));
         let multipart =
             std::str::from_utf8(&upload.body).expect("fixture upload");

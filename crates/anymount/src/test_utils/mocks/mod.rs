@@ -25,7 +25,7 @@ pub use empty_storage_config::EmptyStorageConfig;
 #[cfg(target_arch = "wasm32")]
 pub use fake_browser_directory_handle::FakeBrowserDirectoryHandle;
 #[cfg(not(target_arch = "wasm32"))]
-pub use fake_oauth_runtime::FakeOAuthRuntime;
+pub use fake_oauth_runtime::{FakeOAuthRuntime, RecordedRequest};
 pub use fake_storage::{FakeStorage, FakeStorageState};
 pub use fake_writer::FakeWriter;
 pub use gated_drop_storage::GatedDropStorage;
