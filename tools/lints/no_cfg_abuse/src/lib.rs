@@ -98,7 +98,7 @@ fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
         "crates/anymount/src/lib.rs"
         | "crates/anymount/src/test_utils/mod.rs" => Some(is_wasm),
         "crates/anymount/src/storages/local.rs"
-        | "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
+        | "crates/anymount/src/oauth_runtime.rs" => {
             Some(|meta| is_wasm(meta) || is_not_wasm(meta))
         }
         "crates/anymount/src/config_repositories/config_dir/config_file/open_config_file.rs" => {
@@ -175,7 +175,8 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
-            "crates/anymount/src/storages/onedrive.rs"
+            "crates/anymount/src/storages/google_drive/google_drive_storage.rs"
+            | "crates/anymount/src/storages/onedrive.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_storage.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_connector.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_connector/device_authorization.rs"
@@ -337,8 +338,7 @@ fn sparse_file_fixture_allows_only_windows_setup() {
 
 #[test]
 fn allows_platform_selection_in_oauth_runtime_and_native_provider_tests() {
-    let runtime =
-        Path::new("crates/anymount/src/storages/onedrive/oauth_runtime.rs");
+    let runtime = Path::new("crates/anymount/src/oauth_runtime.rs");
     let provider =
         Path::new("crates/anymount/src/storages/onedrive.rs");
     let source = r#"
@@ -363,7 +363,7 @@ fn shared_platform_selection_requires_top_level_modules_or_imports() {
             r#"target_arch = "wasm32""#,
         ),
         (
-            "crates/anymount/src/storages/onedrive/oauth_runtime.rs",
+            "crates/anymount/src/oauth_runtime.rs",
             r#"target_arch = "wasm32""#,
         ),
         (

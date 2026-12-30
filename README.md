@@ -98,6 +98,17 @@ flowchart TD
 
 ## Storages
 
+**Google Drive:** enable the Google Drive API and supply an externally obtained
+OAuth access token. Set `type = "gdrive"` and `access_token` under `[storage]`
+(or pass those fields as tagged storage JSON in the browser). `root_id` is an
+optional folder ID and defaults to My Drive. The token must grant access to the
+files you want to use, and you must replace it when it expires. Keep it private.
+Browser range reads require the API to expose `Content-Range` through CORS.
+
+Google Drive lists folders and reads regular files. The storage API can create
+and replace files up to 5 MB. Google Workspace documents and shortcuts are not
+downloaded or overwritten. Paths with duplicate names are ambiguous.
+
 ### Onedrive
 
 Connecting Onedrive storages requires registering your application in [Microsoft Entra ID App Registration](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM).
@@ -126,7 +137,7 @@ mise run test
 - [ ] FUSE driver.
 - [x] OneDrive storage.
 - [ ] S3 storage.
-- [ ] GDrive storage.
+- [x] GDrive storage.
 - [ ] Interface for mount management. List mounts, connect/disconnect, edit existing mounts and add new ones.
 
 ## License

@@ -1,7 +1,6 @@
 //! Implements OneDrive storage and authorization.
 
 mod grant_binding;
-mod oauth_runtime;
 mod one_drive_connector;
 mod one_drive_storage;
 mod one_drive_write_session;
@@ -12,8 +11,8 @@ use crate::domain::{
     AuthorizationError, ConnectStorageError, Storage, StorageConfig,
     StorageConnector, StorageField, StorageKind,
 };
+use crate::oauth_runtime::OAuthRuntime;
 use grant_binding::GrantBinding;
-use oauth_runtime::OAuthRuntime;
 use one_drive_connector::{OneDriveConnector, RequestCredential};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};

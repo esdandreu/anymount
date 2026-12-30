@@ -1,8 +1,8 @@
-use super::super::oauth_runtime::{
+use crate::domain::AuthorizationError;
+use crate::oauth_runtime::{
     DownloadBody, DownloadResponse, OAuthRuntime, OAuthRuntimePort,
     RuntimeFuture,
 };
-use crate::domain::AuthorizationError;
 use futures::channel::oneshot;
 use std::{
     collections::VecDeque,
@@ -53,11 +53,15 @@ impl FakeOAuthRuntime {
         );
     }
     pub fn push_body(&self, status: u16, body: Vec<u8>) {
-        let response = oauth2::http::Response::builder()
-            .status(status)
-            .header("content-type", "application/json")
-            .body(body)
-            .expect("HTTP fixture");
+        self.push_response(
+            oauth2::http::Response::builder()
+                .status(status)
+                .header("content-type", "application/json")
+                .body(body)
+                .expect("HTTP fixture"),
+        );
+    }
+    pub fn push_response(&self, response: oauth2::HttpResponse) {
         self.0
             .lock()
             .expect("fake state")
