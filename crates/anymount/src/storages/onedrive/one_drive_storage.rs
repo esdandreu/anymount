@@ -1,6 +1,8 @@
 use super::{
-    OneDriveConfig, OneDriveConnector, oauth_runtime::DownloadResponse,
-    one_drive_connector, one_drive_write_session::OneDriveWriteSession,
+    OneDriveConfig, OneDriveConnector,
+    oauth_runtime::{DownloadBody, DownloadResponse},
+    one_drive_connector,
+    one_drive_write_session::OneDriveWriteSession,
 };
 use crate::domain::{
     AuthorizationError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
@@ -283,6 +285,34 @@ fn invalid_content_range() -> ReadFileAtError {
     }
 }
 
+async fn write_full_response_range(
+    mut body: DownloadBody,
+    writer: &mut (dyn AsyncWrite + Unpin),
+    range: std::ops::Range<u64>,
+) -> Result<u64, ReadFileAtError> {
+    let mut skip = range.start;
+    let length = range.end - range.start;
+    let mut written = 0;
+    while written < length {
+        let Some(chunk) = body.next().await else {
+            break;
+        };
+        let chunk = chunk?;
+        let start = skip.min(chunk.len() as u64) as usize;
+        skip -= start as u64;
+        let bytes = &chunk[start..];
+        let count = (length - written).min(bytes.len() as u64) as usize;
+        for part in bytes[..count].chunks(MAX_READ_FILE_AT_RANGE_SIZE) {
+            writer
+                .write_all(part)
+                .await
+                .map_err(ReadFileAtError::Write)?;
+        }
+        written += count as u64;
+    }
+    Ok(written)
+}
+
 #[async_trait::async_trait(?Send)]
 impl Storage for OneDriveStorage {
     async fn read_dir(
@@ -357,12 +387,13 @@ impl Storage for OneDriveStorage {
         }
         let mut download_url = self.download_url(&path).await?;
         let mut refreshed_url = false;
-        let mut ranged = true;
+        let mut send_range = true;
         let mut offset = range.start;
         while offset < range.end {
             let end = offset
                 + (range.end - offset).min(MAX_READ_FILE_AT_RANGE_SIZE as u64);
-            let header = ranged.then(|| format!("bytes={offset}-{}", end - 1));
+            let header =
+                send_range.then(|| format!("bytes={offset}-{}", end - 1));
             let mut response =
                 self.download(&download_url, header.as_deref()).await?;
             if matches!(response.status().as_u16(), 401 | 403) && !refreshed_url
@@ -372,64 +403,44 @@ impl Storage for OneDriveStorage {
                 response =
                     self.download(&download_url, header.as_deref()).await?;
             }
-            let status = response.status().as_u16();
-            if status == 401 {
-                return Err(ReadFileAtError::Unknown {
-                    message: "OneDrive download URL rejected (HTTP 401)".into(),
-                });
-            }
-            if !ranged && status != 200 {
-                return Err(read_status(status));
-            }
-            if status == 416 {
-                if let Some(value) = content_range(response.headers())?
-                    && !value
-                        .strip_prefix("*/")
-                        .and_then(range_number)
-                        .is_some_and(|total| offset >= total)
-                {
-                    return Err(ReadFileAtError::RangeNotSatisfiable);
-                }
-                break;
-            }
-            if status != 200 && status != 206 {
-                return Err(read_status(status));
-            }
-            if status == 200 {
-                if ranged && offset != 0 {
+            match response.status().as_u16() {
+                200 if send_range && offset != 0 => {
                     return Err(ReadFileAtError::Unknown {
                         message: "server ignored range request".into(),
                     });
                 }
-                let mut body = response.into_body();
-                let mut skip = offset;
-                while offset < range.end {
-                    let Some(chunk) = body.next().await else {
-                        break;
-                    };
-                    let chunk = chunk?;
-                    let start = skip.min(chunk.len() as u64) as usize;
-                    skip -= start as u64;
-                    let bytes = &chunk[start..];
-                    let count = bytes.len().min(
-                        usize::try_from(range.end - offset)
-                            .unwrap_or(usize::MAX),
-                    );
-                    for part in
-                        bytes[..count].chunks(MAX_READ_FILE_AT_RANGE_SIZE)
-                    {
-                        writer
-                            .write_all(part)
-                            .await
-                            .map_err(ReadFileAtError::Write)?;
-                    }
-                    offset += count as u64;
+                200 => {
+                    offset += write_full_response_range(
+                        response.into_body(),
+                        writer,
+                        offset..range.end,
+                    )
+                    .await?;
+                    break;
                 }
-                break;
+                206 if send_range => {}
+                401 => {
+                    return Err(ReadFileAtError::Unknown {
+                        message: "OneDrive download URL rejected (HTTP 401)"
+                            .into(),
+                    });
+                }
+                416 if send_range => {
+                    if let Some(value) = content_range(response.headers())?
+                        && !value
+                            .strip_prefix("*/")
+                            .and_then(range_number)
+                            .is_some_and(|total| offset >= total)
+                    {
+                        return Err(ReadFileAtError::RangeNotSatisfiable);
+                    }
+                    break;
+                }
+                status => return Err(read_status(status)),
             }
             let Some(value) = content_range(response.headers())? else {
-                // CORS can hide Content-Range. Read from a known offset instead.
-                ranged = false;
+                // CORS can hide Content-Range on a partial response.
+                send_range = false;
                 continue;
             };
             let (length, total) = partial_range(value, offset, end)
