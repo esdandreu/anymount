@@ -1,6 +1,8 @@
 use super::{
-    OneDriveConfig, OneDriveConnector, oauth_runtime::DownloadResponse,
-    one_drive_connector, one_drive_write_session::OneDriveWriteSession,
+    OneDriveConfig, OneDriveConnector,
+    oauth_runtime::{DownloadBody, DownloadResponse},
+    one_drive_connector,
+    one_drive_write_session::OneDriveWriteSession,
 };
 use crate::domain::{
     AuthorizationError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
@@ -100,12 +102,14 @@ impl OneDriveStorage {
     async fn download(
         &self,
         url: &str,
-        range: &str,
+        range: Option<&str>,
     ) -> Result<DownloadResponse, AuthorizationError> {
-        let request = oauth2::http::Request::builder()
-            .uri(url)
-            .method("GET")
-            .header("Range", range)
+        let mut request =
+            oauth2::http::Request::builder().uri(url).method("GET");
+        if let Some(range) = range {
+            request = request.header("Range", range);
+        }
+        let request = request
             .body(Vec::new())
             .map_err(|_| AuthorizationError::Setup)?;
         one_drive_connector::runtime(&self.connector)
@@ -281,6 +285,34 @@ fn invalid_content_range() -> ReadFileAtError {
     }
 }
 
+async fn write_full_response_range(
+    mut body: DownloadBody,
+    writer: &mut (dyn AsyncWrite + Unpin),
+    range: std::ops::Range<u64>,
+) -> Result<u64, ReadFileAtError> {
+    let mut skip = range.start;
+    let length = range.end - range.start;
+    let mut written = 0;
+    while written < length {
+        let Some(chunk) = body.next().await else {
+            break;
+        };
+        let chunk = chunk?;
+        let start = skip.min(chunk.len() as u64) as usize;
+        skip -= start as u64;
+        let bytes = &chunk[start..];
+        let count = (length - written).min(bytes.len() as u64) as usize;
+        for part in bytes[..count].chunks(MAX_READ_FILE_AT_RANGE_SIZE) {
+            writer
+                .write_all(part)
+                .await
+                .map_err(ReadFileAtError::Write)?;
+        }
+        written += count as u64;
+    }
+    Ok(written)
+}
+
 #[async_trait::async_trait(?Send)]
 impl Storage for OneDriveStorage {
     async fn read_dir(
@@ -355,70 +387,62 @@ impl Storage for OneDriveStorage {
         }
         let mut download_url = self.download_url(&path).await?;
         let mut refreshed_url = false;
+        let mut send_range = true;
         let mut offset = range.start;
         while offset < range.end {
             let end = offset
                 + (range.end - offset).min(MAX_READ_FILE_AT_RANGE_SIZE as u64);
-            let header = format!("bytes={offset}-{}", end - 1);
-            let mut response = self.download(&download_url, &header).await?;
+            let header =
+                send_range.then(|| format!("bytes={offset}-{}", end - 1));
+            let mut response =
+                self.download(&download_url, header.as_deref()).await?;
             if matches!(response.status().as_u16(), 401 | 403) && !refreshed_url
             {
                 refreshed_url = true;
                 download_url = self.download_url(&path).await?;
-                response = self.download(&download_url, &header).await?;
+                response =
+                    self.download(&download_url, header.as_deref()).await?;
             }
-            let status = response.status().as_u16();
-            if status == 401 {
-                return Err(ReadFileAtError::Unknown {
-                    message: "OneDrive download URL rejected (HTTP 401)".into(),
-                });
-            }
-            if status == 416 {
-                if let Some(value) = content_range(response.headers())?
-                    && !value
-                        .strip_prefix("*/")
-                        .and_then(range_number)
-                        .is_some_and(|total| offset >= total)
-                {
-                    return Err(ReadFileAtError::RangeNotSatisfiable);
+            match response.status().as_u16() {
+                200 if send_range && offset != 0 => {
+                    return Err(ReadFileAtError::Unknown {
+                        message: "server ignored range request".into(),
+                    });
                 }
-                break;
-            }
-            if status != 200 && status != 206 {
-                return Err(read_status(status));
-            }
-            if status == 200 && offset != 0 {
-                return Err(ReadFileAtError::Unknown {
-                    message: "server ignored range request".into(),
-                });
-            }
-            if status == 200 {
-                let mut body = response.into_body();
-                let mut remaining = range.end;
-                while remaining > 0 {
-                    let Some(chunk) = body.next().await else {
-                        break;
-                    };
-                    let chunk = chunk?;
-                    let count = chunk
-                        .len()
-                        .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-                    for part in
-                        chunk[..count].chunks(MAX_READ_FILE_AT_RANGE_SIZE)
+                200 => {
+                    offset += write_full_response_range(
+                        response.into_body(),
+                        writer,
+                        offset..range.end,
+                    )
+                    .await?;
+                    break;
+                }
+                206 if send_range => {}
+                401 => {
+                    return Err(ReadFileAtError::Unknown {
+                        message: "OneDrive download URL rejected (HTTP 401)"
+                            .into(),
+                    });
+                }
+                416 if send_range => {
+                    if let Some(value) = content_range(response.headers())?
+                        && !value
+                            .strip_prefix("*/")
+                            .and_then(range_number)
+                            .is_some_and(|total| offset >= total)
                     {
-                        writer
-                            .write_all(part)
-                            .await
-                            .map_err(ReadFileAtError::Write)?;
+                        return Err(ReadFileAtError::RangeNotSatisfiable);
                     }
-                    offset += count as u64;
-                    remaining -= count as u64;
+                    break;
                 }
-                break;
+                status => return Err(read_status(status)),
             }
-            let value = content_range(response.headers())?.ok_or_else(|| ReadFileAtError::Unknown {
-                message: "OneDrive partial response is missing an exposed Content-Range header".into(),
-            })?;
+            let Some(value) = content_range(response.headers())? else {
+                // CORS can hide Content-Range on a partial response.
+                send_range = false;
+                continue;
+            };
             let (length, total) = partial_range(value, offset, end)
                 .ok_or_else(invalid_content_range)?;
             let limit = length as usize;
@@ -829,7 +853,11 @@ mod tests {
             let fake = FakeOAuthRuntime::new(1000);
             let storage = connector(&fake).connect().expect("connect");
             fake.push_json(200, json!({"@microsoft.graph.downloadUrl":"https://download.example/file"}));
-            fake.push_body(status, data.to_vec());
+            if status == 206 {
+                ranged_response(&fake, status, "bytes 0-2/6", data);
+            } else {
+                fake.push_body(status, data.to_vec());
+            }
             let mut writer = FakeWriter::new();
             let result = storage
                 .read_file_at(StoragePath::root(), &mut writer, 0..3)
@@ -876,28 +904,43 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn range_stops_at_eof_and_rejects_a_partial_without_range_evidence() {
-        for missing_range in [true, false] {
+    async fn range_stops_at_confirmed_eof_after_a_partial() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let storage = connector(&fake).connect().expect("connect");
+        download_metadata(&fake);
+        ranged_response(&fake, 206, "bytes 2-3/*", b"cd");
+        ranged_response(&fake, 416, "bytes */4", b"diagnostic");
+        let mut writer = FakeWriter::new();
+        assert_eq!(
+            storage
+                .read_file_at(StoragePath::root(), &mut writer, 2..6)
+                .await
+                .expect("range"),
+            2
+        );
+        assert_eq!(writer.flat_bytes(), b"cd");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn missing_content_range_resumes_only_from_a_full_response() {
+        for status in [200, 206] {
             let fake = FakeOAuthRuntime::new(1000);
             let storage = connector(&fake).connect().expect("connect");
             download_metadata(&fake);
             ranged_response(&fake, 206, "bytes 2-3/*", b"cd");
-            if missing_range {
-                fake.push_body(206, b"ef".to_vec());
-            } else {
-                ranged_response(&fake, 416, "bytes */4", b"diagnostic");
-            }
+            fake.push_body(206, b"unverified".to_vec());
+            fake.push_body(status, b"abcdefgh".to_vec());
             let mut writer = FakeWriter::new();
             let result = storage
                 .read_file_at(StoragePath::root(), &mut writer, 2..6)
                 .await;
-            if missing_range {
-                assert!(result.is_err());
+            if status == 200 {
+                assert_eq!(result.expect("range"), 4);
+                assert_eq!(writer.flat_bytes(), b"cdef");
             } else {
-                assert_eq!(result.expect("range"), 2);
+                assert!(result.is_err());
+                assert_eq!(writer.flat_bytes(), b"cd");
             }
-            assert_eq!(writer.flat_bytes(), b"cd");
-            assert_eq!(fake.requests().len(), 3);
         }
     }
 
