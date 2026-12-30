@@ -1,7 +1,7 @@
 mod google_drive_storage;
 
 pub use google_drive_storage::GoogleDriveStorage;
-use google_drive_storage::with_runtime;
+use google_drive_storage::{PendingCreates, with_runtime};
 
 use crate::domain::{
     ConnectStorageError, Storage, StorageConfig, StorageConnector, StorageKind,
@@ -34,15 +34,24 @@ impl StorageConfig for GoogleDriveConfig {
     }
 
     fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(self.clone())
+        Box::new(GoogleDriveConnector {
+            config: self.clone(),
+            pending_creates: PendingCreates::default(),
+        })
     }
 }
 
+struct GoogleDriveConnector {
+    config: GoogleDriveConfig,
+    pending_creates: PendingCreates,
+}
+
 #[async_trait::async_trait(?Send)]
-impl StorageConnector for GoogleDriveConfig {
+impl StorageConnector for GoogleDriveConnector {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        let kind = Self::KIND.kind();
+        let kind = GoogleDriveConfig::KIND.kind();
         let token = self
+            .config
             .access_token
             .as_deref()
             .filter(|token| !token.is_empty())
@@ -53,7 +62,7 @@ impl StorageConnector for GoogleDriveConfig {
                 message: "invalid Google Drive access token".into(),
             });
         }
-        if self.root_id.trim().is_empty() {
+        if self.config.root_id.trim().is_empty() {
             return Err(ConnectStorageError::Failed {
                 kind,
                 message: "root_id must not be empty".into(),
@@ -74,9 +83,10 @@ impl StorageConnector for GoogleDriveConfig {
             }
         })?;
         Ok(Box::new(with_runtime(
-            self.root_id.clone(),
+            self.config.root_id.clone(),
             authorization,
             http,
+            self.pending_creates.clone(),
         )))
     }
 }

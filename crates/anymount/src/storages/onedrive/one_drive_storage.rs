@@ -1,7 +1,5 @@
 use super::{
-    OneDriveConfig, OneDriveConnector,
-    oauth_runtime::{DownloadBody, DownloadResponse},
-    one_drive_connector,
+    OneDriveConfig, OneDriveConnector, one_drive_connector,
     one_drive_write_session::OneDriveWriteSession,
 };
 use crate::domain::{
@@ -9,7 +7,7 @@ use crate::domain::{
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StoragePath,
     WriteFileSession,
 };
-use crate::oauth_runtime::DownloadResponse;
+use crate::oauth_runtime::{DownloadBody, DownloadResponse};
 use futures::{
     StreamExt,
     io::{AsyncWrite, AsyncWriteExt},

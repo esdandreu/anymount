@@ -15,14 +15,24 @@ use futures::{
 use oauth2::http::{HeaderValue, Method, Request, header};
 use serde::Deserialize;
 use std::{
-    borrow::Cow, collections::HashSet, fmt, ops::Range, path::Path,
-    time::SystemTime,
+    borrow::Cow,
+    collections::HashSet,
+    fmt,
+    ops::Range,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use url::Url;
 
 const FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOADS_URL: &str = "https://www.googleapis.com/upload/drive/v3/files";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+
+type CreatePath = (String, String);
+
+#[derive(Clone, Default)]
+pub struct PendingCreates(Arc<Mutex<HashSet<Arc<CreatePath>>>>);
 
 /// Lists, reads, and writes files in a Google Drive folder.
 #[derive(Clone)]
@@ -32,6 +42,7 @@ pub struct GoogleDriveStorage {
     http: OAuthRuntime,
     files: Url,
     uploads: Url,
+    pending_creates: PendingCreates,
 }
 
 impl fmt::Debug for GoogleDriveStorage {
@@ -70,13 +81,21 @@ impl DirEntry for DriveFile {
     }
 
     fn size(&self) -> Option<u64> {
-        self.size.as_deref()?.parse().ok()
+        self.size
+            .as_deref()
+            .and_then(|size| size.parse().ok())
+            .or_else(|| self.is_workspace().then_some(0))
     }
 
     fn accessed(&self) -> Option<SystemTime> {
-        chrono::DateTime::parse_from_rfc3339(self.viewed_by_me_time.as_deref()?)
-            .ok()
-            .map(Into::into)
+        Some(
+            self.viewed_by_me_time
+                .as_deref()
+                .and_then(|time| {
+                    chrono::DateTime::parse_from_rfc3339(time).ok()
+                })
+                .map_or(UNIX_EPOCH, SystemTime::from),
+        )
     }
 }
 
@@ -120,6 +139,7 @@ pub fn with_runtime(
     root_id: String,
     authorization: HeaderValue,
     http: OAuthRuntime,
+    pending_creates: PendingCreates,
 ) -> GoogleDriveStorage {
     GoogleDriveStorage {
         root_id,
@@ -127,6 +147,7 @@ pub fn with_runtime(
         http,
         files: Url::parse(FILES_URL).expect("fixed Drive files URL"),
         uploads: Url::parse(UPLOADS_URL).expect("fixed Drive uploads URL"),
+        pending_creates,
     }
 }
 
@@ -139,6 +160,16 @@ fn file_url(collection: &Url, id: &str) -> Url {
 }
 
 impl GoogleDriveStorage {
+    #[cfg(test)]
+    pub fn with_test_runtime(http: OAuthRuntime) -> Self {
+        with_runtime(
+            "root".into(),
+            HeaderValue::from_static("Bearer fixture"),
+            http,
+            PendingCreates::default(),
+        )
+    }
+
     fn request(
         &self,
         method: Method,
@@ -492,24 +523,19 @@ impl Storage for GoogleDriveStorage {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{FOLDER_MIME, GoogleDriveStorage, with_runtime};
+    use super::{FOLDER_MIME, GoogleDriveStorage};
     use crate::domain::{
         ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
         StoragePath, WriteFileError,
     };
     use crate::test_utils::mocks::{FakeOAuthRuntime, RecordedRequest};
     use futures::{FutureExt, StreamExt, io::AsyncWriteExt};
-    use oauth2::http::{HeaderValue, Response};
+    use oauth2::http::Response;
     use serde_json::json;
 
     fn storage() -> (GoogleDriveStorage, FakeOAuthRuntime) {
         let http = FakeOAuthRuntime::new(0);
-        let storage = with_runtime(
-            "root".into(),
-            HeaderValue::from_static("Bearer fixture"),
-            http.runtime(),
-        );
-        (storage, http)
+        (http.google_drive(), http)
     }
 
     fn path(name: &str) -> StoragePath {
@@ -673,17 +699,26 @@ mod tests {
         session.flush().await.expect("flush");
         session.close().await.expect("close");
         assert_eq!(http.requests().len(), 1);
+        http.push_json(200, json!({"files":[]}));
         let response = http.defer_response();
         assert!(session.finish().now_or_never().is_none());
         assert!(session.abort().await.is_err());
+
+        let other_handle = storage.clone();
+        http.push_json(200, json!({"files":[]}));
+        assert!(matches!(
+            other_handle.start_write_file(path("report.txt")).await,
+            Err(StartWriteFileError::Failed { message })
+                if message.contains("already creating")
+        ));
         response
             .send(Response::new(Vec::new()))
             .expect("server response");
         session.finish().await.expect("resume finish");
         session.finish().await.expect("repeat finish");
         let requests = http.requests();
-        assert_eq!(requests.len(), 2);
-        let upload = &requests[1];
+        assert_eq!(requests.len(), 4);
+        let upload = &requests[2];
         assert_eq!(upload.method, "POST");
         assert!(
             upload
@@ -710,13 +745,42 @@ mod tests {
         session.write_all(b"replacement").await.expect("stage");
         session.finish().await.expect("finish");
         let requests = http.requests();
-        assert_eq!(requests[3].method, "PATCH");
+        assert_eq!(requests[5].method, "PATCH");
         assert!(
-            requests[3]
+            requests[5]
                 .url
                 .ends_with("/upload/drive/v3/files/file-id?uploadType=media")
         );
-        assert_eq!(requests[3].body, b"replacement");
+        assert_eq!(requests[5].body, b"replacement");
+    }
+
+    #[tokio::test]
+    async fn create_fails_if_the_name_appears_while_staging() {
+        let (storage, http) = storage();
+        http.push_json(200, json!({"files":[]}));
+        let mut session = storage
+            .start_write_file(path("report.txt"))
+            .await
+            .expect("start");
+        session.write_all(b"staged").await.expect("write");
+
+        http.push_json(200, json!({"files":[{"id":"other","name":"report.txt","mimeType":"text/plain"}]}));
+        assert!(matches!(
+            session.finish().await,
+            Err(WriteFileError::Failed { message }) if message.contains("now exists")
+        ));
+
+        http.push_json(200, json!({"files":[]}));
+        let mut next = storage
+            .start_write_file(path("report.txt"))
+            .await
+            .expect("reservation released");
+        next.abort().await.expect("abort");
+        assert!(
+            http.requests()
+                .iter()
+                .all(|request| request.method == "GET")
+        );
     }
 
     #[tokio::test]

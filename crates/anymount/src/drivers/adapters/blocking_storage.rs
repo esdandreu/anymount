@@ -421,8 +421,8 @@ impl BlockingStorage {
 mod tests {
     use super::*;
     use crate::test_utils::mocks::{
-        GatedDropStorage, GatedReadStorage, LocalTaskStorageConnector,
-        MockStorage, TestDirEntry,
+        FakeOAuthRuntime, GatedDropStorage, GatedReadStorage,
+        LocalTaskStorageConnector, MockStorage, TestDirEntry,
     };
     use std::sync::{
         Arc,
@@ -740,6 +740,53 @@ mod tests {
             .expect("entry succeeds");
         assert_eq!(first.file_name(), "1");
         assert_eq!(second.file_name(), "2");
+    }
+
+    #[test]
+    fn google_drive_folders_and_unviewed_files_are_listable() {
+        let http = FakeOAuthRuntime::new(0);
+        http.push_json(200, serde_json::json!({"files":[
+            {"id":"folder-id","name":"folder","mimeType":"application/vnd.google-apps.folder"},
+            {"id":"shortcut-id","name":"shortcut","mimeType":"application/vnd.google-apps.shortcut"},
+            {"id":"file-id","name":"note.txt","mimeType":"text/plain","size":"7"}
+        ]}));
+        let storage =
+            BlockingStorage::from_factory(move || http.google_drive())
+                .expect("open Google Drive");
+        let entries = storage
+            .read_dir(StoragePath::root())
+            .expect("open directory")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("complete listing");
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.file_name(),
+                    entry.is_dir(),
+                    entry.size(),
+                    entry.accessed(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("folder".into(), true, Some(0), Some(SystemTime::UNIX_EPOCH)),
+                (
+                    "shortcut".into(),
+                    false,
+                    Some(0),
+                    Some(SystemTime::UNIX_EPOCH)
+                ),
+                (
+                    "note.txt".into(),
+                    false,
+                    Some(7),
+                    Some(SystemTime::UNIX_EPOCH)
+                ),
+            ]
+        );
     }
 
     #[test]

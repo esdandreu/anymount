@@ -1,4 +1,6 @@
-use super::{Failure, GoogleDriveStorage, file_url};
+use super::{
+    CreatePath, Failure, GoogleDriveStorage, PendingCreates, file_url,
+};
 use crate::domain::{
     AuthorizationError, StartWriteFileError, StoragePath, WriteFileError,
     WriteFileSession,
@@ -9,6 +11,7 @@ use std::{
     collections::HashSet,
     io, mem,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
@@ -17,19 +20,57 @@ use std::{
 const MAX_WRITE_BYTES: usize = 5_000_000;
 
 #[derive(serde::Serialize)]
-struct Metadata {
-    name: String,
-    parents: [String; 1],
+struct Metadata<'a> {
+    name: &'a str,
+    parents: [&'a str; 1],
 }
 
-enum Target {
-    Create(Metadata),
+struct CreateReservation<'a> {
+    pending: &'a PendingCreates,
+    path: Arc<CreatePath>,
+}
+
+impl<'a> CreateReservation<'a> {
+    fn claim(
+        pending: &'a PendingCreates,
+        parent: String,
+        name: String,
+    ) -> Result<Self, StartWriteFileError> {
+        let path = Arc::new((parent, name));
+        if !pending
+            .0
+            .lock()
+            .expect("pending creates")
+            .insert(path.clone())
+        {
+            return Err(StartWriteFileError::Failed {
+                message:
+                    "another write is already creating this Google Drive path"
+                        .into(),
+            });
+        }
+        Ok(Self { pending, path })
+    }
+}
+
+impl Drop for CreateReservation<'_> {
+    fn drop(&mut self) {
+        self.pending
+            .0
+            .lock()
+            .expect("pending creates")
+            .remove(&self.path);
+    }
+}
+
+enum Target<'a> {
+    Create(CreateReservation<'a>),
     Replace(String),
 }
 
 enum State<'a> {
     Staging {
-        target: Target,
+        target: Target<'a>,
         bytes: Vec<u8>,
         sealed: bool,
     },
@@ -78,10 +119,11 @@ impl<'a> GoogleDriveWriteSession<'a> {
                 return Err(StartWriteFileError::NotSupported);
             }
             Some(file) => Target::Replace(file.id),
-            None => Target::Create(Metadata {
-                name: name.into(),
-                parents: [parent.into_owned()],
-            }),
+            None => Target::Create(CreateReservation::claim(
+                &storage.pending_creates,
+                parent.into_owned(),
+                name.into(),
+            )?),
         };
         Ok(Box::new(Self {
             storage,
@@ -184,11 +226,26 @@ impl WriteFileSession for GoogleDriveWriteSession<'_> {
 
 async fn upload(
     storage: &GoogleDriveStorage,
-    target: Target,
+    target: Target<'_>,
     bytes: Vec<u8>,
 ) -> Result<(), WriteFileError> {
-    let (method, mut url, upload_type, content_type, body) = match target {
-        Target::Create(metadata) => {
+    let (method, mut url, upload_type, content_type, body) = match &target {
+        Target::Create(reservation) => {
+            let (parent, name) = reservation.path.as_ref();
+            if storage
+                .find_child(parent, name)
+                .await
+                .map_err(recheck_error)?
+                .is_some()
+            {
+                return Err(WriteFileError::Failed {
+                    message: "a Google Drive entry now exists at this path; reopen the write session".into(),
+                });
+            }
+            let metadata = Metadata {
+                name,
+                parents: [parent],
+            };
             let (content_type, body) = multipart(metadata, bytes)?;
             (
                 Method::POST,
@@ -200,7 +257,7 @@ async fn upload(
         }
         Target::Replace(id) => (
             Method::PATCH,
-            file_url(&storage.uploads, &id),
+            file_url(&storage.uploads, id),
             "media",
             "application/octet-stream".into(),
             bytes,
@@ -236,7 +293,7 @@ async fn upload(
 }
 
 fn multipart(
-    metadata: Metadata,
+    metadata: Metadata<'_>,
     bytes: Vec<u8>,
 ) -> Result<(String, Vec<u8>), WriteFileError> {
     let metadata = serde_json::to_string(&metadata).map_err(|_| {
@@ -286,6 +343,22 @@ fn start_error(error: Failure) -> StartWriteFileError {
             }
         }
         other => StartWriteFileError::Failed {
+            message: other.to_string(),
+        },
+    }
+}
+
+fn recheck_error(error: Failure) -> WriteFileError {
+    match error {
+        Failure::Status(401) => AuthorizationError::SignInRequired.into(),
+        Failure::Status(403) => WriteFileError::PermissionDenied,
+        Failure::Status(404) => WriteFileError::NotFound,
+        Failure::Unavailable | Failure::Status(429 | 500..=599) => {
+            WriteFileError::Unavailable {
+                message: error.to_string(),
+            }
+        }
+        other => WriteFileError::Failed {
             message: other.to_string(),
         },
     }

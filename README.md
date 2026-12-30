@@ -107,7 +107,9 @@ Browser range reads require the API to expose `Content-Range` through CORS.
 
 Google Drive lists folders and reads regular files. The storage API can create
 and replace files up to 5 MB. Google Workspace documents and shortcuts are not
-downloaded or overwritten. Paths with duplicate names are ambiguous.
+downloaded or overwritten. A connector rejects overlapping creates of the same
+name in one folder. Other clients can still create duplicate names, which
+makes those paths ambiguous.
 
 ### Onedrive
 

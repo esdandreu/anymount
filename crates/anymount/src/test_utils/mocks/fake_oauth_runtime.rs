@@ -3,6 +3,7 @@ use crate::oauth_runtime::{
     DownloadBody, DownloadResponse, OAuthRuntime, OAuthRuntimePort,
     RuntimeFuture,
 };
+use crate::storages::GoogleDriveStorage;
 use futures::channel::oneshot;
 use std::{
     collections::VecDeque,
@@ -45,6 +46,9 @@ impl FakeOAuthRuntime {
     }
     pub fn runtime(&self) -> OAuthRuntime {
         OAuthRuntime::with_port(Arc::new(self.clone()))
+    }
+    pub fn google_drive(&self) -> GoogleDriveStorage {
+        GoogleDriveStorage::with_test_runtime(self.runtime())
     }
     pub fn push_json(&self, status: u16, body: serde_json::Value) {
         self.push_body(
