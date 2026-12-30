@@ -416,10 +416,11 @@ mod tests {
                     status: 206, headers: { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }
                 });
             }
-            if (request.url === 'https://download.example/fixture' && request.headers.get('range') === 'bytes=0-65535') {
-                return new Response(new Uint8Array([97, 98, 99]), {
-                    status: 206, headers: { 'Content-Range': 'bytes 0-2/3' }
-                });
+            if (request.url === 'https://download.example/fixture') {
+                const bytes = new Uint8Array([97, 98, 99]);
+                const range = request.headers.get('range');
+                if (range === 'bytes=0-65535') return new Response(bytes, { status: 206 });
+                if (range === null) return new Response(bytes);
             }
             throw new Error('unexpected protocol request');
         };
@@ -609,7 +610,7 @@ mod tests {
                 .expect("read mounted text"),
             "abc"
         );
-        assert_eq!(requests.length(), 3);
+        assert_eq!(requests.length(), 4);
         assert_eq!(
             error_name(
                 driver
