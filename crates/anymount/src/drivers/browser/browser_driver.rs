@@ -352,6 +352,71 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn registered_gdrive_reads_and_writes_through_fetch() {
+        use crate::domain::StoragePath;
+
+        let restore = Function::new_no_args(r#"
+            const previousFetch = globalThis.fetch;
+            const previousWindow = globalThis.Window;
+            globalThis.Window ??= class {
+                static [Symbol.hasInstance](value) { return value === globalThis; }
+            };
+            globalThis.fetch = async (request, ...args) => {
+                const url = new URL(request.url);
+                if (url.origin !== 'https://www.googleapis.com') {
+                    return previousFetch(request, ...args);
+                }
+                if (request.headers.get('Authorization') !== 'Bearer fixture') {
+                    return new Response(null, {status: 401});
+                }
+                if (url.pathname === '/drive/v3/files'
+                    && url.searchParams.get('q') === "'root' in parents and trashed = false and name = 'note'") {
+                    return new Response('{"files":[{"id":"note-id","name":"note","mimeType":"text/plain"}]}');
+                }
+                if (url.pathname === '/drive/v3/files/note-id'
+                    && url.searchParams.get('alt') === 'media'
+                    && request.headers.get('Range') === 'bytes=1-2') {
+                    return new Response('bc', {status: 206, headers: {'Content-Range': 'bytes 1-2/4'}});
+                }
+                if (url.pathname === '/upload/drive/v3/files/note-id'
+                    && url.searchParams.get('uploadType') === 'media'
+                    && request.method === 'PATCH' && await request.text() === 'new') {
+                    return new Response('{}');
+                }
+                return new Response(null, {status: 404});
+            };
+            return () => {
+                globalThis.fetch = previousFetch;
+                if (previousWindow === undefined) delete globalThis.Window;
+                else globalThis.Window = previousWindow;
+            };
+        "#).call0(&JsValue::UNDEFINED).expect("install Fetch fixture");
+        let restore: Function = wasm_bindgen::JsCast::unchecked_into(restore);
+
+        let result = async {
+            let config: Box<dyn StorageConfig> = serde_json::from_str(
+                r#"{"type":"gdrive","access_token":"fixture"}"#,
+            )?;
+            let storage =
+                config.create_connector("drive".into()).connect().await?;
+            let path = StoragePath::try_from(PathBuf::from("note"))?;
+            let mut sink = Vec::new();
+            let count =
+                storage.read_file_at(path.clone(), &mut sink, 1..3).await?;
+            let mut session = storage.start_write_file(path).await?;
+            session.write_all(b"new").await?;
+            session.finish().await?;
+            Ok::<_, Box<dyn std::error::Error>>((count, sink))
+        }
+        .await;
+
+        restore.call0(&JsValue::UNDEFINED).expect("restore Fetch");
+        let (count, bytes) = result.expect("Drive operations through Fetch");
+        assert_eq!(count, 2);
+        assert_eq!(bytes, b"bc");
+    }
+
+    #[wasm_bindgen_test]
     async fn browser_mount_checks_root_access() {
         let storage = FakeStorage::default();
         storage.0.permission.set(Some(false));
