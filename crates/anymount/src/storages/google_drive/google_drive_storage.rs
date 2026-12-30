@@ -14,7 +14,10 @@ use futures::{
 };
 use oauth2::http::{HeaderValue, Method, Request, header};
 use serde::Deserialize;
-use std::{collections::HashSet, fmt, ops::Range, time::SystemTime};
+use std::{
+    borrow::Cow, collections::HashSet, fmt, ops::Range, path::Path,
+    time::SystemTime,
+};
 use url::Url;
 
 const FILES_URL: &str = "https://www.googleapis.com/drive/v3/files";
@@ -94,17 +97,13 @@ enum Failure {
     #[error("Google Drive request could not be completed")]
     Unavailable,
     #[error("{0}")]
-    Invalid(String),
+    Invalid(&'static str),
     #[error("Google Drive path not found")]
     Missing,
     #[error("multiple Google Drive entries have the same name")]
     Ambiguous,
     #[error("Google Drive path is not a directory")]
     NotDirectory,
-    #[error("Google Drive path is not a file")]
-    NotFile,
-    #[error("Google Workspace entries do not support file content operations")]
-    Unsupported,
 }
 
 fn quote_query(value: &str) -> String {
@@ -131,21 +130,15 @@ pub fn with_runtime(
     }
 }
 
-impl GoogleDriveStorage {
-    fn files_url(&self, upload: bool, id: Option<&str>) -> Url {
-        let mut url = if upload {
-            self.uploads.clone()
-        } else {
-            self.files.clone()
-        };
-        if let Some(id) = id {
-            url.path_segments_mut()
-                .expect("fixed Drive URL supports paths")
-                .push(id);
-        }
-        url
-    }
+fn file_url(collection: &Url, id: &str) -> Url {
+    let mut url = collection.clone();
+    url.path_segments_mut()
+        .expect("fixed Drive URL supports paths")
+        .push(id);
+    url
+}
 
+impl GoogleDriveStorage {
     fn request(
         &self,
         method: Method,
@@ -158,12 +151,10 @@ impl GoogleDriveStorage {
     }
 
     async fn page(&self, url: Url) -> Result<FilePage, Failure> {
-        let request =
-            self.request(Method::GET, url)
-                .body(Vec::new())
-                .map_err(|_| {
-                    Failure::Invalid("invalid Drive listing request".into())
-                })?;
+        let request = self
+            .request(Method::GET, url)
+            .body(Vec::new())
+            .map_err(|_| Failure::Invalid("invalid Drive listing request"))?;
         let response = self
             .http
             .request(request)
@@ -172,13 +163,11 @@ impl GoogleDriveStorage {
         if !response.status().is_success() {
             return Err(Failure::Status(response.status().as_u16()));
         }
-        let page: FilePage =
-            serde_json::from_slice(response.body()).map_err(|_| {
-                Failure::Invalid("invalid Drive listing response".into())
-            })?;
+        let page: FilePage = serde_json::from_slice(response.body())
+            .map_err(|_| Failure::Invalid("invalid Drive listing response"))?;
         if page.incomplete_search {
             return Err(Failure::Invalid(
-                "Google Drive returned an incomplete listing".into(),
+                "Google Drive returned an incomplete listing",
             ));
         }
         if page
@@ -186,7 +175,7 @@ impl GoogleDriveStorage {
             .iter()
             .any(|file| matches!(file.id.as_str(), "" | "." | ".."))
         {
-            return Err(Failure::Invalid("invalid Drive file ID".into()));
+            return Err(Failure::Invalid("invalid Drive file ID"));
         }
         Ok(page)
     }
@@ -201,7 +190,7 @@ impl GoogleDriveStorage {
         if let Some(name) = name {
             query.push_str(&format!(" and name = '{}'", quote_query(name)));
         }
-        let mut url = self.files_url(false, None);
+        let mut url = self.files.clone();
         url.query_pairs_mut()
             .append_pair("q", &query)
             .append_pair("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,size,viewedByMeTime)")
@@ -223,7 +212,7 @@ impl GoogleDriveStorage {
                     && (next.is_empty() || !seen.insert(next.clone()))
                 {
                     return Err(Failure::Invalid(
-                        "invalid Drive pagination token".into(),
+                        "invalid Drive pagination token",
                     ));
                 }
                 Ok(Some((
@@ -240,9 +229,7 @@ impl GoogleDriveStorage {
         name: &str,
     ) -> Result<Option<DriveFile>, Failure> {
         if !is_addressable(name) {
-            return Err(Failure::Invalid(
-                "invalid Drive path component".into(),
-            ));
+            return Err(Failure::Invalid("invalid Drive path component"));
         }
         let pages = self.pages(parent, Some(name));
         futures::pin_mut!(pages);
@@ -258,20 +245,17 @@ impl GoogleDriveStorage {
         Ok(found)
     }
 
-    async fn resolve(
-        &self,
-        path: &StoragePath,
-    ) -> Result<Option<DriveFile>, Failure> {
+    async fn resolve(&self, path: &Path) -> Result<Option<DriveFile>, Failure> {
         let mut found: Option<DriveFile> = None;
-        for component in path.as_path().iter() {
+        for component in path.iter() {
             let parent = match &found {
                 None => self.root_id.as_str(),
                 Some(file) if file.is_folder() => &file.id,
                 Some(_) => return Err(Failure::NotDirectory),
             };
-            let name = component.to_str().ok_or_else(|| {
-                Failure::Invalid("Drive path is not UTF-8".into())
-            })?;
+            let name = component
+                .to_str()
+                .ok_or(Failure::Invalid("Drive path is not UTF-8"))?;
             found = Some(
                 self.find_child(parent, name)
                     .await?
@@ -281,13 +265,10 @@ impl GoogleDriveStorage {
         Ok(found)
     }
 
-    async fn folder_id(
-        &self,
-        path: &StoragePath,
-    ) -> Result<Option<String>, Failure> {
+    async fn folder_id(&self, path: &Path) -> Result<Cow<'_, str>, Failure> {
         match self.resolve(path).await? {
-            None => Ok(None),
-            Some(file) if file.is_folder() => Ok(Some(file.id)),
+            None => Ok(Cow::Borrowed(&self.root_id)),
+            Some(file) if file.is_folder() => Ok(Cow::Owned(file.id)),
             Some(_) => Err(Failure::NotDirectory),
         }
     }
@@ -313,8 +294,7 @@ fn dir_error(error: Failure) -> ReadDirError {
 fn file_error(error: Failure) -> ReadFileAtError {
     match error {
         Failure::Missing | Failure::Status(404) => ReadFileAtError::NotFound,
-        Failure::NotDirectory | Failure::NotFile => ReadFileAtError::NotAFile,
-        Failure::Unsupported => ReadFileAtError::NotSupported,
+        Failure::NotDirectory => ReadFileAtError::NotAFile,
         Failure::Status(401) => AuthorizationError::SignInRequired.into(),
         Failure::Status(403) => ReadFileAtError::PermissionDenied,
         Failure::Unavailable | Failure::Status(429 | 500..=599) => {
@@ -395,10 +375,8 @@ impl Storage for GoogleDriveStorage {
         &self,
         path: StoragePath,
     ) -> Result<DirStream, ReadDirError> {
-        let parent = self.folder_id(&path).await.map_err(dir_error)?;
-        let mut pages = Box::pin(
-            self.pages(parent.as_deref().unwrap_or(&self.root_id), None),
-        );
+        let parent = self.folder_id(path.as_path()).await.map_err(dir_error)?;
+        let mut pages = Box::pin(self.pages(&parent, None));
         let first = pages
             .try_next()
             .await
@@ -432,17 +410,17 @@ impl Storage for GoogleDriveStorage {
             return Ok(0);
         }
         let file = self
-            .resolve(&path)
+            .resolve(path.as_path())
             .await
             .map_err(file_error)?
             .ok_or(ReadFileAtError::NotAFile)?;
         if file.is_folder() {
-            return Err(file_error(Failure::NotFile));
+            return Err(ReadFileAtError::NotAFile);
         }
         if file.is_workspace() {
-            return Err(file_error(Failure::Unsupported));
+            return Err(ReadFileAtError::NotSupported);
         }
-        let mut url = self.files_url(false, Some(&file.id));
+        let mut url = file_url(&self.files, &file.id);
         url.query_pairs_mut().append_pair("alt", "media");
         let mut offset = range.start;
         while offset < range.end {
@@ -453,9 +431,7 @@ impl Storage for GoogleDriveStorage {
                 .header(header::RANGE, format!("bytes={offset}-{}", end - 1))
                 .body(Vec::new())
                 .map_err(|_| {
-                    file_error(Failure::Invalid(
-                        "invalid Drive range request".into(),
-                    ))
+                    file_error(Failure::Invalid("invalid Drive range request"))
                 })?;
             let response = self
                 .http
@@ -464,40 +440,15 @@ impl Storage for GoogleDriveStorage {
                 .map_err(|_| file_error(Failure::Unavailable))?;
             let status = response.status().as_u16();
             let content_range = response.headers().get(header::CONTENT_RANGE);
-            match status {
-                206 => {
-                    let (length, total) = content_range
-                        .and_then(|value| value.to_str().ok())
-                        .and_then(|value| partial_range(value, offset, end))
-                        .ok_or_else(invalid_content_range)?;
-                    let bytes =
-                        read_bounded(response.into_body(), length).await?;
-                    if bytes.len() != length {
-                        return Err(invalid_content_range());
-                    }
-                    writer
-                        .write_all(&bytes)
-                        .await
-                        .map_err(ReadFileAtError::Write)?;
-                    offset += length as u64;
-                    if total == Some(offset) {
-                        break;
-                    }
-                }
-                200 if offset == 0 => {
-                    let bytes =
-                        read_bounded(response.into_body(), end as usize)
-                            .await?;
-                    writer
-                        .write_all(&bytes)
-                        .await
-                        .map_err(ReadFileAtError::Write)?;
-                    offset = bytes.len() as u64;
-                    break;
-                }
+            let (limit, total) = match status {
+                206 => content_range
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| partial_range(value, offset, end))
+                    .ok_or_else(invalid_content_range)?,
+                200 if offset == 0 => (end as usize, None),
                 200 => {
                     return Err(file_error(Failure::Invalid(
-                        "Google Drive ignored the range request".into(),
+                        "Google Drive ignored the range request",
                     )));
                 }
                 416 => {
@@ -514,6 +465,18 @@ impl Storage for GoogleDriveStorage {
                     break;
                 }
                 _ => return Err(file_error(Failure::Status(status))),
+            };
+            let bytes = read_bounded(response.into_body(), limit).await?;
+            if status == 206 && bytes.len() != limit {
+                return Err(invalid_content_range());
+            }
+            writer
+                .write_all(&bytes)
+                .await
+                .map_err(ReadFileAtError::Write)?;
+            offset += bytes.len() as u64;
+            if status == 200 || total == Some(offset) {
+                break;
             }
         }
         Ok(offset - range.start)

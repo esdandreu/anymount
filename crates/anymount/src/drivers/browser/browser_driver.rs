@@ -353,6 +353,8 @@ mod tests {
 
     #[wasm_bindgen_test]
     async fn registered_gdrive_reads_and_writes_through_fetch() {
+        use crate::domain::StoragePath;
+
         let restore = Function::new_no_args(r#"
             const previousFetch = globalThis.fetch;
             const previousWindow = globalThis.Window;
@@ -397,8 +399,7 @@ mod tests {
             )?;
             let storage =
                 config.create_connector("drive".into()).connect().await?;
-            let path =
-                crate::domain::StoragePath::try_from(PathBuf::from("note"))?;
+            let path = StoragePath::try_from(PathBuf::from("note"))?;
             let mut sink = Vec::new();
             let count =
                 storage.read_file_at(path.clone(), &mut sink, 1..3).await?;

@@ -1,4 +1,4 @@
-use super::{Failure, GoogleDriveStorage};
+use super::{Failure, GoogleDriveStorage, file_url};
 use crate::domain::{
     AuthorizationError, StartWriteFileError, StoragePath, WriteFileError,
     WriteFileSession,
@@ -65,12 +65,9 @@ impl<'a> GoogleDriveWriteSession<'a> {
             name.to_str().ok_or_else(|| StartWriteFileError::Failed {
                 message: "path is not UTF-8".into(),
             })?;
-        let parent = StoragePath::try_from(parent.to_path_buf())
-            .expect("a validated storage path has a valid parent");
-        let parent = storage.folder_id(&parent).await.map_err(start_error)?;
-        let parent_id = parent.as_deref().unwrap_or(&storage.root_id);
+        let parent = storage.folder_id(parent).await.map_err(start_error)?;
         let target = match storage
-            .find_child(parent_id, name)
+            .find_child(&parent, name)
             .await
             .map_err(start_error)?
         {
@@ -83,7 +80,7 @@ impl<'a> GoogleDriveWriteSession<'a> {
             Some(file) => Target::Replace(file.id),
             None => Target::Create(Metadata {
                 name: name.into(),
-                parents: [parent.unwrap_or_else(|| storage.root_id.clone())],
+                parents: [parent.into_owned()],
             }),
         };
         Ok(Box::new(Self {
@@ -195,7 +192,7 @@ async fn upload(
             let (content_type, body) = multipart(metadata, bytes)?;
             (
                 Method::POST,
-                storage.files_url(true, None),
+                storage.uploads.clone(),
                 "multipart",
                 content_type,
                 body,
@@ -203,7 +200,7 @@ async fn upload(
         }
         Target::Replace(id) => (
             Method::PATCH,
-            storage.files_url(true, Some(&id)),
+            file_url(&storage.uploads, &id),
             "media",
             "application/octet-stream".into(),
             bytes,
@@ -282,8 +279,6 @@ fn start_error(error: Failure) -> StartWriteFileError {
             StartWriteFileError::NotFound
         }
         Failure::NotDirectory => StartWriteFileError::NotADirectory,
-        Failure::NotFile => StartWriteFileError::NotAFile,
-        Failure::Unsupported => StartWriteFileError::NotSupported,
         Failure::Status(401 | 403) => StartWriteFileError::PermissionDenied,
         Failure::Unavailable | Failure::Status(429 | 500..=599) => {
             StartWriteFileError::Unavailable {
