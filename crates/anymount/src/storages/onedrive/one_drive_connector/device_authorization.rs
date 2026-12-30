@@ -51,7 +51,7 @@ impl OneDriveConnector {
         let (oauth, epoch) = {
             let mut state = self.0.state.lock().expect("session state");
             cancel_attempt(&mut state);
-            (client(&state.config)?, state.epoch)
+            (client(&self.0.binding.client_id)?, state.epoch)
         };
         let details = oauth
             .exchange_device_code()
@@ -93,7 +93,7 @@ impl OneDriveConnector {
         attempt: AuthorizationAttempt,
     ) -> Result<(), AuthorizationError> {
         let epoch = attempt.get();
-        let (device_code, expires_at, receiver, interval, client_id) = {
+        let (device_code, expires_at, receiver, interval) = {
             let mut state = self.0.state.lock().expect("session state");
             if state.epoch != epoch {
                 return Err(AuthorizationError::Cancelled);
@@ -120,7 +120,6 @@ impl OneDriveConnector {
                 *expires_at,
                 receiver,
                 *interval,
-                state.config.client_id.clone(),
             )
         };
         let mut guard = DevicePollGuard {
@@ -139,7 +138,10 @@ impl OneDriveConnector {
                 }
                 guard.next_interval = None;
                 let result = self
-                    .exchange_device_token(device_code.secret(), &client_id)
+                    .exchange_device_token(
+                        device_code.secret(),
+                        &self.0.binding.client_id,
+                    )
                     .await?;
                 match result {
                     Ok(grant) => return Ok(grant),

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use std::path::PathBuf;
 
-use super::{ConnectStorageError, Mount, MountConfig};
+use super::{ConnectStorageError, ConnectorContext, Mount, MountConfig};
 
 #[cfg_attr(test, mockall::automock)]
 #[async_trait(?Send)]
@@ -10,6 +10,7 @@ pub trait Driver {
     async fn mount(
         &self,
         config: &MountConfig,
+        context: &ConnectorContext,
     ) -> Result<Box<dyn Mount>, MountError>;
     /// Unregisters a mount. No-op if the mount is not registered.
     async fn unmount(&self, name: &str) -> Result<(), MountError>;
@@ -68,12 +69,12 @@ mod tests {
         let mut mock_driver = MockDriver::new();
         mock_driver
             .expect_mount()
-            .withf(|config| {
+            .withf(|config, _| {
                 config.name == "test"
                     && config.path == std::path::Path::new("/tmp/test")
             })
             .times(1)
-            .returning(|_| {
+            .returning(|_, _| {
                 let mount: Box<dyn Mount> = Box::new(NoOpMount::default());
                 Ok(mount)
             });
@@ -84,11 +85,14 @@ mod tests {
             .returning(|_| Ok(()));
         let driver: Box<dyn Driver> = Box::new(mock_driver);
         let mount = driver
-            .mount(&MountConfig {
-                name: "test".into(),
-                path: "/tmp/test".into(),
-                storage: Box::new(EmptyStorageConfig),
-            })
+            .mount(
+                &MountConfig {
+                    name: "test".into(),
+                    path: "/tmp/test".into(),
+                    storage: Box::new(EmptyStorageConfig),
+                },
+                &ConnectorContext::default(),
+            )
             .await
             .expect("mount should succeed");
         mount.connect().await.expect("mount should connect");

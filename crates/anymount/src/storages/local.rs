@@ -21,9 +21,10 @@ use write_session_browser::WriteSession;
 use write_session_native::WriteSession;
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageAccess, StorageConfig,
-    StorageConnector, StorageField, StorageKind, StoragePath, WriteFileSession,
+    ConnectStorageError, ConnectorContext, DirEntry, DirStream, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
+    StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
+    WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
@@ -52,10 +53,14 @@ impl StorageConfig for LocalStorageConfig {
         Self::KIND.kind()
     }
 
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(LocalStorageConnector {
+    fn create_connector(
+        &self,
+        _identity: String,
+        _context: &ConnectorContext,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
+        Ok(Box::new(LocalStorageConnector {
             path: self.path.clone(),
-        })
+        }))
     }
 }
 

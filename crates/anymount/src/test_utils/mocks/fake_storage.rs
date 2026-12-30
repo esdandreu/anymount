@@ -1,9 +1,9 @@
 use super::WriteSessionState;
 use crate::domain::{
-    ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
-    StartWriteFileError, Storage, StorageAccess, StorageAccessError,
-    StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
-    WriteFileSession,
+    ConnectStorageError, ConnectorContext, DirStream, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
+    StorageAccessError, StorageConfig, StorageConnector, StorageField,
+    StorageKind, StoragePath, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{
@@ -28,6 +28,7 @@ impl FakeStorageConfig {
         Some(&[StorageField::Text {
             key: "note",
             label: "Initial note",
+            required: true,
         }]),
     );
 }
@@ -39,11 +40,15 @@ impl StorageConfig for FakeStorageConfig {
         Self::KIND.kind()
     }
 
-    fn create_connector(&self, _: String) -> Box<dyn StorageConnector> {
+    fn create_connector(
+        &self,
+        _identity: String,
+        _context: &ConnectorContext,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
         let storage = FakeStorage::default();
         storage.0.writes.borrow_mut().committed =
             Some(self.note.as_bytes().to_vec());
-        Box::new(storage)
+        Ok(Box::new(storage))
     }
 }
 

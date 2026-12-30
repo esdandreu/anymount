@@ -1,8 +1,6 @@
-use super::super::{
-    OneDriveConfig, OneDriveConnector, one_drive_connector::with_runtime,
-};
+use super::super::{OAuthRuntime, OneDriveConfig, OneDriveConnector};
 use super::FakeOAuthRuntime;
-use crate::domain::CredentialUpdate;
+use crate::domain::{ConnectStorageError, ConnectorContext, CredentialUpdate};
 use serde_json::json;
 
 pub fn config() -> OneDriveConfig {
@@ -12,6 +10,15 @@ pub fn config() -> OneDriveConfig {
         "refresh_token":"old-refresh", "token_expiry_buffer_secs":0
     }))
     .expect("OneDrive configuration")
+}
+
+pub fn with_runtime(
+    config: OneDriveConfig,
+    identity: String,
+    runtime: OAuthRuntime,
+) -> Result<OneDriveConnector, ConnectStorageError> {
+    let binding = config.resolve_binding(&ConnectorContext::default())?;
+    Ok(OneDriveConnector::new(config, identity, binding, runtime))
 }
 
 pub fn connector(fake: &FakeOAuthRuntime) -> OneDriveConnector {

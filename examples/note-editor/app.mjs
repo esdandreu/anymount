@@ -1,6 +1,7 @@
 import init, {
   BrowserDriverApi,
   JsStorageConnector,
+  JsStorageHost,
   save_directory_handle,
 } from "./pkg/anymount_browser.js";
 import {
@@ -25,6 +26,8 @@ const reconnect = document.querySelector("#reconnect");
 const load = document.querySelector("#load");
 const save = document.querySelector("#save");
 const content = document.querySelector("#content");
+const onedriveClientId =
+  document.querySelector('meta[name="anymount-onedrive-client-id"]')?.content.trim() || undefined;
 
 const recordsKey = "anymount.notes.workspaces";
 const redirectKey = "anymount.notes.redirect-workspace";
@@ -35,6 +38,7 @@ const recoveryLabels = {
 const kinds = new Map();
 const workspaces = new Map();
 let driver;
+let storageHost;
 let records;
 let active;
 let baseline = "";
@@ -89,11 +93,12 @@ function renderFields() {
   pendingParent = undefined;
   const kind = kinds.get(kindInput.value);
   const textFields = kind?.fields.filter(({ type }) => type === "text") ?? [];
-  fields.replaceChildren(...textFields.map(({ key, label }) => {
+  fields.replaceChildren(...textFields.map(({ key, label, required }) => {
     const row = document.createElement("label");
     const input = document.createElement("input");
     input.name = key;
-    input.required = true;
+    input.required = required
+      || (kind.kind === "onedrive" && key === "client_id" && !onedriveClientId);
     row.append(label, input);
     return row;
   }));
@@ -130,7 +135,7 @@ async function activate(record, callback = false) {
   if (!workspaces.has(record.id)) {
     workspaces.set(record.id, new NoteWorkspace(
       driver,
-      () => new JsStorageConnector(JSON.stringify(record.config), record.id),
+      () => storageHost.createConnector(JSON.stringify(record.config), record.id),
       record.id,
       kind,
     ));
@@ -159,10 +164,12 @@ addForm.addEventListener("submit", (event) => {
   if ((!directory || pendingParent) && !confirmDiscard()) return;
   return run(async () => {
     const name = nameInput.value.trim();
-    const settings = Object.fromEntries([...fields.querySelectorAll("input")]
-      .map((input) => [input.name, input.value.trim()]));
-    if (!name || Object.values(settings).some((value) => !value)) {
-      throw new Error("Fill in the workspace name and all required storage fields.");
+    if (!name) throw new Error("Enter a workspace name.");
+    const settings = Object.create(null);
+    for (const input of fields.querySelectorAll("input")) {
+      const value = input.value.trim();
+      if (value) settings[input.name] = value;
+      else if (input.required) throw new Error("Fill in all required storage fields.");
     }
     if (directory) {
       if (!pendingParent) {
@@ -232,6 +239,7 @@ save.addEventListener("click", () => run(async () => {
 
 await run(async () => {
   await init();
+  storageHost = new JsStorageHost(onedriveClientId);
   driver = new BrowserDriverApi();
   for (const kind of JsStorageConnector.storageKinds()) {
     kinds.set(kind.kind, kind);

@@ -1,7 +1,9 @@
 use serde::{Serialize, Serializer};
 use std::path::PathBuf;
 
-use super::{DriverConfig, StorageConnector};
+use super::{
+    ConnectStorageError, ConnectorContext, DriverConfig, StorageConnector,
+};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -27,7 +29,15 @@ pub trait StorageConfig:
     /// Creates a local connector for the host's stable record identity.
     ///
     /// Drivers may clone these settings first. Keep live state in the connector.
-    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector>;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage settings and application defaults are invalid.
+    fn create_connector(
+        &self,
+        identity: String,
+        context: &ConnectorContext,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError>;
 }
 
 #[derive(Serialize)]

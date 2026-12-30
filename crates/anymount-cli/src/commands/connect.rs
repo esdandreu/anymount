@@ -1,8 +1,10 @@
 use std::{future::ready, io, path::PathBuf};
 
 use anymount::{
-    ConfigRepository, MountError, config_repositories::config_dir::ConfigDir,
-    domain::Mount, mount,
+    ConfigRepository, MountError,
+    config_repositories::config_dir::ConfigDir,
+    domain::{ConnectorContext, Mount},
+    mount,
 };
 use clap::Args;
 use color_eyre::eyre::WrapErr;
@@ -17,11 +19,12 @@ impl ConnectCommand {
     pub async fn execute(
         self,
         config_dir: Option<PathBuf>,
+        context: &ConnectorContext,
     ) -> color_eyre::Result<()> {
         let repository =
             config_dir.map_or_else(ConfigDir::default, ConfigDir::new);
         let config = repository.find(&self.name)?;
-        run_foreground(mount(&config), tokio::signal::ctrl_c()).await
+        run_foreground(mount(&config, context), tokio::signal::ctrl_c()).await
     }
 }
 

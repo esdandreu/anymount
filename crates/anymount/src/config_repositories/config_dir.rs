@@ -149,7 +149,7 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::config_file::ReadConfigError;
     use super::*;
-    use crate::domain::ConnectStorageError;
+    use crate::domain::{ConnectStorageError, ConnectorContext};
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -179,7 +179,10 @@ mod tests {
             std::any::type_name::<NoOpDriverConfig>()
         );
         assert!(matches!(
-            listed.mount.storage.create_connector(listed.mount.name).connect().await,
+            listed.mount.storage
+                .create_connector(listed.mount.name, &ConnectorContext::default())
+                .expect("create connector")
+                .connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
         ));
     }
@@ -224,7 +227,13 @@ error_message = "toml test"
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount.storage.create_connector(mount.name).connect().await {
+        match mount
+            .storage
+            .create_connector(mount.name, &ConnectorContext::default())
+            .expect("create connector")
+            .connect()
+            .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -252,7 +261,13 @@ error_message = "toml test"
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount.storage.create_connector(mount.name).connect().await {
+        match mount
+            .storage
+            .create_connector(mount.name, &ConnectorContext::default())
+            .expect("create connector")
+            .connect()
+            .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -279,7 +294,13 @@ storage:
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount.storage.create_connector(mount.name).connect().await {
+        match mount
+            .storage
+            .create_connector(mount.name, &ConnectorContext::default())
+            .expect("create connector")
+            .connect()
+            .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");

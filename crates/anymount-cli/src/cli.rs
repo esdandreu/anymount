@@ -1,7 +1,9 @@
-use std::path::PathBuf;
+use std::{env, path::PathBuf};
 
 use crate::commands::connect::ConnectCommand;
+use anymount::domain::ConnectorContext;
 use clap::{Parser, Subcommand};
+use color_eyre::eyre::eyre;
 
 #[derive(Debug, Parser)]
 #[command(name = "anymount")]
@@ -28,9 +30,23 @@ pub enum Command {
 
 impl Cli {
     pub async fn run(self) -> color_eyre::Result<()> {
+        let client_id = match env::var("ANYMOUNT_ONEDRIVE_CLIENT_ID") {
+            Ok(client_id) => Some(client_id),
+            Err(env::VarError::NotPresent) => None,
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(eyre!(
+                    "ANYMOUNT_ONEDRIVE_CLIENT_ID must be valid Unicode"
+                ));
+            }
+        };
+        let context = ConnectorContext::new(client_id)?;
         match self.command {
-            Some(Command::Connect(cmd)) => cmd.execute(self.config_dir).await,
-            None => anymount_tui::Tui::new(self.config_dir).run().await,
+            Some(Command::Connect(cmd)) => {
+                cmd.execute(self.config_dir, &context).await
+            }
+            None => {
+                anymount_tui::Tui::new(self.config_dir, context).run().await
+            }
         }
     }
 }

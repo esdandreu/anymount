@@ -80,13 +80,13 @@ flowchart TD
     app --> repo["ConfigRepository::list() / ConfigRepository::find(name)"]
     repo -->|"Config"| mounting
 
-    subgraph mounting["anymount::mount(&Config)"]
+    subgraph mounting["anymount::mount(&Config, &ConnectorContext)"]
         settings["Read driver and mount settings"]
         settings --> init["Initialize the configured or default Driver"]
         settings -->|"MountConfig: name, path, storage settings"| driver
         init -->|"Driver"| driver
 
-        subgraph driver["Driver::mount(&MountConfig)"]
+        subgraph driver["Driver::mount(&MountConfig, &ConnectorContext)"]
             connector["Create a StorageConnector from StorageConfig"]
             connector --> storage["Connect to get a live Storage"]
             storage --> register["Driver registers the mount at the configured path"]
@@ -98,9 +98,17 @@ flowchart TD
 
 ## Storages
 
-### Onedrive
+### OneDrive
 
-Connecting Onedrive storages requires registering your application in [Microsoft Entra ID App Registration](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM).
+Register your application in [Microsoft Entra ID](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM).
+Set its public client ID once: use `ANYMOUNT_ONEDRIVE_CLIENT_ID` in the native
+app's environment, `ConnectorContext` when embedding the Rust library, or
+`JsStorageHost` in JavaScript. Browser deployments must register their exact
+redirect URI as a single-page application redirect.
+
+A mount can set `storage.client_id` to override the default or supply one if
+the app has none. Blank IDs are invalid. Changing the effective ID requires a
+fresh sign-in.
 
 ## Notable dependencies
 

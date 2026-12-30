@@ -264,7 +264,9 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::FakeStorage;
+    use crate::{
+        drivers::adapters::JsStorageHost, test_utils::mocks::FakeStorage,
+    };
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -332,20 +334,32 @@ mod tests {
             "fields": [{
                 "type": "text",
                 "key": "client_id",
-                "label": "Microsoft application (client) ID"
+                "label": "Microsoft application (client) ID",
+                "required": false
             }]
         })));
+        assert_eq!(
+            kind["fields"],
+            serde_json::json!([{
+                "type": "text",
+                "key": "note",
+                "label": "Initial note",
+                "required": true
+            }])
+        );
         let mut config = serde_json::Map::new();
         config.insert("type".into(), kind["kind"].clone());
         config.insert(
             kind["fields"][0]["key"].as_str().expect("field").into(),
             "seed note".into(),
         );
-        let connector = JsStorageConnector::new(
-            &serde_json::Value::Object(config).to_string(),
-            "third".into(),
-        )
-        .expect("construct discovered connector");
+        let connector = JsStorageHost::new(None)
+            .expect("host without a default")
+            .create_connector(
+                &serde_json::Value::Object(config).to_string(),
+                "third".into(),
+            )
+            .expect("construct discovered connector");
         let driver = BrowserDriverApi::new();
         driver
             .mount_workspace("third".into(), "third".into(), &connector)

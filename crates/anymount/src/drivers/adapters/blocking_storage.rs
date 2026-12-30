@@ -1,6 +1,6 @@
 use crate::domain::{
-    ConnectStorageError, DirEntry, MountConfig, MountError, ReadDirError,
-    ReadFileAtError, Storage, StorageConnector, StoragePath,
+    ConnectStorageError, ConnectorContext, DirEntry, MountConfig, MountError,
+    ReadDirError, ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
 use futures::{
     Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
@@ -223,11 +223,15 @@ impl AsyncWrite for ChunkWriter {
 }
 
 impl BlockingStorage {
-    pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
+    pub async fn open_mount(
+        config: &MountConfig,
+        context: &ConnectorContext,
+    ) -> Result<Self, MountError> {
         let identity = config.name.clone();
         let storage = config.storage.clone();
+        let context = context.clone();
         tokio::task::spawn_blocking(move || {
-            Self::open(move || storage.create_connector(identity))
+            Self::open(move || storage.create_connector(identity, &context))
         })
         .await
         .map_err(|error| MountError::CannotMountAtPath {
@@ -238,9 +242,12 @@ impl BlockingStorage {
     }
 
     fn open(
-        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
+        open: impl FnOnce()
+            -> Result<Box<dyn StorageConnector>, ConnectStorageError>
+        + Send
+        + 'static,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open().connect().await }))
+        Self::start(move || Box::pin(async move { open()?.connect().await }))
     }
 
     #[cfg(test)]
@@ -782,7 +789,7 @@ mod tests {
                     accessed: Some(SystemTime::UNIX_EPOCH),
                 })])
             });
-            Box::new(LocalTaskStorageConnector::new(storage))
+            Ok(Box::new(LocalTaskStorageConnector::new(storage)))
         })
         .expect("open worker-local storage");
         let mut entries =
@@ -803,10 +810,44 @@ mod tests {
             path: "/tmp/test".into(),
             storage,
         };
-        let result = BlockingStorage::open_mount(&mount).await;
+        let result =
+            BlockingStorage::open_mount(&mount, &ConnectorContext::default())
+                .await;
         assert!(matches!(
             result,
             Err(MountError::CannotConnectStorage(ConnectStorageError::Failed { message, .. })) if message == "unavailable"
+        ));
+    }
+
+    #[tokio::test]
+    async fn onedrive_worker_uses_host_client_id() {
+        let mount = MountConfig {
+            name: "test".into(),
+            path: "/tmp/test".into(),
+            storage: toml::from_str("type = \"onedrive\"\nroot = \"/\"")
+                .expect("OneDrive mount without a client ID override"),
+        };
+        let missing =
+            BlockingStorage::open_mount(&mount, &ConnectorContext::default())
+                .await;
+        assert!(matches!(
+            missing,
+            Err(MountError::CannotConnectStorage(
+                ConnectStorageError::Failed {
+                    kind: "onedrive",
+                    ..
+                }
+            ))
+        ));
+
+        let context = ConnectorContext::new(Some("test-client".into()))
+            .expect("valid host context");
+        let configured = BlockingStorage::open_mount(&mount, &context).await;
+        assert!(matches!(
+            configured,
+            Err(MountError::CannotConnectStorage(
+                ConnectStorageError::NotAuthenticated { kind: "onedrive" }
+            ))
         ));
     }
 }

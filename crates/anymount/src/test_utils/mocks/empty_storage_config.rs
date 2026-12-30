@@ -1,6 +1,7 @@
 use super::NoOpStorage;
 use crate::domain::{
-    ConnectStorageError, Storage, StorageConfig, StorageConnector, StorageKind,
+    ConnectStorageError, ConnectorContext, Storage, StorageConfig,
+    StorageConnector, StorageKind,
 };
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -17,8 +18,12 @@ impl StorageConfig for EmptyStorageConfig {
         Self::KIND.kind()
     }
 
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(*self)
+    fn create_connector(
+        &self,
+        _identity: String,
+        _context: &ConnectorContext,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
+        Ok(Box::new(*self))
     }
 }
 

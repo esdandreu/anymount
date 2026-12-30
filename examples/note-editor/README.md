@@ -18,9 +18,13 @@ workspace name, and click **Choose parent directory**. Then click **Choose
 workspace directory** and select a direct child of that parent to add the
 workspace. **Cancel folder setup** clears the parent selection.
 
-For `onedrive`, enter your Microsoft application (client) ID, add the workspace,
-and select **Sign in**. Register `http://localhost:4173/` as a single-page
-application redirect URI in that app registration.
+For `onedrive`, add the workspace and select **Sign in**. Enter your Microsoft
+application (client) ID unless the deployment has set a default in
+`<meta name="anymount-onedrive-client-id" content="">` in `index.html`. Set
+`content` to the default ID, or leave it empty to require an ID for each
+workspace. An ID entered for a workspace overrides the deployment default.
+Register `http://localhost:4173/` as a single-page application redirect URI
+in the app registration you use.
 
 Use **Active workspace** to switch between notes. Click **Reconnect workspace**
 if the browser needs permission again. To replace the parent of the active local

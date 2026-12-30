@@ -9,7 +9,7 @@ mod one_drive_write_session;
 pub use one_drive_storage::OneDriveStorage;
 
 use crate::domain::{
-    AuthorizationError, ConnectStorageError, Storage, StorageConfig,
+    AuthorizationError, ConnectStorageError, ConnectorContext, StorageConfig,
     StorageConnector, StorageField, StorageKind,
 };
 use grant_binding::GrantBinding;
@@ -22,7 +22,7 @@ const DEFAULT_TOKEN_EXPIRY_BUFFER_SECS: u64 = 60;
 
 /// Encodes OneDrive credentials directly in the host's local configuration.
 ///
-/// Set `client_id` to the public app registration used for sign-in.
+/// An explicit `client_id` overrides the application's public registration.
 /// Access tokens are opaque. Unknown expiry and absent refresh tokens are valid.
 #[derive(Clone, Deserialize, Serialize)]
 struct OneDriveConfig {
@@ -32,7 +32,8 @@ struct OneDriveConfig {
     pub endpoint: String,
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
-    pub client_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     pub token_expiry_buffer_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
@@ -63,50 +64,44 @@ impl OneDriveConfig {
         Some(&[StorageField::Text {
             key: "client_id",
             label: "Microsoft application (client) ID",
+            required: false,
         }]),
     );
 
-    /// Creates an independent connector from the saved credentials.
-    ///
-    /// # Errors
-    ///
-    /// Rejects unsupported resource endpoints and mismatched grant bindings,
-    /// or returns a setup error if the HTTP runtime cannot initialize.
-    fn into_connector(
-        self,
-        identity: String,
-    ) -> Result<OneDriveConnector, AuthorizationError> {
-        one_drive_connector::with_runtime(self, identity, OAuthRuntime::new()?)
-    }
-    fn expected_binding(&self) -> GrantBinding {
-        GrantBinding {
-            provider: "onedrive".into(),
-            client_id: self.client_id.clone(),
-            authority: "https://login.microsoftonline.com/common/oauth2/v2.0"
-                .into(),
-            resource: self.endpoint.trim_end_matches('/').into(),
-        }
-    }
-    fn validate(&self) -> Result<(), AuthorizationError> {
+    fn resolve_binding(
+        &self,
+        context: &ConnectorContext,
+    ) -> Result<GrantBinding, ConnectStorageError> {
         let endpoint = self.endpoint.trim_end_matches('/');
         if !matches!(
             endpoint,
             "https://graph.microsoft.com/v1.0"
                 | "https://graph.microsoft.com/beta"
         ) {
-            return Err(AuthorizationError::Setup);
+            return Err(connect_error(AuthorizationError::Setup));
         }
-        if self.client_id.trim().is_empty() {
-            return Err(AuthorizationError::Setup);
-        }
-        if self
-            .binding
-            .as_ref()
-            .is_some_and(|binding| binding != &self.expected_binding())
-        {
-            return Err(AuthorizationError::Setup);
-        }
-        Ok(())
+        let setup_error = |message: &str| ConnectStorageError::Failed {
+            kind: Self::KIND.kind(),
+            message: message.into(),
+        };
+        let client_id = match self.client_id.as_deref() {
+            Some(client_id) if client_id.trim().is_empty() => {
+                return Err(setup_error("storage.client_id must not be blank"));
+            }
+            Some(client_id) => client_id,
+            None => context.onedrive_client_id().ok_or_else(|| {
+                setup_error(
+                    "set storage.client_id or provide an application OneDrive client ID",
+                )
+            })?,
+        };
+        Ok(GrantBinding {
+            provider: Self::KIND.kind().into(),
+            client_id: client_id.into(),
+            authority: "https://login.microsoftonline.com/common/oauth2/v2.0"
+                .into(),
+            resource: endpoint.into(),
+        })
     }
 }
 fn connect_error(error: AuthorizationError) -> ConnectStorageError {
@@ -127,20 +122,19 @@ impl StorageConfig for OneDriveConfig {
         Self::KIND.kind()
     }
 
-    fn create_connector(&self, identity: String) -> Box<dyn StorageConnector> {
-        match self.clone().into_connector(identity) {
-            Ok(connector) => Box::new(connector),
-            Err(error) => Box::new(FailedOneDriveConnector(error)),
-        }
-    }
-}
-
-struct FailedOneDriveConnector(AuthorizationError);
-
-#[async_trait::async_trait(?Send)]
-impl StorageConnector for FailedOneDriveConnector {
-    async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        Err(connect_error(self.0))
+    fn create_connector(
+        &self,
+        identity: String,
+        context: &ConnectorContext,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
+        let binding = self.resolve_binding(context)?;
+        let runtime = OAuthRuntime::new().map_err(connect_error)?;
+        Ok(Box::new(OneDriveConnector::new(
+            self.clone(),
+            identity,
+            binding,
+            runtime,
+        )))
     }
 }
 
@@ -151,11 +145,13 @@ mod test_utils;
 mod tests {
     use super::{
         OneDriveConfig,
-        one_drive_connector::with_runtime,
-        test_utils::{FakeOAuthRuntime, config, connector},
+        test_utils::{FakeOAuthRuntime, config, connector, with_runtime},
     };
-    use crate::domain::{AuthorizationError, StorageConfig, StorageKind};
-    use serde_json::json;
+    use crate::domain::{
+        ConnectStorageError, ConnectorContext, StorageConfig, StorageField,
+        StorageKind,
+    };
+    use serde_json::{Value, json};
 
     #[test]
     fn discovered_configuration_round_trips_native_formats() {
@@ -163,21 +159,35 @@ mod tests {
             .into_iter()
             .find(|entry| entry.kind() == "onedrive")
             .expect("discover OneDrive");
-        let config: Box<dyn StorageConfig> = serde_json::from_value(json!({
-            "type": kind.kind(),
-            "client_id": "test-client",
-        }))
-        .expect("deserialize discovered type");
-        let toml = toml::to_string(&config).expect("serialize TOML");
-        let restored: Box<dyn StorageConfig> =
-            toml::from_str(&toml).expect("deserialize TOML");
-        let yaml = serde_yaml::to_string(&restored).expect("serialize YAML");
-        let restored: Box<dyn StorageConfig> =
-            serde_yaml::from_str(&yaml).expect("deserialize YAML");
-        assert_eq!(
-            serde_json::to_value(restored).expect("serialize restored config"),
-            serde_json::to_value(config).expect("serialize original config"),
-        );
+        assert!(matches!(
+            kind.fields(),
+            Some([StorageField::Text {
+                key: "client_id",
+                required: false,
+                ..
+            }])
+        ));
+        for settings in [
+            json!({"type": kind.kind(), "client_id": "test-client"}),
+            json!({"type": kind.kind()}),
+        ] {
+            let config: Box<dyn StorageConfig> =
+                serde_json::from_value(settings)
+                    .expect("deserialize discovered type");
+            let toml = toml::to_string(&config).expect("serialize TOML");
+            let restored: Box<dyn StorageConfig> =
+                toml::from_str(&toml).expect("deserialize TOML");
+            let yaml =
+                serde_yaml::to_string(&restored).expect("serialize YAML");
+            let restored: Box<dyn StorageConfig> =
+                serde_yaml::from_str(&yaml).expect("deserialize YAML");
+            assert_eq!(
+                serde_json::to_value(restored)
+                    .expect("serialize restored config"),
+                serde_json::to_value(config)
+                    .expect("serialize original config"),
+            );
+        }
     }
 
     #[test]
@@ -193,7 +203,6 @@ mod tests {
         for input in [
             "type: onedrive\ntype: onedrive\nclient_id: test",
             "type: onedrive\nclient_id: a\nclient_id: b",
-            "type: onedrive\n",
         ] {
             assert!(
                 serde_yaml::from_str::<Box<dyn StorageConfig>>(input).is_err(),
@@ -203,7 +212,6 @@ mod tests {
         for input in [
             "type = 'onedrive'\ntype = 'onedrive'\nclient_id = 'test'",
             "type = 'onedrive'\nclient_id = 'a'\nclient_id = 'b'",
-            "type = 'onedrive'",
         ] {
             assert!(
                 toml::from_str::<Box<dyn StorageConfig>>(input).is_err(),
@@ -212,20 +220,126 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn onedrive_client_id_uses_explicit_override_or_application_default()
+    {
+        let default =
+            ConnectorContext::new(Some("app-id".into())).expect("app default");
+        for (settings, context, expected) in [
+            (json!({}), &default, "app-id"),
+            (json!({"client_id": null}), &default, "app-id"),
+            (json!({"client_id": "mount-id"}), &default, "mount-id"),
+            (
+                json!({"client_id": "mount-id"}),
+                &ConnectorContext::default(),
+                "mount-id",
+            ),
+        ] {
+            let config: OneDriveConfig =
+                serde_json::from_value(settings).expect("settings");
+            let connector = config
+                .create_connector("drive".into(), context)
+                .expect("connector");
+            let flow = connector
+                .authorization()
+                .and_then(|auth| auth.redirect())
+                .expect("redirect");
+            let start = flow
+                .begin_redirect("https://app.example/callback")
+                .await
+                .expect("begin");
+            let url = url::Url::parse(&start.authorization_url).expect("URL");
+            assert!(
+                url.query_pairs()
+                    .any(|(key, value)| key == "client_id" && value == expected)
+            );
+            if expected == "app-id" {
+                assert!(
+                    serde_json::to_value(config)
+                        .expect("serialize config")
+                        .get("client_id")
+                        .is_none()
+                );
+            }
+        }
+    }
+
     #[test]
-    fn configuration_requires_an_explicit_client_id() {
-        assert!(
-            serde_json::from_value::<OneDriveConfig>(json!({
-                "refresh_token": "test-token"
-            }))
-            .is_err()
-        );
-        let mut config = config();
-        config.client_id = " ".into();
+    fn onedrive_client_id_rejects_missing_and_blank_settings() {
+        let default =
+            ConnectorContext::new(Some("app-id".into())).expect("app default");
+        for (settings, context, guidance) in [
+            (
+                json!({}),
+                &ConnectorContext::default(),
+                "set storage.client_id or provide an application OneDrive client ID",
+            ),
+            (
+                json!({"client_id": ""}),
+                &default,
+                "storage.client_id must not be blank",
+            ),
+            (
+                json!({"client_id": " \t"}),
+                &default,
+                "storage.client_id must not be blank",
+            ),
+        ] {
+            let config: OneDriveConfig =
+                serde_json::from_value(settings).expect("settings");
+            assert!(matches!(
+                config.create_connector("drive".into(), context),
+                Err(ConnectStorageError::Failed { kind: "onedrive", message }) if message == guidance
+            ));
+        }
         assert!(matches!(
-            config.into_connector("drive".into()),
-            Err(AuthorizationError::Setup)
+            ConnectorContext::new(Some(" \t".into())),
+            Err(ConnectStorageError::Failed { kind: "onedrive", message }) if message == "application OneDrive client ID must not be blank"
         ));
+    }
+
+    #[tokio::test]
+    async fn onedrive_client_id_requires_sign_in_for_changed_or_unbound_grants()
+    {
+        let original = ConnectorContext::new(Some("original-app".into()))
+            .expect("original default");
+        let replacement = ConnectorContext::new(Some("replacement-app".into()))
+            .expect("replacement default");
+        let mut config = config();
+        config.client_id = None;
+        config.binding =
+            Some(config.resolve_binding(&original).expect("grant binding"));
+        let bound = serde_json::to_value(&config).expect("saved config");
+        let mut unbound = bound.clone();
+        unbound["binding"] = Value::Null;
+        let mut pinned = bound.clone();
+        pinned["client_id"] = json!("original-app");
+        for (saved, context, authenticated) in [
+            (bound.clone(), &original, true),
+            (bound, &replacement, false),
+            (pinned, &replacement, true),
+            (unbound, &original, false),
+        ] {
+            let config: OneDriveConfig =
+                serde_json::from_value(saved).expect("saved settings");
+            let connector = config
+                .create_connector("drive".into(), context)
+                .expect("connector");
+            let result = connector.connect().await;
+            if authenticated {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(ConnectStorageError::NotAuthenticated {
+                        kind: "onedrive"
+                    })
+                ));
+                let auth =
+                    connector.authorization().expect("can sign in again");
+                assert!(auth.credential_snapshot(0).is_none());
+            }
+        }
     }
 
     #[test]
@@ -239,7 +353,10 @@ mod tests {
         malicious.endpoint = "https://evil.example/v1.0".into();
         assert!(matches!(
             with_runtime(malicious, "copy".into(), fake.runtime()),
-            Err(AuthorizationError::Setup)
+            Err(ConnectStorageError::Failed {
+                kind: "onedrive",
+                ..
+            })
         ));
     }
 }

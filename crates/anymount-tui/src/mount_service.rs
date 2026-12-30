@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use crate::app::MountConfig;
-use anymount::{ConfigRepository, domain::Mount, mount};
+use anymount::{
+    ConfigRepository,
+    domain::{ConnectorContext, Mount},
+    mount,
+};
 use async_trait::async_trait;
 
 #[async_trait(?Send)]
@@ -14,6 +18,7 @@ pub trait MountService {
 
 pub struct AnymountMountService<R> {
     repository: R,
+    context: ConnectorContext,
     active_mounts: HashMap<String, OwnedMount>,
 }
 
@@ -23,9 +28,10 @@ struct OwnedMount {
 }
 
 impl<R> AnymountMountService<R> {
-    pub fn new(repository: R) -> Self {
+    pub fn new(repository: R, context: ConnectorContext) -> Self {
         Self {
             repository,
+            context,
             active_mounts: HashMap::new(),
         }
     }
@@ -62,7 +68,7 @@ impl<R: ConfigRepository> MountService for AnymountMountService<R> {
             ));
         }
         let config = self.repository.find(name)?;
-        let mount = mount(&config).await?;
+        let mount = mount(&config, &self.context).await?;
         let config = config.mount;
         let config = MountConfig {
             name: config.name,
@@ -118,7 +124,7 @@ mod tests {
     use anymount::{
         Config, ConfigLookupError, ConfigRepository, MountError,
         domain::{
-            ConnectStorageError, Mount, MountConfig,
+            ConnectStorageError, ConnectorContext, Mount, MountConfig,
             MountError as DriverMountError,
         },
     };
@@ -225,7 +231,10 @@ mod tests {
     #[tokio::test]
     async fn lists_an_empty_repository() {
         let catalog = Rc::new(TestCatalog::default());
-        let service = AnymountMountService::new(catalog.repository());
+        let service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
 
         assert!(
             service
@@ -239,7 +248,10 @@ mod tests {
     #[tokio::test]
     async fn refreshes_configuration_records_for_each_operation() {
         let catalog = Rc::new(TestCatalog::default());
-        let mut service = AnymountMountService::new(catalog.repository());
+        let mut service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
         service.list().await.expect("first list");
         service.list().await.expect("second list");
         assert!(service.connect("missing").await.is_err());
@@ -250,7 +262,10 @@ mod tests {
     #[tokio::test]
     async fn listing_reflects_repository_changes() {
         let catalog = TestCatalog::new(vec![("first", "/first")]);
-        let service = AnymountMountService::new(catalog.repository());
+        let service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
 
         assert_eq!(
             service.list().await.expect("list")[0].path,
@@ -268,7 +283,10 @@ mod tests {
     #[tokio::test]
     async fn connecting_a_removed_configuration_fails() {
         let catalog = TestCatalog::new(vec![("first", "/first")]);
-        let mut service = AnymountMountService::new(catalog.repository());
+        let mut service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
         catalog.entries.borrow_mut().clear();
 
         let error = service.connect("first").await.expect_err("removed config");
@@ -282,7 +300,10 @@ mod tests {
     async fn connecting_uses_the_latest_configuration() {
         let catalog =
             TestCatalog::new(vec![("first", "/old"), ("first", "/duplicate")]);
-        let mut service = AnymountMountService::new(catalog.repository());
+        let mut service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
         let error = service
             .connect("first")
             .await
@@ -304,7 +325,10 @@ mod tests {
     #[tokio::test]
     async fn cannot_disconnect_mount_not_connected_by_session() {
         let catalog = Rc::new(TestCatalog::default());
-        let mut service = AnymountMountService::new(catalog.repository());
+        let mut service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
 
         let error = service
             .disconnect("missing")
@@ -322,7 +346,10 @@ mod tests {
     {
         let (mount, state) = MockMount::new("workspace", "/workspace");
         let catalog = TestCatalog::new(vec![("workspace", "/workspace")]);
-        let mut service = AnymountMountService::new(catalog.repository());
+        let mut service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
         assert!(!service.list().await.expect("list")[0].is_connected);
         state.connected.set(true);
         service
@@ -373,7 +400,10 @@ mod tests {
         state.failure.set(Some("gated failure"));
         state.connected.set(true);
         let catalog = TestCatalog::new(vec![("workspace", "/updated")]);
-        let mut service = AnymountMountService::new(catalog.repository());
+        let mut service = AnymountMountService::new(
+            catalog.repository(),
+            ConnectorContext::default(),
+        );
         service
             .active_mounts
             .insert("workspace".to_owned(), owned(mount));
@@ -402,7 +432,10 @@ mod tests {
     #[tokio::test]
     async fn regression_normal_exit_waits_for_owned_mount() {
         let (mount, state) = MockMount::new("workspace", "/workspace");
-        let mut service = AnymountMountService::new(workspace_repository());
+        let mut service = AnymountMountService::new(
+            workspace_repository(),
+            ConnectorContext::default(),
+        );
         service
             .active_mounts
             .insert("workspace".to_owned(), owned(mount));
@@ -428,7 +461,10 @@ mod tests {
         let (other, second) = MockMount::new("other", "/other");
         first.failure.set(Some("gated failure"));
         first.allow_disconnect();
-        let mut service = AnymountMountService::new(workspace_repository());
+        let mut service = AnymountMountService::new(
+            workspace_repository(),
+            ConnectorContext::default(),
+        );
         service
             .active_mounts
             .insert("workspace".to_owned(), owned(workspace));
