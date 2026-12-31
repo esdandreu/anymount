@@ -196,7 +196,7 @@ impl<'de> Deserialize<'de> for Box<dyn StorageConfig> {
 #[cfg(test)]
 mod tests {
     use super::{StorageConfig, StorageKind};
-    use crate::domain::{ConnectStorageError, ConnectorContext};
+    use crate::domain::ConnectStorageError;
 
     #[test]
     fn discovery_uses_the_registered_config() {
@@ -259,10 +259,7 @@ mod tests {
             serialized
         );
         let connector = cloned
-            .create_connector(
-                "fixture".to_owned(),
-                &ConnectorContext::default(),
-            )
+            .create_connector("fixture".to_owned())
             .expect("create connector");
         assert!(matches!(
             connector.connect().await,

@@ -1,9 +1,7 @@
 use serde::{Serialize, Serializer};
-use std::path::PathBuf;
+use std::{any::Any, path::PathBuf};
 
-use super::{
-    ConnectStorageError, ConnectorContext, DriverConfig, StorageConnector,
-};
+use super::{ConnectStorageError, DriverConfig, StorageConnector};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -21,7 +19,7 @@ pub struct MountConfig {
 /// Serialize settings as a map, or use a unit struct for providers with no
 /// settings. The registry adds the reserved `type` field.
 pub trait StorageConfig:
-    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
+    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync + Any
 {
     /// Returns the registration's kind, stored as `type`.
     fn kind(&self) -> &'static str;
@@ -36,7 +34,6 @@ pub trait StorageConfig:
     fn create_connector(
         &self,
         identity: String,
-        context: &ConnectorContext,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError>;
 }
 

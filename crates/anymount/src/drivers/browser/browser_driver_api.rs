@@ -353,8 +353,8 @@ mod tests {
             kind["fields"][0]["key"].as_str().expect("field").into(),
             "seed note".into(),
         );
-        let connector = JsStorageHost::new(None)
-            .expect("host without a default")
+        let connector = JsStorageHost::new(Some("test-client".into()))
+            .expect("host with a OneDrive default")
             .create_connector(
                 &serde_json::Value::Object(config).to_string(),
                 "third".into(),

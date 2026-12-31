@@ -1,6 +1,5 @@
 use crate::domain::{
-    ConnectorContext, DefaultDriverConfig, Driver, DriverConfig, Mount,
-    MountConfig, MountError,
+    DefaultDriverConfig, Driver, DriverConfig, Mount, MountConfig, MountError,
 };
 use crate::drivers::adapters::blocking_storage::BlockingStorage;
 use crate::drivers::fuse::fuse_mount::FuseMount;
@@ -35,11 +34,10 @@ impl Driver for FuseDriver {
     async fn mount(
         &self,
         mount: &MountConfig,
-        context: &ConnectorContext,
     ) -> Result<Box<dyn Mount>, MountError> {
         let name = &mount.name;
         let path = &mount.path;
-        let storage = BlockingStorage::open_mount(mount, context).await?;
+        let storage = BlockingStorage::open_mount(mount).await?;
         std::fs::create_dir_all(path).map_err(|source| {
             MountError::CannotMountAtPath {
                 path: path.to_path_buf(),

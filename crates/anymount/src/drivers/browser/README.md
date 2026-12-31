@@ -29,11 +29,16 @@ kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
 
 Create a host with `new JsStorageHost(onedriveClientId)`, omitting the ID if
-there is no application default. Call `host.createConnector(configJson, identity)`
-with tagged storage JSON and a stable configuration identity. For OneDrive,
-`{"type":"onedrive"}` uses the host default; a `client_id` in the config
-overrides it. An explicitly blank ID or the absence of both IDs raises
-`SetupError`.
+there is no deployment default. A static site using prebuilt Wasm can supply
+the public ID from a meta tag. Call `host.createConnector(configJson, identity)`
+with tagged storage JSON and a stable configuration identity.
+For OneDrive, `client_id` in the config overrides all defaults. Otherwise, the
+connector uses the host's ID, then a linked Rust application's
+`DefaultOneDriveClientId` registration, then `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID`
+if set when building the Rust library. An explicitly blank ID, a missing ID, or
+multiple linked registrations when relying on them raises `SetupError`.
+Use `host.hasDefaultOneDriveClientId()` to decide whether to require an ID in a
+form for a new OneDrive workspace.
 Pass the connector to `await driver.mount_workspace(name, path, connector)`.
 The driver opens it before registering the workspace.
 

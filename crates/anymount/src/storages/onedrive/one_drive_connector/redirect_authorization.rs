@@ -264,9 +264,7 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{AuthorizationError, OneDriveConnector};
-    use crate::domain::{
-        Authorization, ConnectorContext, RedirectAuthorization,
-    };
+    use crate::domain::{Authorization, RedirectAuthorization};
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
         with_runtime,
@@ -291,21 +289,18 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn redirect_survives_navigation_and_replaces_the_whole_grant_once() {
         let fake = FakeOAuthRuntime::new(1000);
-        let context = ConnectorContext::new(Some("host-client".into()))
-            .expect("app default");
         let mut config = config();
-        config.binding = Some(
-            config
-                .resolve_binding(&ConnectorContext::default())
-                .expect("old binding"),
-        );
+        config.binding =
+            Some(config.resolve_binding(None).expect("old binding"));
         config.client_id = None;
         config.credential_generation = 5;
         let create = || {
             OneDriveConnector::new(
                 config.clone(),
                 "record-one".into(),
-                config.resolve_binding(&context).expect("new binding"),
+                config
+                    .resolve_binding(Some("host-client"))
+                    .expect("new binding"),
                 fake.runtime(),
             )
         };

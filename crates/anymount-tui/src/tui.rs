@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anymount::{config_repositories::ConfigDir, domain::ConnectorContext};
+use anymount::config_repositories::ConfigDir;
 
 use super::{app::App, mount_service::AnymountMountService};
 
@@ -10,18 +10,14 @@ use super::{app::App, mount_service::AnymountMountService};
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Tui {
     config_dir: Option<PathBuf>,
-    context: ConnectorContext,
 }
 
 impl Tui {
-    /// Creates a terminal interface with application connector settings.
+    /// Creates a terminal interface using `config_dir`.
     ///
     /// A value of `None` selects the default anymount configuration directory.
-    pub fn new(config_dir: Option<PathBuf>, context: ConnectorContext) -> Self {
-        Self {
-            config_dir,
-            context,
-        }
+    pub fn new(config_dir: Option<PathBuf>) -> Self {
+        Self { config_dir }
     }
 
     /// Runs the terminal user interface.
@@ -35,7 +31,7 @@ impl Tui {
         let repository = self
             .config_dir
             .map_or_else(ConfigDir::default, ConfigDir::new);
-        let service = AnymountMountService::new(repository, self.context);
+        let service = AnymountMountService::new(repository);
         let app = App::new(service).await?;
         let terminal = ratatui::init();
         let result = app.run(terminal).await;
@@ -48,20 +44,20 @@ impl Tui {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{ConnectorContext, Tui};
+    use super::Tui;
 
     #[test]
     fn stores_config_directory() {
         let path = PathBuf::from("/tmp/anymount-config");
 
-        let tui = Tui::new(Some(path.clone()), ConnectorContext::default());
+        let tui = Tui::new(Some(path.clone()));
 
         assert_eq!(tui.config_dir, Some(path));
     }
 
     #[test]
     fn accepts_default_config_directory() {
-        let tui = Tui::new(None, ConnectorContext::default());
+        let tui = Tui::new(None);
 
         assert_eq!(tui.config_dir, None);
     }

@@ -8,10 +8,10 @@ pub use browser_driver_api::BrowserDriverApi;
 use workspace_write_session::WorkspaceWriteSession;
 
 use crate::domain::{
-    ConnectMountError, ConnectorContext, DefaultDriverConfig, DirStream,
-    DisconnectMountError, Driver, DriverConfig, Mount, MountConfig, MountError,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StorageAccessError, StoragePath, UnregisterMountError, WriteFileSession,
+    ConnectMountError, DefaultDriverConfig, DirStream, DisconnectMountError,
+    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageAccessError,
+    StoragePath, UnregisterMountError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{StreamExt, io::AsyncWrite};
@@ -177,11 +177,8 @@ impl Driver for BrowserDriver {
     async fn mount(
         &self,
         mount: &MountConfig,
-        context: &ConnectorContext,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let connector = mount
-            .storage
-            .create_connector(mount.name.clone(), context)?;
+        let connector = mount.storage.create_connector(mount.name.clone())?;
         let storage = connector.connect().await?;
         let mount = BrowserMount::new(
             mount.name.clone(),
@@ -269,8 +266,8 @@ impl Mount for BrowserMount {
 mod tests {
     use super::{BrowserMount, BrowserWorkspace};
     use crate::domain::{
-        Config, ConnectStorageError, ConnectorContext, DirEntry, Mount,
-        MountConfig, MountError, Storage, StorageConfig,
+        Config, ConnectStorageError, DirEntry, Mount, MountConfig, MountError,
+        Storage, StorageConfig,
     };
     use crate::drivers::{
         adapters::JsStorageConnector,
@@ -321,6 +318,7 @@ mod tests {
         let storage: Box<dyn StorageConfig> = serde_json::from_str(
             r#"{
                 "type":"onedrive",
+                "client_id":"test-app",
                 "access_token":"test-token",
                 "binding":{
                     "provider":"onedrive",
@@ -331,10 +329,8 @@ mod tests {
             }"#,
         )
         .expect("OneDrive is registered in Wasm");
-        let context = ConnectorContext::new(Some("test-app".into()))
-            .expect("application client ID");
         let connector = storage
-            .create_connector("drive".into(), &context)
+            .create_connector("drive".into())
             .expect("create OneDrive connector");
         let redirect = connector
             .authorization()
@@ -359,18 +355,7 @@ mod tests {
             },
             driver: None,
         };
-        assert!(matches!(
-            crate::mount(&config, &ConnectorContext::default()).await,
-            Err(crate::MountError::CannotMount(
-                MountError::CannotConnectStorage(ConnectStorageError::Failed {
-                    kind: "onedrive",
-                    ..
-                })
-            ))
-        ));
-        let mount = crate::mount(&config, &context)
-            .await
-            .expect("mount OneDrive");
+        let mount = crate::mount(&config).await.expect("mount OneDrive");
         assert!(mount.is_connected());
     }
 
@@ -430,14 +415,11 @@ mod tests {
         let driver =
             init_driver(Some(&BrowserDriverConfig)).expect("configured driver");
         let result = driver
-            .mount(
-                &MountConfig {
-                    name: "workspace".into(),
-                    path: "workspace".into(),
-                    storage: rejecting,
-                },
-                &ConnectorContext::default(),
-            )
+            .mount(&MountConfig {
+                name: "workspace".into(),
+                path: "workspace".into(),
+                storage: rejecting,
+            })
             .await;
         assert!(matches!(
             result,
@@ -463,16 +445,12 @@ mod tests {
         use crate::test_utils::mocks::EmptyStorageConfig;
 
         let driver = init_driver(Some(&BrowserDriverConfig)).expect("driver");
-        let context = ConnectorContext::default();
         let mount = driver
-            .mount(
-                &MountConfig {
-                    name: "other".into(),
-                    path: "other".into(),
-                    storage: Box::new(EmptyStorageConfig),
-                },
-                &context,
-            )
+            .mount(&MountConfig {
+                name: "other".into(),
+                path: "other".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
             .await
             .expect("mount");
         assert!(mount.is_connected());
@@ -481,14 +459,11 @@ mod tests {
         mount.connect().await.expect("reconnect");
         assert!(mount.is_connected());
         let second = driver
-            .mount(
-                &MountConfig {
-                    name: "second".into(),
-                    path: "second".into(),
-                    storage: Box::new(EmptyStorageConfig),
-                },
-                &context,
-            )
+            .mount(&MountConfig {
+                name: "second".into(),
+                path: "second".into(),
+                storage: Box::new(EmptyStorageConfig),
+            })
             .await
             .expect("reuse initialized driver for a second mount");
         driver.unmount("other").await.expect("unmount");

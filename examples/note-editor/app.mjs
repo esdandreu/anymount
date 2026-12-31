@@ -98,7 +98,7 @@ function renderFields() {
     const input = document.createElement("input");
     input.name = key;
     input.required = required
-      || (kind.kind === "onedrive" && key === "client_id" && !onedriveClientId);
+      || (kind.kind === "onedrive" && key === "client_id" && !storageHost.hasDefaultOneDriveClientId());
     row.append(label, input);
     return row;
   }));

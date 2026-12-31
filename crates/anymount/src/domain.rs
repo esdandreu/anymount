@@ -1,7 +1,7 @@
 mod authorization;
 mod config;
 mod config_repository;
-mod connector_context;
+mod default_one_drive_client_id;
 mod dir_entry;
 mod driver;
 mod mount;
@@ -18,7 +18,7 @@ pub use config_repository::{
     ConfigLookupError, ConfigRepository, ConfigUpdate, ConfigUpdateError,
     DriverUpdate, MountConfigUpdate, StorageUpdate,
 };
-pub use connector_context::ConnectorContext;
+pub use default_one_drive_client_id::DefaultOneDriveClientId;
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{

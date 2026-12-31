@@ -80,13 +80,13 @@ flowchart TD
     app --> repo["ConfigRepository::list() / ConfigRepository::find(name)"]
     repo -->|"Config"| mounting
 
-    subgraph mounting["anymount::mount(&Config, &ConnectorContext)"]
+    subgraph mounting["anymount::mount(&Config)"]
         settings["Read driver and mount settings"]
         settings --> init["Initialize the configured or default Driver"]
         settings -->|"MountConfig: name, path, storage settings"| driver
         init -->|"Driver"| driver
 
-        subgraph driver["Driver::mount(&MountConfig, &ConnectorContext)"]
+        subgraph driver["Driver::mount(&MountConfig)"]
             connector["Create a StorageConnector from StorageConfig"]
             connector --> storage["Connect to get a live Storage"]
             storage --> register["Driver registers the mount at the configured path"]
@@ -100,15 +100,19 @@ flowchart TD
 
 ### OneDrive
 
-Register your application in [Microsoft Entra ID](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM).
-Set its public client ID once: use `ANYMOUNT_ONEDRIVE_CLIENT_ID` in the native
-app's environment, `ConnectorContext` when embedding the Rust library, or
-`JsStorageHost` in JavaScript. Browser deployments must register their exact
-redirect URI as a single-page application redirect.
+Register your application in [Microsoft Entra ID][entra-registrations].
+Set `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` when building Anymount to embed a
+default public client ID. Rust apps can instead submit one
+`anymount::DefaultOneDriveClientId` through `inventory`. Apps using a prebuilt
+Wasm package can set a deployment default when creating `JsStorageHost`.
+Browser deployments must register their exact redirect URI as a
+single-page application redirect.
 
 A mount can set `storage.client_id` to override the default or supply one if
-the app has none. Blank IDs are invalid. Changing the effective ID requires a
-fresh sign-in.
+none is configured. Blank IDs are invalid. Changing the effective ID requires
+a fresh sign-in.
+
+[entra-registrations]: https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM
 
 ## Notable dependencies
 

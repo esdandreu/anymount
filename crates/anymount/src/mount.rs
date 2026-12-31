@@ -1,6 +1,4 @@
-use crate::domain::{
-    Config, ConnectorContext, Mount, MountError as DomainMountError,
-};
+use crate::domain::{Config, Mount, MountError as DomainMountError};
 use crate::drivers::{NoDefaultDriver, init_driver};
 
 /// Creates a connector and mounts the selected configuration.
@@ -8,12 +6,9 @@ use crate::drivers::{NoDefaultDriver, init_driver};
 /// # Errors
 ///
 /// Propagates driver selection and mount errors.
-pub async fn mount(
-    config: &Config,
-    context: &ConnectorContext,
-) -> Result<Box<dyn Mount>, MountError> {
+pub async fn mount(config: &Config) -> Result<Box<dyn Mount>, MountError> {
     init_driver(config.driver.as_deref())?
-        .mount(&config.mount, context)
+        .mount(&config.mount)
         .await
         .map_err(MountError::from)
 }
@@ -32,7 +27,7 @@ mod tests {
     use super::mount;
     use std::path::PathBuf;
 
-    use crate::domain::{Config, ConnectorContext, MountConfig};
+    use crate::domain::{Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
     #[tokio::test]
     async fn mounts_with_an_explicit_driver() {
@@ -45,9 +40,7 @@ mod tests {
             },
         };
 
-        let mount = mount(&config, &ConnectorContext::default())
-            .await
-            .expect("mount should succeed");
+        let mount = mount(&config).await.expect("mount should succeed");
 
         assert_eq!(mount.name(), "no-op");
     }

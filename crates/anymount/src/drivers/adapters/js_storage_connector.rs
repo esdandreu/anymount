@@ -1,8 +1,9 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, ConnectorContext, RedirectAuthorizationFlow, Storage,
-    StorageConfig, StorageConnector, StorageKind,
+    ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
+    StorageConnector, StorageKind,
 };
+use crate::storages::OneDriveStorage;
 use js_sys::{Function, Object, Reflect};
 use std::{
     cell::{Cell, RefCell},
@@ -14,7 +15,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 #[derive(Debug)]
 #[wasm_bindgen]
 pub struct JsStorageHost {
-    context: ConnectorContext,
+    onedrive_client_id: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -26,9 +27,23 @@ impl JsStorageHost {
     /// Returns `SetupError` if an explicitly supplied ID is blank.
     #[wasm_bindgen(constructor)]
     pub fn new(onedrive_client_id: Option<String>) -> Result<Self, JsValue> {
-        let context = ConnectorContext::new(onedrive_client_id)
-            .map_err(connector_setup_error)?;
-        Ok(Self { context })
+        if onedrive_client_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(js_error(
+                "SetupError",
+                "application OneDrive client ID must not be blank",
+            ));
+        }
+        Ok(Self { onedrive_client_id })
+    }
+
+    /// Reports whether OneDrive can use a default client ID.
+    #[wasm_bindgen(js_name = hasDefaultOneDriveClientId)]
+    pub fn has_default_one_drive_client_id(&self) -> bool {
+        self.onedrive_client_id.is_some()
+            || OneDriveStorage::has_default_client_id()
     }
 
     /// Creates a connector from tagged storage JSON and a stable record identity.
@@ -49,9 +64,15 @@ impl JsStorageHost {
         }
         let storage_key =
             JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        let connector = config
-            .create_connector(identity, &self.context)
-            .map_err(connector_setup_error)?;
+        let connector = match self.onedrive_client_id.as_deref() {
+            Some(id) => OneDriveStorage::create_connector_with_default(
+                config.as_ref(),
+                identity,
+                id,
+            ),
+            None => config.create_connector(identity),
+        }
+        .map_err(connector_setup_error)?;
         Ok(JsStorageConnector::with_connector(connector, storage_key))
     }
 }
@@ -383,10 +404,7 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 mod tests {
     use super::JsStorageHost;
     use crate::{
-        domain::{
-            Config, ConnectStorageError, ConnectorContext, MountConfig,
-            MountError,
-        },
+        domain::{Config, ConnectStorageError, MountConfig, MountError},
         drivers::browser::BrowserDriverApi,
         test_utils::{
             mock_directory_handle_store, mocks::FakeBrowserDirectoryHandle,
@@ -549,14 +567,9 @@ mod tests {
             JsStorageHost::new(Some(" ".into())).expect_err("blank default"),
             "application OneDrive client ID must not be blank",
         );
-        let host = JsStorageHost::new(None).expect("host without a default");
-        assert_setup_error(
-            host.create_connector(ONEDRIVE_CONFIG, "test-record".into())
-                .expect_err("missing OneDrive client ID"),
-            "set storage.client_id or provide an application OneDrive client ID",
-        );
         let host =
             JsStorageHost::new(Some("test-client".into())).expect("host");
+        assert!(host.has_default_one_drive_client_id());
         assert_setup_error(
             host.create_connector(
                 r#"{"type":"onedrive","client_id":" "}"#,
@@ -567,6 +580,47 @@ mod tests {
             ),
             "storage.client_id must not be blank",
         );
+    }
+
+    #[wasm_bindgen_test]
+    async fn host_uses_the_compiled_onedrive_default_when_configured() {
+        let host =
+            JsStorageHost::new(None).expect("host without deployment ID");
+        let connector =
+            host.create_connector(ONEDRIVE_CONFIG, "compiled-default".into());
+        match option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID") {
+            Some(id) if !id.trim().is_empty() => {
+                assert!(host.has_default_one_drive_client_id());
+                let (restore, requests, _, _) = install_browser_globals();
+                let redirect = connector
+                    .expect("connector with compiled default")
+                    .begin_redirect(REDIRECT)
+                    .await
+                    .expect("prepare redirect without a deployment ID");
+                assert!(
+                    url::Url::parse(&redirect)
+                        .expect("authorization URL")
+                        .query_pairs()
+                        .any(|(key, value)| key == "client_id" && value == id)
+                );
+                assert_eq!(requests.length(), 0);
+                restore
+                    .call0(&JsValue::UNDEFINED)
+                    .expect("restore browser globals");
+            }
+            configured => {
+                assert!(!host.has_default_one_drive_client_id());
+                let detail = if configured.is_some() {
+                    "ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID must not be blank"
+                } else {
+                    "set storage.client_id"
+                };
+                assert_setup_error(
+                    connector.expect_err("no usable OneDrive client ID"),
+                    detail,
+                );
+            }
+        }
     }
 
     #[wasm_bindgen_test]
@@ -780,9 +834,8 @@ mod tests {
             String::from(missing.message()),
             "missing input for local storage: directory handle"
         );
-        let context = ConnectorContext::default();
         assert!(matches!(
-            crate::mount(&config, &context).await,
+            crate::mount(&config).await,
             Err(crate::MountError::CannotMount(
                 MountError::CannotConnectStorage(
                     ConnectStorageError::MissingInput {
@@ -857,7 +910,7 @@ mod tests {
         );
         drop(first);
         drop(driver);
-        let mount = crate::mount(&config, &context)
+        let mount = crate::mount(&config)
             .await
             .expect("mount saved directory via generic config");
         mount.connect().await.expect("connect saved directory");

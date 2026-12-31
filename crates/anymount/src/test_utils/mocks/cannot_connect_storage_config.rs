@@ -1,6 +1,5 @@
 use crate::domain::{
-    ConnectStorageError, ConnectorContext, Storage, StorageConfig,
-    StorageConnector, StorageKind,
+    ConnectStorageError, Storage, StorageConfig, StorageConnector, StorageKind,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -22,7 +21,6 @@ impl StorageConfig for CannotConnectStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
-        _context: &ConnectorContext,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
         Ok(Box::new(self.clone()))
     }

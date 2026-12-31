@@ -149,7 +149,7 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::config_file::ReadConfigError;
     use super::*;
-    use crate::domain::{ConnectStorageError, ConnectorContext};
+    use crate::domain::ConnectStorageError;
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -180,7 +180,7 @@ mod tests {
         );
         assert!(matches!(
             listed.mount.storage
-                .create_connector(listed.mount.name, &ConnectorContext::default())
+                .create_connector(listed.mount.name)
                 .expect("create connector")
                 .connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
@@ -229,7 +229,7 @@ error_message = "toml test"
         let mount = config_dir.find("demo").expect("read named config").mount;
         match mount
             .storage
-            .create_connector(mount.name, &ConnectorContext::default())
+            .create_connector(mount.name)
             .expect("create connector")
             .connect()
             .await
@@ -263,7 +263,7 @@ error_message = "toml test"
         let mount = config_dir.find("demo").expect("read named config").mount;
         match mount
             .storage
-            .create_connector(mount.name, &ConnectorContext::default())
+            .create_connector(mount.name)
             .expect("create connector")
             .connect()
             .await
@@ -296,7 +296,7 @@ storage:
         let mount = config_dir.find("demo").expect("read named config").mount;
         match mount
             .storage
-            .create_connector(mount.name, &ConnectorContext::default())
+            .create_connector(mount.name)
             .expect("create connector")
             .connect()
             .await
