@@ -8,9 +8,12 @@ mod one_drive_write_session;
 
 pub use one_drive_storage::OneDriveStorage;
 
-use crate::domain::{
-    AuthorizationError, ConnectStorageError, DefaultOneDriveClientId,
-    StorageConfig, StorageConnector, StorageField, StorageKind,
+use crate::{
+    DefaultOneDriveClientId,
+    domain::{
+        AuthorizationError, ConnectStorageError, StorageConfig,
+        StorageConnector, StorageField, StorageKind,
+    },
 };
 use grant_binding::GrantBinding;
 use oauth_runtime::OAuthRuntime;
@@ -183,12 +186,13 @@ mod test_utils;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{
-        OneDriveConfig, OneDriveConnector, resolve_client_id,
+        DefaultOneDriveClientId, OneDriveConfig, OneDriveConnector,
+        resolve_client_id,
         test_utils::{FakeOAuthRuntime, config, connector, with_runtime},
     };
     use crate::domain::{
-        ConnectStorageError, DefaultOneDriveClientId, StorageConfig,
-        StorageConnector, StorageField, StorageKind,
+        ConnectStorageError, StorageConfig, StorageConnector, StorageField,
+        StorageKind,
     };
     use serde_json::{Value, json};
 
