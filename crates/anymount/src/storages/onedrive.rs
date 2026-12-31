@@ -69,7 +69,14 @@ impl OneDriveConfig {
         Some(&[StorageField::Text {
             key: "client_id",
             label: "Microsoft application (client) ID",
-            required: false,
+            required: || {
+                resolve_client_id(
+                    None,
+                    inventory::iter::<DefaultOneDriveClientId>,
+                    COMPILED_CLIENT_ID,
+                )
+                .is_err()
+            },
         }]),
     );
 
@@ -168,18 +175,6 @@ impl StorageConfig for OneDriveConfig {
     }
 }
 
-impl OneDriveStorage {
-    /// Returns whether OneDrive has a usable linked or build-time default ID.
-    pub fn has_default_client_id() -> bool {
-        resolve_client_id(
-            None,
-            inventory::iter::<DefaultOneDriveClientId>,
-            COMPILED_CLIENT_ID,
-        )
-        .is_ok()
-    }
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_utils;
 
@@ -270,7 +265,6 @@ mod tests {
             kind.fields(),
             Some([StorageField::Text {
                 key: "client_id",
-                required: false,
                 ..
             }])
         ));

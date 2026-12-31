@@ -33,9 +33,9 @@ and a stable configuration identity. For OneDrive, `client_id` in the config
 overrides all defaults. Otherwise, the connector uses the linked Rust
 application's `DefaultOneDriveClientId` registration, then
 `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` if set when building the Rust library.
-A blank or missing ID, or multiple linked registrations when a default is
-needed, raises `SetupError`. Use `JsStorageConnector.hasDefaultOneDriveClientId()`
-to decide whether a OneDrive workspace form must require an explicit ID.
+The OneDrive `client_id` field is `required` in `storageKinds()` when no usable
+default is available. If no usable ID is supplied or inherited, the connector
+raises `SetupError`.
 Pass the connector to `await driver.mount_workspace(name, path, connector)`.
 The driver opens it before registering the workspace.
 

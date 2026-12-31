@@ -1,5 +1,5 @@
 use serde::{
-    Deserialize, Deserializer, Serialize,
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{
         self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess,
         Visitor,
@@ -19,7 +19,9 @@ pub enum StorageField {
     Text {
         key: &'static str,
         label: &'static str,
-        required: bool,
+        /// Reports whether setup requires an explicit value.
+        #[serde(serialize_with = "serialize_required")]
+        required: fn() -> bool,
     },
     /// A directory source stored under its configuration key.
     ///
@@ -28,6 +30,13 @@ pub enum StorageField {
         key: &'static str,
         label: &'static str,
     },
+}
+
+fn serialize_required<S: Serializer>(
+    required: &fn() -> bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(required())
 }
 
 /// Links a concrete config to discovery and tagged deserialization.

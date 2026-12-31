@@ -3,7 +3,6 @@ use crate::domain::{
     ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
     StorageConnector, StorageKind,
 };
-use crate::storages::OneDriveStorage;
 use js_sys::{Function, Object, Reflect};
 use std::{
     cell::{Cell, RefCell},
@@ -48,15 +47,10 @@ impl JsStorageConnector {
         Ok(Self::with_connector(connector, storage_key))
     }
 
-    /// Reports whether OneDrive has a usable linked or build-time default ID.
-    #[wasm_bindgen(js_name = hasDefaultOneDriveClientId)]
-    pub fn has_default_one_drive_client_id() -> bool {
-        OneDriveStorage::has_default_client_id()
-    }
-
     /// Lists the storage kinds registered for discovery in this build.
     ///
     /// Entries include the config kind and typed public setup fields.
+    /// Text fields report whether setup requires an explicit value.
     /// No provider is contacted.
     ///
     /// # Errors
@@ -542,7 +536,6 @@ mod tests {
         );
         match option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID") {
             Some(id) if !id.trim().is_empty() => {
-                assert!(JsStorageConnector::has_default_one_drive_client_id());
                 let (restore, requests, _, _) = install_browser_globals();
                 let redirect = connector
                     .expect("connector with compiled default")
@@ -561,7 +554,6 @@ mod tests {
                     .expect("restore browser globals");
             }
             configured => {
-                assert!(!JsStorageConnector::has_default_one_drive_client_id());
                 let detail = if configured.is_some() {
                     "ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID must not be blank"
                 } else {

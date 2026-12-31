@@ -28,7 +28,7 @@ impl FakeStorageConfig {
         Some(&[StorageField::Text {
             key: "note",
             label: "Initial note",
-            required: true,
+            required: || true,
         }]),
     );
 }

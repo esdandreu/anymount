@@ -93,8 +93,7 @@ function renderFields() {
     const row = document.createElement("label");
     const input = document.createElement("input");
     input.name = key;
-    input.required = required
-      || (kind.kind === "onedrive" && key === "client_id" && !JsStorageConnector.hasDefaultOneDriveClientId());
+    input.required = required;
     row.append(label, input);
     return row;
   }));
