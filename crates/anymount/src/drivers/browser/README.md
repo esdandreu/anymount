@@ -28,23 +28,20 @@ To include a new provider, create a registration constant with
 kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
 
-Create a host with `new JsStorageHost(onedriveClientId)`, omitting the ID if
-there is no deployment default. A static site using prebuilt Wasm can supply
-the public ID from a meta tag. Call `host.createConnector(configJson, identity)`
-with tagged storage JSON and a stable configuration identity.
-For OneDrive, `client_id` in the config overrides all defaults. Otherwise, the
-connector uses the host's ID, then a linked Rust application's
-`DefaultOneDriveClientId` registration, then `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID`
-if set when building the Rust library. An explicitly blank ID, a missing ID, or
-multiple linked registrations when relying on them raises `SetupError`.
-Use `host.hasDefaultOneDriveClientId()` to decide whether to require an ID in a
-form for a new OneDrive workspace.
+Call `new JsStorageConnector(configJson, identity)` with tagged storage JSON
+and a stable configuration identity. For OneDrive, `client_id` in the config
+overrides all defaults. Otherwise, the connector uses the linked Rust
+application's `DefaultOneDriveClientId` registration, then
+`ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` if set when building the Rust library.
+A blank or missing ID, or multiple linked registrations when a default is
+needed, raises `SetupError`. Use `JsStorageConnector.hasDefaultOneDriveClientId()`
+to decide whether a OneDrive workspace form must require an explicit ID.
 Pass the connector to `await driver.mount_workspace(name, path, connector)`.
 The driver opens it before registering the workspace.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
 `await connector.beginRedirect(redirectUri)`. On the callback page, recreate
-the host and connector with the same settings, configuration, and identity.
+the connector with the same configuration and identity.
 Call `await connector.completeRedirect()` to sign in, then mount the workspace
 using the same connector.
 Providers without redirect sign-in return `NotSupportedError`.

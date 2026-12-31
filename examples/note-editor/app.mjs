@@ -1,7 +1,6 @@
 import init, {
   BrowserDriverApi,
   JsStorageConnector,
-  JsStorageHost,
   save_directory_handle,
 } from "./pkg/anymount_browser.js";
 import {
@@ -26,8 +25,6 @@ const reconnect = document.querySelector("#reconnect");
 const load = document.querySelector("#load");
 const save = document.querySelector("#save");
 const content = document.querySelector("#content");
-const onedriveClientId =
-  document.querySelector('meta[name="anymount-onedrive-client-id"]')?.content.trim() || undefined;
 
 const recordsKey = "anymount.notes.workspaces";
 const redirectKey = "anymount.notes.redirect-workspace";
@@ -38,7 +35,6 @@ const recoveryLabels = {
 const kinds = new Map();
 const workspaces = new Map();
 let driver;
-let storageHost;
 let records;
 let active;
 let baseline = "";
@@ -98,7 +94,7 @@ function renderFields() {
     const input = document.createElement("input");
     input.name = key;
     input.required = required
-      || (kind.kind === "onedrive" && key === "client_id" && !storageHost.hasDefaultOneDriveClientId());
+      || (kind.kind === "onedrive" && key === "client_id" && !JsStorageConnector.hasDefaultOneDriveClientId());
     row.append(label, input);
     return row;
   }));
@@ -135,7 +131,7 @@ async function activate(record, callback = false) {
   if (!workspaces.has(record.id)) {
     workspaces.set(record.id, new NoteWorkspace(
       driver,
-      () => storageHost.createConnector(JSON.stringify(record.config), record.id),
+      () => new JsStorageConnector(JSON.stringify(record.config), record.id),
       record.id,
       kind,
     ));
@@ -239,7 +235,6 @@ save.addEventListener("click", () => run(async () => {
 
 await run(async () => {
   await init();
-  storageHost = new JsStorageHost(onedriveClientId);
   driver = new BrowserDriverApi();
   for (const kind of JsStorageConnector.storageKinds()) {
     kinds.set(kind.kind, kind);

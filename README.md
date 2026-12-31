@@ -103,10 +103,9 @@ flowchart TD
 Register your application in [Microsoft Entra ID][entra-registrations].
 Set `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` when building Anymount to embed a
 default public client ID. Rust apps can instead submit one
-`anymount::DefaultOneDriveClientId` through `inventory`. Apps using a prebuilt
-Wasm package can set a deployment default when creating `JsStorageHost`.
-Browser deployments must register their exact redirect URI as a
-single-page application redirect.
+`anymount::DefaultOneDriveClientId` through `inventory`. A prebuilt Wasm package
+without a default needs an explicit ID per OneDrive mount. Browser deployments
+must register their exact redirect URI as a single-page application redirect.
 
 A mount can set `storage.client_id` to override the default or supply one if
 none is configured. Blank IDs are invalid. Changing the effective ID requires

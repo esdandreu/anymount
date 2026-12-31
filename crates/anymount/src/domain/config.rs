@@ -1,5 +1,5 @@
 use serde::{Serialize, Serializer};
-use std::{any::Any, path::PathBuf};
+use std::path::PathBuf;
 
 use super::{ConnectStorageError, DriverConfig, StorageConnector};
 
@@ -19,7 +19,7 @@ pub struct MountConfig {
 /// Serialize settings as a map, or use a unit struct for providers with no
 /// settings. The registry adds the reserved `type` field.
 pub trait StorageConfig:
-    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync + Any
+    erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
 {
     /// Returns the registration's kind, stored as `type`.
     fn kind(&self) -> &'static str;

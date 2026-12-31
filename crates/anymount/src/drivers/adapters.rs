@@ -3,4 +3,4 @@ pub mod blocking_storage;
 #[cfg(target_arch = "wasm32")]
 mod js_storage_connector;
 #[cfg(target_arch = "wasm32")]
-pub use js_storage_connector::{JsStorageConnector, JsStorageHost};
+pub use js_storage_connector::JsStorageConnector;

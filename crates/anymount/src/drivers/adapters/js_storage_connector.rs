@@ -11,72 +11,6 @@ use std::{
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
-/// Creates JavaScript storage connectors with application defaults.
-#[derive(Debug)]
-#[wasm_bindgen]
-pub struct JsStorageHost {
-    onedrive_client_id: Option<String>,
-}
-
-#[wasm_bindgen]
-impl JsStorageHost {
-    /// Sets the application's optional default OneDrive client ID.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SetupError` if an explicitly supplied ID is blank.
-    #[wasm_bindgen(constructor)]
-    pub fn new(onedrive_client_id: Option<String>) -> Result<Self, JsValue> {
-        if onedrive_client_id
-            .as_deref()
-            .is_some_and(|id| id.trim().is_empty())
-        {
-            return Err(js_error(
-                "SetupError",
-                "application OneDrive client ID must not be blank",
-            ));
-        }
-        Ok(Self { onedrive_client_id })
-    }
-
-    /// Reports whether OneDrive can use a default client ID.
-    #[wasm_bindgen(js_name = hasDefaultOneDriveClientId)]
-    pub fn has_default_one_drive_client_id(&self) -> bool {
-        self.onedrive_client_id.is_some()
-            || OneDriveStorage::has_default_client_id()
-    }
-
-    /// Creates a connector from tagged storage JSON and a stable record identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SetupError` if configuration or identity is missing or invalid.
-    #[wasm_bindgen(js_name = createConnector)]
-    pub fn create_connector(
-        &self,
-        config_json: &str,
-        identity: String,
-    ) -> Result<JsStorageConnector, JsValue> {
-        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
-            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
-        if identity.is_empty() || identity.len() > 256 {
-            return Err(authorization_error(AuthorizationError::Setup));
-        }
-        let storage_key =
-            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        let connector = match self.onedrive_client_id.as_deref() {
-            Some(id) => OneDriveStorage::create_connector_with_default(
-                config.as_ref(),
-                identity,
-                id,
-            ),
-            None => config.create_connector(identity),
-        }
-        .map_err(connector_setup_error)?;
-        Ok(JsStorageConnector::with_connector(connector, storage_key))
-    }
-}
-
 /// Configures workspace storage and handles redirect sign-in for JavaScript.
 #[wasm_bindgen]
 pub struct JsStorageConnector {
@@ -94,6 +28,32 @@ impl fmt::Debug for JsStorageConnector {
 
 #[wasm_bindgen]
 impl JsStorageConnector {
+    /// Creates a connector from tagged storage JSON and a stable identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SetupError` if configuration or identity is missing or invalid.
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
+            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
+        if identity.is_empty() || identity.len() > 256 {
+            return Err(authorization_error(AuthorizationError::Setup));
+        }
+        let storage_key =
+            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
+        let connector = config
+            .create_connector(identity)
+            .map_err(connector_setup_error)?;
+        Ok(Self::with_connector(connector, storage_key))
+    }
+
+    /// Reports whether OneDrive has a usable linked or build-time default ID.
+    #[wasm_bindgen(js_name = hasDefaultOneDriveClientId)]
+    pub fn has_default_one_drive_client_id() -> bool {
+        OneDriveStorage::has_default_client_id()
+    }
+
     /// Lists the storage kinds registered for discovery in this build.
     ///
     /// Entries include the config kind and typed public setup fields.
@@ -402,7 +362,7 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 
 #[cfg(test)]
 mod tests {
-    use super::JsStorageHost;
+    use super::JsStorageConnector;
     use crate::{
         domain::{Config, ConnectStorageError, MountConfig, MountError},
         drivers::browser::BrowserDriverApi,
@@ -415,7 +375,8 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     const REDIRECT: &str = "https://host.example/callback";
-    const ONEDRIVE_CONFIG: &str = r#"{"type":"onedrive"}"#;
+    const ONEDRIVE_CONFIG: &str =
+        r#"{"type":"onedrive","client_id":"test-client"}"#;
 
     fn install_browser_globals() -> (Function, Array, Array, JsValue) {
         let fixture: Array = Function::new_with_args(
@@ -454,7 +415,7 @@ mod tests {
                     throw new Error('callback not cleared before exchange');
                 }
                 if (new URLSearchParams(await request.text()).get('client_id') !== 'test-client') {
-                    throw new Error('token exchange did not use the host client ID');
+                    throw new Error('token exchange did not use the configured client ID');
                 }
                 return Response.json({ access_token: 'test-access', token_type: 'Bearer', expires_in: 3600 });
             }
@@ -562,41 +523,32 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn host_reports_onedrive_client_id_setup_errors() {
+    fn connector_rejects_a_blank_onedrive_override() {
         assert_setup_error(
-            JsStorageHost::new(Some(" ".into())).expect_err("blank default"),
-            "application OneDrive client ID must not be blank",
-        );
-        let host =
-            JsStorageHost::new(Some("test-client".into())).expect("host");
-        assert!(host.has_default_one_drive_client_id());
-        assert_setup_error(
-            host.create_connector(
+            JsStorageConnector::new(
                 r#"{"type":"onedrive","client_id":" "}"#,
                 "test-record".into(),
             )
-            .expect_err(
-                "blank override must not fall back to the host default",
-            ),
+            .expect_err("blank override must not fall back to the default"),
             "storage.client_id must not be blank",
         );
     }
 
     #[wasm_bindgen_test]
-    async fn host_uses_the_compiled_onedrive_default_when_configured() {
-        let host =
-            JsStorageHost::new(None).expect("host without deployment ID");
-        let connector =
-            host.create_connector(ONEDRIVE_CONFIG, "compiled-default".into());
+    async fn connector_uses_the_compiled_onedrive_default_when_configured() {
+        let connector = JsStorageConnector::new(
+            r#"{"type":"onedrive"}"#,
+            "compiled-default".into(),
+        );
         match option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID") {
             Some(id) if !id.trim().is_empty() => {
-                assert!(host.has_default_one_drive_client_id());
+                assert!(JsStorageConnector::has_default_one_drive_client_id());
                 let (restore, requests, _, _) = install_browser_globals();
                 let redirect = connector
                     .expect("connector with compiled default")
                     .begin_redirect(REDIRECT)
                     .await
-                    .expect("prepare redirect without a deployment ID");
+                    .expect("prepare redirect without a mount ID");
                 assert!(
                     url::Url::parse(&redirect)
                         .expect("authorization URL")
@@ -609,7 +561,7 @@ mod tests {
                     .expect("restore browser globals");
             }
             configured => {
-                assert!(!host.has_default_one_drive_client_id());
+                assert!(!JsStorageConnector::has_default_one_drive_client_id());
                 let detail = if configured.is_some() {
                     "ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID must not be blank"
                 } else {
@@ -626,11 +578,9 @@ mod tests {
     #[wasm_bindgen_test]
     async fn fresh_page_signs_in_once_and_reads_onedrive() {
         let (restore, requests, picks, directory) = install_browser_globals();
-        let host =
-            JsStorageHost::new(Some("test-client".into())).expect("host");
         assert_eq!(
             error_name(
-                host.create_connector(
+                JsStorageConnector::new(
                     r#"{"client_id":"test-client"}"#,
                     "test-record".into()
                 )
@@ -639,7 +589,7 @@ mod tests {
             "SetupError"
         );
         let api = || {
-            host.create_connector(ONEDRIVE_CONFIG, "test-record".into())
+            JsStorageConnector::new(ONEDRIVE_CONFIG, "test-record".into())
                 .expect("valid config")
         };
         let page = api();
@@ -718,10 +668,7 @@ mod tests {
         );
         drop(page);
 
-        let page = JsStorageHost::new(Some("test-client".into()))
-            .expect("fresh host")
-            .create_connector(ONEDRIVE_CONFIG, "test-record".into())
-            .expect("fresh connector");
+        let page = api();
         navigate_to_callback(&callback(&stale));
         assert_eq!(
             error_name(
@@ -733,10 +680,11 @@ mod tests {
 
         let current_callback = callback(&current);
         navigate_to_callback(&current_callback);
-        let conflicting_page = JsStorageHost::new(Some("other-client".into()))
-            .expect("other host")
-            .create_connector(ONEDRIVE_CONFIG, "test-record".into())
-            .expect("connector with other client ID");
+        let conflicting_page = JsStorageConnector::new(
+            r#"{"type":"onedrive","client_id":"other-client"}"#,
+            "test-record".into(),
+        )
+        .expect("connector with other client ID");
         assert_eq!(
             error_name(
                 conflicting_page
@@ -796,21 +744,17 @@ mod tests {
 
         let (restore_directory_store, handles) = mock_directory_handle_store();
         let local_config = r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#;
-        let local_host =
-            JsStorageHost::new(None).expect("host without a default");
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
-                    local_host
-                        .create_connector(local_config, identity)
+                    JsStorageConnector::new(local_config, identity)
                         .expect_err("invalid identity"),
                 ),
                 "SetupError"
             );
         }
         let local = |identity: &str| {
-            local_host
-                .create_connector(local_config, identity.into())
+            JsStorageConnector::new(local_config, identity.into())
                 .expect("local storage config")
         };
         let config = Config {
@@ -870,7 +814,7 @@ mod tests {
                     .mount_workspace(
                         "drive".into(),
                         "drive".into(),
-                        &local_host.create_connector(
+                        &JsStorageConnector::new(
                             r#"{"type":"local","path":"/unavailable/folder"}"#,
                             "unavailable".into(),
                         )
@@ -917,7 +861,7 @@ mod tests {
 
         assert_eq!(
             error_name(
-                local_host.create_connector(
+                JsStorageConnector::new(
                     r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174001/folder"}"#,
                     "local".into(),
                 )
@@ -949,25 +893,6 @@ mod tests {
             .call0(&JsValue::UNDEFINED)
             .expect("restore IndexedDB global");
 
-        for host in [&host, &local_host] {
-            let overridden = host
-                .create_connector(
-                    r#"{"type":"onedrive","client_id":"override-client"}"#,
-                    "override".into(),
-                )
-                .expect("connector with explicit client ID");
-            let redirect = overridden
-                .begin_redirect(REDIRECT)
-                .await
-                .expect("redirect with explicit client ID");
-            assert!(
-                url::Url::parse(&redirect)
-                    .expect("authorization URL")
-                    .query_pairs()
-                    .any(|(key, value)| key == "client_id"
-                        && value == "override-client")
-            );
-        }
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");

@@ -264,9 +264,7 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        drivers::adapters::JsStorageHost, test_utils::mocks::FakeStorage,
-    };
+    use crate::test_utils::mocks::FakeStorage;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -353,13 +351,11 @@ mod tests {
             kind["fields"][0]["key"].as_str().expect("field").into(),
             "seed note".into(),
         );
-        let connector = JsStorageHost::new(Some("test-client".into()))
-            .expect("host with a OneDrive default")
-            .create_connector(
-                &serde_json::Value::Object(config).to_string(),
-                "third".into(),
-            )
-            .expect("construct discovered connector");
+        let connector = JsStorageConnector::new(
+            &serde_json::Value::Object(config).to_string(),
+            "third".into(),
+        )
+        .expect("construct discovered connector");
         let driver = BrowserDriverApi::new();
         driver
             .mount_workspace("third".into(), "third".into(), &connector)

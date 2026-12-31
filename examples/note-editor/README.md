@@ -19,11 +19,9 @@ workspace directory** and select a direct child of that parent to add the
 workspace. **Cancel folder setup** clears the parent selection.
 
 For `onedrive`, add the workspace and select **Sign in**. Enter your Microsoft
-application (client) ID if the workspace form requires it. To set a default
-with a prebuilt Wasm package, set `content` in
-`<meta name="anymount-onedrive-client-id" content="">` in `index.html`. If you
-build Wasm from Rust, you can instead set `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID`
-at build time. An ID entered for a workspace overrides either default.
+application (client) ID if the workspace form requires it. To embed a default,
+set `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` when building Wasm. An ID entered
+for a workspace overrides the default.
 Register `http://localhost:4173/` as a single-page application redirect URI
 in the app registration you use.
 
