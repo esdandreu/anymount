@@ -1,15 +1,11 @@
-mod create_folder_picker_error;
 mod folder_picker;
-mod folder_selection;
 mod storage_folder;
 mod tagged_storage_config;
 
-pub use create_folder_picker_error::CreateFolderPickerError;
-pub use folder_picker::FolderPicker;
-pub use folder_selection::FolderSelection;
+pub use folder_picker::{FolderPicker, FolderSelection};
 pub use storage_folder::StorageFolder;
 
-use super::{ConnectStorageError, StorageConnector};
+use super::{AuthorizationError, ConnectStorageError, StorageConnector};
 
 /// Configures a storage provider.
 ///
@@ -48,3 +44,12 @@ pub trait StorageConfig:
 }
 
 dyn_clone::clone_trait_object!(StorageConfig);
+
+/// Explains why a storage configuration cannot create a picker.
+#[derive(Debug, thiserror::Error)]
+pub enum CreateFolderPickerError {
+    #[error("storage does not support folder picking")]
+    NotSupported,
+    #[error(transparent)]
+    Authorization(#[from] AuthorizationError),
+}

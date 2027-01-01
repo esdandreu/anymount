@@ -3,8 +3,7 @@ use serde::{Serialize, Serializer};
 
 #[derive(Serialize)]
 struct TaggedStorageConfig<'a> {
-    #[serde(rename = "type")]
-    tag: &'static str,
+    r#type: &'static str,
     #[serde(flatten)]
     settings: &'a dyn erased_serde::Serialize,
 }
@@ -15,7 +14,7 @@ impl Serialize for dyn StorageConfig {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         TaggedStorageConfig {
-            tag: self.kind(),
+            r#type: self.kind(),
             settings: self,
         }
         .serialize(serializer)

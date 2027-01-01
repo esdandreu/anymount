@@ -1,6 +1,7 @@
-use super::{FolderSelection, StorageFolder};
+use super::{StorageConfig, StorageFolder};
 use crate::domain::{Authorization, AuthorizationError};
 use async_trait::async_trait;
+use serde::Serialize;
 
 /// Prepares storage settings rooted at a selected folder.
 ///
@@ -45,4 +46,12 @@ pub trait FolderPicker {
         folder_id: &str,
         writable: bool,
     ) -> Result<FolderSelection, AuthorizationError>;
+}
+
+/// Mount settings and any persistent permission created by a folder picker.
+#[derive(Serialize)]
+pub struct FolderSelection {
+    pub config: Box<dyn StorageConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_id: Option<String>,
 }
