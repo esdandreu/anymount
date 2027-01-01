@@ -89,11 +89,11 @@ function renderFields() {
   pendingParent = undefined;
   const kind = kinds.get(kindInput.value);
   const textFields = kind?.fields.filter(({ type }) => type === "text") ?? [];
-  fields.replaceChildren(...textFields.map(({ key, label }) => {
+  fields.replaceChildren(...textFields.map(({ key, label, required }) => {
     const row = document.createElement("label");
     const input = document.createElement("input");
     input.name = key;
-    input.required = true;
+    input.required = required;
     row.append(label, input);
     return row;
   }));
@@ -159,10 +159,12 @@ addForm.addEventListener("submit", (event) => {
   if ((!directory || pendingParent) && !confirmDiscard()) return;
   return run(async () => {
     const name = nameInput.value.trim();
-    const settings = Object.fromEntries([...fields.querySelectorAll("input")]
-      .map((input) => [input.name, input.value.trim()]));
-    if (!name || Object.values(settings).some((value) => !value)) {
-      throw new Error("Fill in the workspace name and all required storage fields.");
+    if (!name) throw new Error("Enter a workspace name.");
+    const settings = Object.create(null);
+    for (const input of fields.querySelectorAll("input")) {
+      const value = input.value.trim();
+      if (value) settings[input.name] = value;
+      else if (input.required) throw new Error("Fill in all required storage fields.");
     }
     if (directory) {
       if (!pendingParent) {

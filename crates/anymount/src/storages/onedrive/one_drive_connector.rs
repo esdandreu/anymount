@@ -48,22 +48,6 @@ type OAuthClient = oauth2::Client<
     oauth2::EndpointSet,
 >;
 
-fn client(config: &OneDriveConfig) -> Result<OAuthClient, AuthorizationError> {
-    Ok(BasicClient::new(ClientId::new(config.client_id.clone()))
-        .set_auth_uri(
-            AuthUrl::new(AUTH_URL.into())
-                .map_err(|_| AuthorizationError::Setup)?,
-        )
-        .set_token_uri(
-            TokenUrl::new(TOKEN_URL.into())
-                .map_err(|_| AuthorizationError::Setup)?,
-        )
-        .set_device_authorization_url(
-            DeviceAuthorizationUrl::new(DEVICE_URL.into())
-                .map_err(|_| AuthorizationError::Setup)?,
-        ))
-}
-
 #[derive(Serialize, Deserialize)]
 struct Continuation {
     identity: String,
@@ -113,6 +97,7 @@ struct State {
 }
 struct Session {
     identity: String,
+    binding: GrantBinding,
     initial_generation: u64,
     runtime: OAuthRuntime,
     state: Mutex<State>,
@@ -153,40 +138,65 @@ impl fmt::Debug for OneDriveConnector {
             .finish_non_exhaustive()
     }
 }
-/// Creates an independent connector using the supplied runtime.
-///
-/// # Errors
-///
-/// Rejects unsupported resource endpoints and mismatched grant bindings.
-pub fn with_runtime(
-    config: OneDriveConfig,
-    identity: String,
-    runtime: OAuthRuntime,
-) -> Result<OneDriveConnector, AuthorizationError> {
-    config.validate()?;
-    let request_token = config.access_token.as_deref().map(Arc::from);
-    Ok(OneDriveConnector(Arc::new(Session {
-        identity,
-        runtime,
-        initial_generation: config.credential_generation,
-        state: Mutex::new(State {
-            config,
-            request_token,
-            refresh: None,
-            refresh_failure: None,
-            epoch: 0,
-            attempt: None,
-            consumed: HashMap::new(),
-            waiters: Vec::new(),
-        }),
-    })))
-}
-
 pub fn runtime(connector: &OneDriveConnector) -> &OAuthRuntime {
     &connector.0.runtime
 }
 
 impl OneDriveConnector {
+    /// Creates a connector for the resolved app registration and resource.
+    pub fn new(
+        mut config: OneDriveConfig,
+        identity: String,
+        binding: GrantBinding,
+        runtime: OAuthRuntime,
+    ) -> Self {
+        let needs_sign_in = match config.binding.take() {
+            Some(saved) => saved != binding,
+            None => config.client_id.is_none(),
+        };
+        if needs_sign_in {
+            config.access_token = None;
+            config.refresh_token = None;
+            config.expires_at = None;
+            config.scopes = None;
+        }
+        let request_token = config.access_token.as_deref().map(Arc::from);
+        Self(Arc::new(Session {
+            identity,
+            binding,
+            runtime,
+            initial_generation: config.credential_generation,
+            state: Mutex::new(State {
+                config,
+                request_token,
+                refresh: None,
+                refresh_failure: None,
+                epoch: 0,
+                attempt: None,
+                consumed: HashMap::new(),
+                waiters: Vec::new(),
+            }),
+        }))
+    }
+
+    fn oauth_client(&self) -> Result<OAuthClient, AuthorizationError> {
+        Ok(
+            BasicClient::new(ClientId::new(self.0.binding.client_id.clone()))
+                .set_auth_uri(
+                    AuthUrl::new(AUTH_URL.into())
+                        .map_err(|_| AuthorizationError::Setup)?,
+                )
+                .set_token_uri(
+                    TokenUrl::new(TOKEN_URL.into())
+                        .map_err(|_| AuthorizationError::Setup)?,
+                )
+                .set_device_authorization_url(
+                    DeviceAuthorizationUrl::new(DEVICE_URL.into())
+                        .map_err(|_| AuthorizationError::Setup)?,
+                ),
+        )
+    }
+
     /// Creates a storage handle without network I/O or sign-in.
     ///
     /// # Errors
@@ -281,7 +291,7 @@ impl OneDriveConnector {
                     .refresh_token
                     .clone()
                     .ok_or(AuthorizationError::SignInRequired)?;
-                let oauth = client(&state.config)?;
+                let oauth = self.oauth_client()?;
                 let session = self.clone();
                 let (sender, receiver) = oneshot::channel();
                 let future: RuntimeFuture<_> = Box::pin(async move {
@@ -374,7 +384,7 @@ impl OneDriveConnector {
             return None;
         }
         let config = &state.config;
-        let binding = config.binding.as_ref();
+        let binding = &self.0.binding;
         let string = |value: &String| Value::String(value.clone());
         let field = |path: &'static [&'static str], value| CredentialEdit {
             path,
@@ -401,19 +411,19 @@ impl OneDriveConnector {
                 ),
                 field(
                     &["binding", "provider"],
-                    binding.map(|value| string(&value.provider)),
+                    Some(string(&binding.provider)),
                 ),
                 field(
                     &["binding", "client_id"],
-                    binding.map(|value| string(&value.client_id)),
+                    Some(string(&binding.client_id)),
                 ),
                 field(
                     &["binding", "authority"],
-                    binding.map(|value| string(&value.authority)),
+                    Some(string(&binding.authority)),
                 ),
                 field(
                     &["binding", "resource"],
-                    binding.map(|value| string(&value.resource)),
+                    Some(string(&binding.resource)),
                 ),
                 field(
                     &["credential_generation"],
@@ -461,7 +471,6 @@ fn install(
             scopes.iter().map(|scope| scope.to_string()).collect()
         });
     }
-    state.config.binding = Some(state.config.expected_binding());
     state.config.credential_generation += 1;
     state.refresh = None;
     state.refresh_failure = None;
@@ -552,10 +561,11 @@ impl Authorization for OneDriveConnector {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{AuthorizationError, with_runtime};
+    use super::AuthorizationError;
     use crate::domain::{Storage, StoragePath};
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
+        with_runtime,
     };
     use futures::FutureExt;
     use serde_json::json;

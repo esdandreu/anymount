@@ -1,5 +1,5 @@
 use serde::{
-    Deserialize, Deserializer, Serialize,
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{
         self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess,
         Visitor,
@@ -11,7 +11,7 @@ use std::{fmt, marker::PhantomData};
 
 use super::StorageConfig;
 
-/// Describes a required, non-secret provider setup input.
+/// Describes a non-secret provider setup input.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StorageField {
@@ -19,6 +19,9 @@ pub enum StorageField {
     Text {
         key: &'static str,
         label: &'static str,
+        /// Reports whether setup requires an explicit value.
+        #[serde(serialize_with = "serialize_required")]
+        required: fn() -> bool,
     },
     /// A directory source stored under its configuration key.
     ///
@@ -27,6 +30,13 @@ pub enum StorageField {
         key: &'static str,
         label: &'static str,
     },
+}
+
+fn serialize_required<S: Serializer>(
+    required: &fn() -> bool,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(required())
 }
 
 /// Links a concrete config to discovery and tagged deserialization.
@@ -207,7 +217,7 @@ mod tests {
             serde_json::to_value(registration).expect("serialize provider"),
             serde_json::json!({
                 "kind": "test-memory",
-                "fields": [{"type": "text", "key": "note", "label": "Initial note"}],
+                "fields": [{"type": "text", "key": "note", "label": "Initial note", "required": true}],
             }),
         );
         let input =
@@ -230,7 +240,6 @@ mod tests {
             r#"{"type":"onedrive","client_id":"a","client_id":"b"}"#,
             r#"{"client_id":"a","client_id":"b","type":"onedrive"}"#,
             r#"{"client_id":"app","binding":{"provider":"onedrive","authority":"authority","resource":"resource","client_id":"a","client_id":"b"},"type":"onedrive"}"#,
-            r#"{"type":"onedrive"}"#,
             r#"{"type":"onedrive","client_id":42}"#,
             r#"{"type":"unknown"}"#,
         ] {
@@ -258,7 +267,9 @@ mod tests {
             toml::to_string(&cloned).expect("serialize cloned storage config"),
             serialized
         );
-        let connector = cloned.create_connector("fixture".to_owned());
+        let connector = cloned
+            .create_connector("fixture".to_owned())
+            .expect("create connector");
         assert!(matches!(
             connector.connect().await,
             Err(ConnectStorageError::Failed { kind: "cannot-connect", message })

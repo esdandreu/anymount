@@ -238,9 +238,12 @@ impl BlockingStorage {
     }
 
     fn open(
-        open: impl FnOnce() -> Box<dyn StorageConnector> + Send + 'static,
+        open: impl FnOnce()
+            -> Result<Box<dyn StorageConnector>, ConnectStorageError>
+        + Send
+        + 'static,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || Box::pin(async move { open().connect().await }))
+        Self::start(move || Box::pin(async move { open()?.connect().await }))
     }
 
     #[cfg(test)]
@@ -782,7 +785,7 @@ mod tests {
                     accessed: Some(SystemTime::UNIX_EPOCH),
                 })])
             });
-            Box::new(LocalTaskStorageConnector::new(storage))
+            Ok(Box::new(LocalTaskStorageConnector::new(storage)))
         })
         .expect("open worker-local storage");
         let mut entries =

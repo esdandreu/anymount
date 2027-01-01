@@ -23,7 +23,11 @@ jobs:
             - uses: taiki-e/install-action@wasm-pack
             - uses: jdx/mise-action@v2
             - name: Build examples
-              run: mise run 'examples:*:build'
+              env:
+                  ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID: ${{ secrets.ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID }}
+              run: |
+                  [[ -n "$ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID" ]] || unset ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID
+                  mise run 'examples:*:build'
             - name: Assemble examples
               run: |
                   cp -R examples _site

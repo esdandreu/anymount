@@ -327,14 +327,27 @@ mod tests {
             "kind": "empty",
             "fields": []
         })));
+        let client_id_required =
+            option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID")
+                .is_none_or(|id| id.trim().is_empty());
         assert!(catalog.contains(&serde_json::json!({
             "kind": "onedrive",
             "fields": [{
                 "type": "text",
                 "key": "client_id",
-                "label": "Microsoft application (client) ID"
+                "label": "Microsoft application (client) ID",
+                "required": client_id_required
             }]
         })));
+        assert_eq!(
+            kind["fields"],
+            serde_json::json!([{
+                "type": "text",
+                "key": "note",
+                "label": "Initial note",
+                "required": true
+            }])
+        );
         let mut config = serde_json::Map::new();
         config.insert("type".into(), kind["kind"].clone());
         config.insert(

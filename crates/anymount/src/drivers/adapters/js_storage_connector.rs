@@ -27,9 +27,30 @@ impl fmt::Debug for JsStorageConnector {
 
 #[wasm_bindgen]
 impl JsStorageConnector {
+    /// Creates a connector from tagged storage JSON and a stable identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SetupError` if configuration or identity is missing or invalid.
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
+            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
+        if identity.is_empty() || identity.len() > 256 {
+            return Err(authorization_error(AuthorizationError::Setup));
+        }
+        let storage_key =
+            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
+        let connector = config
+            .create_connector(identity)
+            .map_err(connector_setup_error)?;
+        Ok(Self::with_connector(connector, storage_key))
+    }
+
     /// Lists the storage kinds registered for discovery in this build.
     ///
     /// Entries include the config kind and typed public setup fields.
+    /// Text fields report whether setup requires an explicit value.
     /// No provider is contacted.
     ///
     /// # Errors
@@ -52,26 +73,6 @@ impl JsStorageConnector {
         let json = serde_json::to_string(&kinds)
             .map_err(|error| js_error("SetupError", &error.to_string()))?;
         js_sys::JSON::parse(&json)
-    }
-
-    /// Creates a connector from tagged storage JSON and a stable record identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SetupError` for missing or invalid input.
-    #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
-        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
-            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
-        if identity.is_empty() || identity.len() > 256 {
-            return Err(authorization_error(AuthorizationError::Setup));
-        }
-        let storage_key =
-            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        Ok(Self::with_connector(
-            config.create_connector(identity),
-            storage_key,
-        ))
     }
 
     /// Stores the continuation in this tab and returns the sign-in URL.
@@ -255,6 +256,20 @@ impl JsStorageConnector {
     }
 }
 
+fn connector_setup_error(error: ConnectStorageError) -> JsValue {
+    match error {
+        ConnectStorageError::Failed { message, .. } => {
+            js_error("SetupError", &message)
+        }
+        ConnectStorageError::MissingInput { .. } => {
+            js_error("SetupError", &error.to_string())
+        }
+        ConnectStorageError::NotAuthenticated { .. } => {
+            authorization_error(AuthorizationError::SignInRequired)
+        }
+    }
+}
+
 fn authorization_error(error: AuthorizationError) -> JsValue {
     let name = match error {
         AuthorizationError::Temporary => "TemporaryError",
@@ -343,7 +358,7 @@ fn clear_callback_url(callback: &str) -> Result<(), JsValue> {
 mod tests {
     use super::JsStorageConnector;
     use crate::{
-        domain::{Config, MountConfig, MountError},
+        domain::{Config, ConnectStorageError, MountConfig, MountError},
         drivers::browser::BrowserDriverApi,
         test_utils::{
             mock_directory_handle_store, mocks::FakeBrowserDirectoryHandle,
@@ -354,6 +369,8 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test;
 
     const REDIRECT: &str = "https://host.example/callback";
+    const ONEDRIVE_CONFIG: &str =
+        r#"{"type":"onedrive","client_id":"test-client"}"#;
 
     fn install_browser_globals() -> (Function, Array, Array, JsValue) {
         let fixture: Array = Function::new_with_args(
@@ -390,6 +407,9 @@ mod tests {
             if (url.hostname === 'login.microsoftonline.com' && url.pathname.endsWith('/token')) {
                 if (location.href !== 'https://host.example/callback' || entries.size !== 0) {
                     throw new Error('callback not cleared before exchange');
+                }
+                if (new URLSearchParams(await request.text()).get('client_id') !== 'test-client') {
+                    throw new Error('token exchange did not use the configured client ID');
                 }
                 return Response.json({ access_token: 'test-access', token_type: 'Bearer', expires_in: 3600 });
             }
@@ -490,6 +510,63 @@ mod tests {
         value.unchecked_into::<js_sys::Error>().name().into()
     }
 
+    fn assert_setup_error(value: JsValue, detail: &str) {
+        let error = value.unchecked_into::<js_sys::Error>();
+        assert_eq!(String::from(error.name()), "SetupError");
+        assert!(String::from(error.message()).contains(detail));
+    }
+
+    #[wasm_bindgen_test]
+    fn connector_rejects_a_blank_onedrive_override() {
+        assert_setup_error(
+            JsStorageConnector::new(
+                r#"{"type":"onedrive","client_id":" "}"#,
+                "test-record".into(),
+            )
+            .expect_err("blank override must not fall back to the default"),
+            "storage.client_id must not be blank",
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn connector_uses_the_compiled_onedrive_default_when_configured() {
+        let connector = JsStorageConnector::new(
+            r#"{"type":"onedrive"}"#,
+            "compiled-default".into(),
+        );
+        match option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID") {
+            Some(id) if !id.trim().is_empty() => {
+                let (restore, requests, _, _) = install_browser_globals();
+                let redirect = connector
+                    .expect("connector with compiled default")
+                    .begin_redirect(REDIRECT)
+                    .await
+                    .expect("prepare redirect without a mount ID");
+                assert!(
+                    url::Url::parse(&redirect)
+                        .expect("authorization URL")
+                        .query_pairs()
+                        .any(|(key, value)| key == "client_id" && value == id)
+                );
+                assert_eq!(requests.length(), 0);
+                restore
+                    .call0(&JsValue::UNDEFINED)
+                    .expect("restore browser globals");
+            }
+            configured => {
+                let detail = if configured.is_some() {
+                    "ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID must not be blank"
+                } else {
+                    "set storage.client_id"
+                };
+                assert_setup_error(
+                    connector.expect_err("no usable OneDrive client ID"),
+                    detail,
+                );
+            }
+        }
+    }
+
     #[wasm_bindgen_test]
     async fn fresh_page_signs_in_once_and_reads_onedrive() {
         let (restore, requests, picks, directory) = install_browser_globals();
@@ -504,11 +581,8 @@ mod tests {
             "SetupError"
         );
         let api = || {
-            JsStorageConnector::new(
-                r#"{"type":"onedrive","client_id":"test-client"}"#,
-                "test-record".into(),
-            )
-            .expect("valid config")
+            JsStorageConnector::new(ONEDRIVE_CONFIG, "test-record".into())
+                .expect("valid config")
         };
         let page = api();
         assert_eq!(
@@ -576,6 +650,14 @@ mod tests {
             .begin_redirect(REDIRECT)
             .await
             .expect("second redirect");
+        assert!(
+            url::Url::parse(&current)
+                .expect("authorization URL")
+                .query_pairs()
+                .any(
+                    |(key, value)| key == "client_id" && value == "test-client"
+                )
+        );
         drop(page);
 
         let page = api();
@@ -590,6 +672,22 @@ mod tests {
 
         let current_callback = callback(&current);
         navigate_to_callback(&current_callback);
+        let conflicting_page = JsStorageConnector::new(
+            r#"{"type":"onedrive","client_id":"other-client"}"#,
+            "test-record".into(),
+        )
+        .expect("connector with other client ID");
+        assert_eq!(
+            error_name(
+                conflicting_page
+                    .complete_redirect()
+                    .await
+                    .expect_err("callback belongs to a different client ID"),
+            ),
+            "InvalidCallbackError"
+        );
+        assert_eq!(requests.length(), 0);
+
         page.complete_redirect().await.expect("matching callback");
         assert!(page.begin_redirect(REDIRECT).await.is_err());
         let driver = BrowserDriverApi::new();
@@ -675,9 +773,13 @@ mod tests {
         assert!(matches!(
             crate::mount(&config).await,
             Err(crate::MountError::CannotMount(
-                MountError::CannotMountAtPath { path, message }
-            )) if path == config.mount.path
-                && message == "missing input for local storage: directory handle"
+                MountError::CannotConnectStorage(
+                    ConnectStorageError::MissingInput {
+                        kind: "local",
+                        input: "directory handle",
+                    }
+                )
+            ))
         ));
         assert_eq!(picks.length(), 0);
 
@@ -782,6 +884,7 @@ mod tests {
         restore_directory_store
             .call0(&JsValue::UNDEFINED)
             .expect("restore IndexedDB global");
+
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");

@@ -52,10 +52,13 @@ impl StorageConfig for LocalStorageConfig {
         Self::KIND.kind()
     }
 
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(LocalStorageConnector {
+    fn create_connector(
+        &self,
+        _identity: String,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
+        Ok(Box::new(LocalStorageConnector {
             path: self.path.clone(),
-        })
+        }))
     }
 }
 

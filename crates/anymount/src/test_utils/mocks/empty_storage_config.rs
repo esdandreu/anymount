@@ -17,8 +17,11 @@ impl StorageConfig for EmptyStorageConfig {
         Self::KIND.kind()
     }
 
-    fn create_connector(&self, _identity: String) -> Box<dyn StorageConnector> {
-        Box::new(*self)
+    fn create_connector(
+        &self,
+        _identity: String,
+    ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
+        Ok(Box::new(*self))
     }
 }
 

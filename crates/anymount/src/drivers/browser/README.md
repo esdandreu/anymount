@@ -18,25 +18,32 @@ to discard staged changes. Dropping a session does not guarantee cleanup.
 
 `JsStorageConnector.storageKinds()` lists discoverable providers in this build
 without opening them. Each entry includes the provider `kind` stored as `type`
-in configuration JSON and its required public `fields`. Each field has a
-label and a config key. A `text` field takes a string; a `directory` field
-takes the source returned by the browser's directory binding step.
+in configuration JSON and its public `fields`. Each field has a label and a
+config key. A `text` field takes a string and declares whether it is `required`;
+a `directory` field takes the source returned by the browser's directory
+binding step.
 To include a new provider, create a registration constant with
 `StorageKind::new::<YourConfig>(kind, fields)` and submit it with
 `inventory::submit!` in the Wasm build. Have `StorageConfig::kind()` return the
 kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
 
-Create a `JsStorageConnector` with tagged storage JSON, such as
-`{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.
-Pass it to `await driver.mount_workspace(name, path, connector)`. The driver
-opens the connector before registering the workspace.
+Call `new JsStorageConnector(configJson, identity)` with tagged storage JSON
+and a stable configuration identity. For OneDrive, `client_id` in the config
+overrides all defaults. Otherwise, the connector uses the linked Rust
+application's `DefaultOneDriveClientId` registration, then
+`ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` if set when building the Rust library.
+The OneDrive `client_id` field is `required` in `storageKinds()` when no usable
+default is available. If no usable ID is supplied or inherited, the connector
+raises `SetupError`.
+Pass the connector to `await driver.mount_workspace(name, path, connector)`.
+The driver opens it before registering the workspace.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
 `await connector.beginRedirect(redirectUri)`. On the callback page, recreate
-the connector with the same configuration and identity, then call
-`await connector.completeRedirect()` to sign in. Mount the workspace using the
-same connector.
+the connector with the same configuration and identity.
+Call `await connector.completeRedirect()` to sign in, then mount the workspace
+using the same connector.
 Providers without redirect sign-in return `NotSupportedError`.
 The continuation is kept in this tab's `sessionStorage` only until completion
 or replacement. If callback cleanup fails, start sign-in again. The grant

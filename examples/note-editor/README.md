@@ -18,9 +18,12 @@ workspace name, and click **Choose parent directory**. Then click **Choose
 workspace directory** and select a direct child of that parent to add the
 workspace. **Cancel folder setup** clears the parent selection.
 
-For `onedrive`, enter your Microsoft application (client) ID, add the workspace,
-and select **Sign in**. Register `http://localhost:4173/` as a single-page
-application redirect URI in that app registration.
+For `onedrive`, add the workspace and select **Sign in**. Enter your Microsoft
+application (client) ID if the workspace form requires it. To embed a default,
+set `ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` when building Wasm. An ID entered
+for a workspace overrides the default.
+Register `http://localhost:4173/` as a single-page application redirect URI
+in the app registration you use.
 
 Use **Active workspace** to switch between notes. Click **Reconnect workspace**
 if the browser needs permission again. To replace the parent of the active local

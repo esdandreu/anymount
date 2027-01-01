@@ -1,6 +1,6 @@
 use super::{
     Attempt, Continuation, OneDriveConnector, cancel_attempt, classify_basic,
-    client, install,
+    install,
 };
 use crate::domain::{
     AuthorizationAttempt, AuthorizationError, RedirectAuthorization,
@@ -50,7 +50,7 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Setup);
         }
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let oauth = client(&state.config)?.set_redirect_uri(
+        let oauth = self.oauth_client()?.set_redirect_uri(
             RedirectUrl::new(redirect.to_string())
                 .map_err(|_| AuthorizationError::Setup)?,
         );
@@ -63,7 +63,7 @@ impl OneDriveConnector {
         let now = self.0.runtime.now();
         let record = Continuation {
             identity: self.0.identity.clone(),
-            binding: state.config.expected_binding(),
+            binding: self.0.binding.clone(),
             generation: state.config.credential_generation,
             redirect: redirect.to_string(),
             state: correlation.secret().clone(),
@@ -106,7 +106,7 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Setup);
         }
         if record.identity != self.0.identity
-            || record.binding != state.config.expected_binding()
+            || record.binding != self.0.binding
             || record.generation != state.config.credential_generation
             || record.state.is_empty()
             || record.verifier.len() < 43
@@ -164,7 +164,7 @@ impl OneDriveConnector {
                 if state.config.credential_generation != generation {
                     return Err(AuthorizationError::Cancelled);
                 }
-                let oauth = client(&state.config)?.set_redirect_uri(
+                let oauth = self.oauth_client()?.set_redirect_uri(
                     RedirectUrl::new(record.redirect)
                         .map_err(|_| AuthorizationError::Setup)?,
                 );
@@ -262,11 +262,11 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::AuthorizationError;
+    use super::{AuthorizationError, OneDriveConnector};
     use crate::domain::{Authorization, RedirectAuthorization};
-    use crate::storages::onedrive::one_drive_connector::with_runtime;
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
+        with_runtime,
     };
     use futures::FutureExt;
     use serde_json::json;
@@ -288,7 +288,26 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn redirect_survives_navigation_and_replaces_the_whole_grant_once() {
         let fake = FakeOAuthRuntime::new(1000);
-        let first = connector(&fake);
+        let mut config = config();
+        config.binding =
+            Some(config.resolve_binding(None).expect("old binding"));
+        config.client_id = None;
+        config.credential_generation = 5;
+        let create = || {
+            OneDriveConnector::new(
+                config.clone(),
+                "record-one".into(),
+                config
+                    .resolve_binding(Some("host-client"))
+                    .expect("new binding"),
+                fake.runtime(),
+            )
+        };
+        let first = create();
+        assert!(matches!(
+            first.request_credentials(None).await,
+            Err(AuthorizationError::SignInRequired)
+        ));
         let begin = first
             .redirect()
             .expect("redirect capability")
@@ -309,7 +328,7 @@ mod tests {
                 .to_owned();
         assert!(!begin.authorization_url.contains(&verifier));
         assert!(!format!("{begin:?}").contains(&verifier));
-        let resumed = connector(&fake);
+        let resumed = create();
         let flow = resumed.redirect().expect("redirect capability");
         flow.resume_redirect(&begin.continuation)
             .expect("resume after page navigation");
@@ -341,7 +360,8 @@ mod tests {
         )));
         assert_eq!(update["expires_at"], 4600);
         assert_eq!(update["scopes"], json!(["Files.ReadWrite"]));
-        assert_eq!(update["binding"]["client_id"], "test-public-client");
+        assert_eq!(update["binding"]["client_id"], "host-client");
+        assert_eq!(fields.generation, 6);
         assert_eq!(
             flow.resume_redirect(&begin.continuation),
             Err(AuthorizationError::InvalidCallback)
@@ -349,6 +369,7 @@ mod tests {
         assert_eq!(fake.requests().len(), 1);
         let form =
             String::from_utf8(fake.requests()[0].body.clone()).expect("form");
+        assert!(form.contains("client_id=host-client"));
         assert!(form.contains("code_verifier="));
         assert!(!form.contains("client_secret"));
     }

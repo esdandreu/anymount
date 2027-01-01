@@ -178,13 +178,8 @@ impl Driver for BrowserDriver {
         &self,
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let connector = mount.storage.create_connector(mount.name.clone());
-        let storage = connector.connect().await.map_err(|error| {
-            MountError::CannotMountAtPath {
-                path: mount.path.clone(),
-                message: error.to_string(),
-            }
-        })?;
+        let connector = mount.storage.create_connector(mount.name.clone())?;
+        let storage = connector.connect().await?;
         let mount = BrowserMount::new(
             mount.name.clone(),
             mount.path.clone(),
@@ -271,7 +266,8 @@ impl Mount for BrowserMount {
 mod tests {
     use super::{BrowserMount, BrowserWorkspace};
     use crate::domain::{
-        Config, DirEntry, Mount, MountConfig, Storage, StorageConfig,
+        Config, ConnectStorageError, DirEntry, Mount, MountConfig, MountError,
+        Storage, StorageConfig,
     };
     use crate::drivers::{
         adapters::JsStorageConnector,
@@ -320,10 +316,22 @@ mod tests {
     #[wasm_bindgen_test]
     async fn registered_onedrive_can_prepare_redirect_and_mount() {
         let storage: Box<dyn StorageConfig> = serde_json::from_str(
-            r#"{"type":"onedrive","client_id":"test-app","access_token":"test-token"}"#,
+            r#"{
+                "type":"onedrive",
+                "client_id":"test-app",
+                "access_token":"test-token",
+                "binding":{
+                    "provider":"onedrive",
+                    "client_id":"test-app",
+                    "authority":"https://login.microsoftonline.com/common/oauth2/v2.0",
+                    "resource":"https://graph.microsoft.com/v1.0"
+                }
+            }"#,
         )
         .expect("OneDrive is registered in Wasm");
-        let connector = storage.create_connector("drive".into());
+        let connector = storage
+            .create_connector("drive".into())
+            .expect("create OneDrive connector");
         let redirect = connector
             .authorization()
             .and_then(|authorization| authorization.redirect())
@@ -413,9 +421,12 @@ mod tests {
                 storage: rejecting,
             })
             .await;
-        assert!(
-            matches!(result, Err(error) if error.to_string().contains("connector rejected"))
-        );
+        assert!(matches!(
+            result,
+            Err(MountError::CannotConnectStorage(
+                ConnectStorageError::Failed { message, .. }
+            )) if message == "connector rejected"
+        ));
         assert_eq!(
             Reflect::get(&tracker, &JsValue::from_str("calls"))
                 .expect("picker count")

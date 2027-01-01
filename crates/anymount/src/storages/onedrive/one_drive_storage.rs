@@ -503,9 +503,8 @@ mod tests {
     use crate::domain::{
         Authorization, MAX_READ_FILE_AT_RANGE_SIZE, WriteFileError,
     };
-    use crate::storages::onedrive::one_drive_connector::with_runtime;
     use crate::storages::onedrive::test_utils::{
-        FakeOAuthRuntime, config, connector, snapshot, token,
+        FakeOAuthRuntime, config, connector, snapshot, token, with_runtime,
     };
     use crate::test_utils::mocks::FakeWriter;
     use futures::{FutureExt, StreamExt, io::AsyncWriteExt};

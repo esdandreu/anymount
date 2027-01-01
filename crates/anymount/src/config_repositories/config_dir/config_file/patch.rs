@@ -689,7 +689,6 @@ written_at = 2025-01-20T06:00:00Z
 type = 'onedrive'
 root = '/'
 endpoint = 'https://graph.microsoft.com/v1.0'
-client_id = 'test-client'
 access_token = 'old'
 [storage.future]
 keep = true
@@ -714,6 +713,7 @@ cache = 9
         assert_eq!(actual["label"].as_str(), Some("untouched"));
         assert!(actual["written_at"].as_datetime().is_some());
         assert_eq!(actual["driver"]["cache"].as_integer(), Some(9));
+        assert!(actual["storage"].get("client_id").is_none());
         assert_eq!(
             actual["storage"]["refresh_token"].as_str(),
             Some("replacement-refresh")
@@ -916,30 +916,22 @@ driver:
         let original = br#"{"path":"/mnt/demo","storage":{"type":"onedrive","root":"/","endpoint":"https://graph.microsoft.com/v1.0","client_id":"test-client","refresh_token":"original"}}"#;
         std::fs::write(&path, original).expect("write config");
         let repository = ConfigDir::new(directory.path().to_path_buf());
-        for field in [
-            CredentialEdit {
+        let mut update: ConfigUpdate = CredentialUpdate {
+            generation: 1,
+            storage_type: "onedrive",
+            fields: vec![CredentialEdit {
                 path: &["refresh_token"],
                 value: Some(true.into()),
-            },
-            CredentialEdit {
-                path: &["client_id"],
-                value: None,
-            },
-        ] {
-            let mut update: ConfigUpdate = CredentialUpdate {
-                generation: 1,
-                storage_type: "onedrive",
-                fields: vec![field],
-            }
-            .into();
-            update.mount.path = Some("/mnt/new".into());
-
-            assert_eq!(
-                repository.update("demo", update).await,
-                Err(ConfigUpdateError::Failed)
-            );
-            assert_eq!(std::fs::read(&path).expect("read config"), original);
+            }],
         }
+        .into();
+        update.mount.path = Some("/mnt/new".into());
+
+        assert_eq!(
+            repository.update("demo", update).await,
+            Err(ConfigUpdateError::Failed)
+        );
+        assert_eq!(std::fs::read(&path).expect("read config"), original);
     }
 
     #[tokio::test(flavor = "current_thread")]
