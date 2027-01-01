@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>AnyMount OneDrive</title>
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem; }
+      input, select, button { font: inherit; }
+      fieldset, section { margin-block: 1rem; }
+      ul { padding-inline-start: 1.5rem; }
+      li { margin-block: 0.25rem; }
+      #grant-receipts { overflow-wrap: anywhere; }
+      #receipts li { white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><a href="./">Back to the local note editor</a></p>
+      <h1>Connect to OneDrive</h1>
+      <p>Register this single-page app redirect URI in each Microsoft app that you use: <code id="redirect-uri"></code></p>
+      <p id="status" role="status">Loading AnyMount…</p>
+      <form id="connection">
+        <fieldset id="connection-fields" disabled>
+          <legend>Mount settings</legend>
+          <p><label>Mount application (client) ID <input id="mount-client" required /></label></p>
+          <p><label>Access mode
+            <select id="mode">
+              <option value="full">Full OneDrive access</option>
+              <option value="app_folder">Application folder</option>
+              <option value="selected" selected>Selected folder (work or school)</option>
+            </select>
+          </label></p>
+          <p>Use delegated Microsoft Graph permissions: <code>Files.ReadWrite</code> for Full, <code>Files.ReadWrite.AppFolder</code> for Application folder, or <code>Files.SelectedOperations.Selected</code> for Selected. Use separate mount apps for Full and restricted access.</p>
+          <div id="setup-settings">
+            <p>For Selected, obtain admin consent and use a separate setup app with delegated <code>Files.ReadWrite</code> and <code>Sites.FullControl.All</code> to browse, create, and grant access. The mount app signs in separately.</p>
+            <p><label>Setup application (client) ID <input id="setup-client" required /></label></p>
+          </div>
+          <button id="connect" type="submit">Sign in to choose a folder</button>
+        </fieldset>
+      </form>
+      <section id="picker" hidden>
+        <h2>Choose a OneDrive folder</h2>
+        <fieldset id="picker-fields">
+          <legend id="folder-path">OneDrive</legend>
+          <button id="up" type="button">Parent folder</button>
+          <p id="empty-folders">No child folders.</p>
+          <ul id="folders" aria-label="Child folders"></ul>
+          <form id="new-folder">
+            <label>New folder name <input id="folder-name" required /></label>
+            <button type="submit">Create folder</button>
+          </form>
+          <p><label><input id="writable" type="checkbox" /> Allow writes in the selected folder</label></p>
+          <p id="grant-impact">
+            This permission is saved in OneDrive for the mount application.
+            It remains if mount sign-in is canceled or fails, or if you remove
+            the mount. Other mounts for the same application can use it.
+          </p>
+          <button id="grant" type="button" aria-describedby="grant-impact">Grant folder access</button>
+          <button id="cancel" type="button">Cancel folder selection</button>
+        </fieldset>
+      </section>
+      <section id="grant-receipts" aria-labelledby="receipt-heading" hidden>
+        <h2 id="receipt-heading" tabindex="-1">Folder access receipts</h2>
+        <p>Copy and save these receipts before closing this tab. AnyMount does not revoke grants automatically.</p>
+        <p id="receipt-storage-warning" hidden>
+          Receipts could not be saved or restored in this tab. Copy any receipts
+          shown here before leaving this page or continuing to sign-in.
+        </p>
+        <ul id="receipts"></ul>
+        <p>To revoke access, an authorized user can <a href="https://learn.microsoft.com/en-us/graph/api/permission-delete?view=graph-rest-1.0">delete the permission with Microsoft Graph</a>:
+          <code>DELETE /drives/{drive-id}/items/{item-id}/permissions/{permission-id}</code>.
+          This also removes access for other mounts that rely on the same permission.</p>
+      </section>
+      <button id="retry-mount" type="button" hidden>Continue to mount sign-in</button>
+      <section id="listing" hidden>
+        <h2>Mounted OneDrive listing</h2>
+        <p id="empty-entries">This folder is empty.</p>
+        <ul id="entries" aria-label="Mounted folder contents"></ul>
+      </section>
+    </main>
+    <script type="module" src="./onedrive.mjs"></script>
+  </body>
+</html>
