@@ -1,7 +1,7 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, FolderPicker, ReadDirError, Storage, StorageConfig,
-    StorageConnector, StorageKind, StoragePath,
+    ConnectStorageError, CreateFolderPickerError, FolderPicker, ReadDirError,
+    Storage, StorageConfig, StorageConnector, StorageKind, StoragePath,
 };
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
@@ -202,15 +202,16 @@ impl JsFolderPicker {
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
             RedirectSession::new("anymount.folder-picker.redirect", &identity)?;
-        let picker = config
-            .create_folder_picker(identity)
-            .map_err(authorization_error)?
-            .ok_or_else(|| {
-                js_error(
-                    "NotSupportedError",
-                    "storage does not support folder picking",
-                )
-            })?;
+        let picker = config.create_folder_picker(identity).map_err(
+            |error| match error {
+                CreateFolderPickerError::NotSupported => {
+                    js_error("NotSupportedError", &error.to_string())
+                }
+                CreateFolderPickerError::Authorization(error) => {
+                    authorization_error(error)
+                }
+            },
+        )?;
         Ok(Self { picker, redirect })
     }
 

@@ -347,10 +347,8 @@ mod tests {
                 "type": "local", "path": root.path(),
             }))
             .expect("local config");
-        let picker = config
-            .create_folder_picker("local".into())
-            .expect("picker")
-            .expect("supported");
+        let picker =
+            config.create_folder_picker("local".into()).expect("picker");
         let folders = picker.list(None).await.expect("list root");
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].name, "projects");
@@ -411,8 +409,7 @@ mod tests {
         let scoped_picker = selection
             .config
             .create_folder_picker("read-only".into())
-            .expect("scoped picker")
-            .expect("supported");
+            .expect("scoped picker");
         assert!(matches!(
             scoped_picker.create(None, "forbidden").await,
             Err(AuthorizationError::PermissionDenied)
@@ -429,10 +426,8 @@ mod tests {
                 "type": "local", "path": root.path(),
             }))
             .expect("local config");
-        let picker = config
-            .create_folder_picker("local".into())
-            .expect("picker")
-            .expect("supported");
+        let picker =
+            config.create_folder_picker("local".into()).expect("picker");
         for id in [
             "file",
             "../outside",

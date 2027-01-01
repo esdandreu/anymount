@@ -22,10 +22,10 @@ use write_session_browser::WriteSession;
 use write_session_native::WriteSession;
 
 use crate::domain::{
-    AuthorizationError, ConnectStorageError, DirEntry, DirStream, FolderPicker,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
-    StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
-    WriteFileSession,
+    AuthorizationError, ConnectStorageError, CreateFolderPickerError, DirEntry,
+    DirStream, FolderPicker, ReadDirError, ReadFileAtError,
+    StartWriteFileError, Storage, StorageAccess, StorageConfig,
+    StorageConnector, StorageField, StorageKind, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
@@ -95,14 +95,14 @@ impl StorageConfig for LocalStorageConfig {
     fn create_folder_picker(
         self: Box<Self>,
         _identity: String,
-    ) -> Result<Option<Box<dyn FolderPicker>>, AuthorizationError> {
+    ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
         if parse_path(&self.path).is_none() {
-            return Err(AuthorizationError::Setup);
+            return Err(AuthorizationError::Setup.into());
         }
         if let Some(directory) = &self.directory {
             folder_path(directory)?;
         }
-        Ok(Some(self))
+        Ok(self)
     }
 }
 

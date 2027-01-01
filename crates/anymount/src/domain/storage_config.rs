@@ -1,13 +1,15 @@
+mod create_folder_picker_error;
 mod folder_picker;
 mod folder_selection;
 mod storage_folder;
+mod tagged_storage_config;
 
+pub use create_folder_picker_error::CreateFolderPickerError;
 pub use folder_picker::FolderPicker;
 pub use folder_selection::FolderSelection;
 pub use storage_folder::StorageFolder;
 
-use super::{AuthorizationError, ConnectStorageError, StorageConnector};
-use serde::{Serialize, Serializer};
+use super::{ConnectStorageError, StorageConnector};
 
 /// Configures a storage provider.
 ///
@@ -33,37 +35,15 @@ pub trait StorageConfig:
 
     /// Prepares folder selection for the host's stable record identity.
     ///
-    /// Returns `None` when these settings do not support folder selection.
-    ///
     /// # Errors
     ///
-    /// Returns an error when the picker settings are invalid or setup fails.
+    /// Returns [`CreateFolderPickerError::NotSupported`] if these settings do
+    /// not support folder selection, or an authorization error if setup fails.
     fn create_folder_picker(
         self: Box<Self>,
         _identity: String,
-    ) -> Result<Option<Box<dyn FolderPicker>>, AuthorizationError> {
-        Ok(None)
-    }
-}
-
-#[derive(Serialize)]
-struct TaggedStorageConfig<'a> {
-    #[serde(rename = "type")]
-    tag: &'static str,
-    #[serde(flatten)]
-    settings: &'a dyn erased_serde::Serialize,
-}
-
-impl Serialize for dyn StorageConfig {
-    fn serialize<S: Serializer>(
-        &self,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        TaggedStorageConfig {
-            tag: self.kind(),
-            settings: self,
-        }
-        .serialize(serializer)
+    ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
+        Err(CreateFolderPickerError::NotSupported)
     }
 }
 

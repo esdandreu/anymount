@@ -30,6 +30,7 @@ pub use storage::{
     StorageConnector, StoragePath, WriteFileError, WriteFileSession,
 };
 pub use storage_config::{
-    FolderPicker, FolderSelection, StorageConfig, StorageFolder,
+    CreateFolderPickerError, FolderPicker, FolderSelection, StorageConfig,
+    StorageFolder,
 };
 pub use storage_kind::{StorageField, StorageKind};

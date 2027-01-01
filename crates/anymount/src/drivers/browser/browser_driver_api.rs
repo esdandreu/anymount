@@ -532,6 +532,16 @@ mod tests {
                 "SetupError"
             );
         }
+        assert_eq!(
+            error_name(
+                crate::drivers::adapters::JsFolderPicker::new(
+                    &config,
+                    "third".into(),
+                )
+                .expect_err("provider does not support folder picking")
+            ),
+            "NotSupportedError"
+        );
         let connector = JsStorageConnector::new(&config, "third".into())
             .expect("construct discovered connector");
         assert_eq!(
