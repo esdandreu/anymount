@@ -98,12 +98,6 @@ flowchart TD
 
 ## Storages
 
-Local storage supports folder selection within a configured directory. Native
-hosts supply a local path. In the browser, the app first obtains a directory
-handle from the system picker, then uses `JsFolderPicker` to browse or create
-folders within it. Selection returns mount settings rooted at the chosen
-folder. Read-only selections don't allow writes through the mount.
-
 ### OneDrive
 
 Register your application in [Microsoft Entra ID][entra-registrations].

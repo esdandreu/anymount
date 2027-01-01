@@ -4,7 +4,10 @@ use super::{
     Authorization, AuthorizationError, FolderSelection, StorageFolder,
 };
 
-/// Browses a storage provider and prepares a mount rooted at a selected folder.
+/// Prepares storage settings rooted at a selected folder.
+///
+/// The provider handles browsing, creation, and access grants. The application
+/// presents the choices and passes the selected settings to a driver to mount.
 #[async_trait(?Send)]
 pub trait FolderPicker {
     /// Exposes setup sign-in when required by the provider.

@@ -15,7 +15,6 @@ mod write_session_native;
 use file_system_browser::{FileSystem, connect_local};
 #[cfg(not(target_arch = "wasm32"))]
 use file_system_native::{FileSystem, connect_local};
-use local_folder_picker::LocalFolderPicker;
 use parse_path::parse_path;
 #[cfg(target_arch = "wasm32")]
 use write_session_browser::WriteSession;
@@ -103,7 +102,7 @@ impl StorageConfig for LocalStorageConfig {
         if let Some(directory) = &self.directory {
             folder_path(directory)?;
         }
-        Ok(Some(Box::new(LocalFolderPicker::new(*self))))
+        Ok(Some(self))
     }
 }
 

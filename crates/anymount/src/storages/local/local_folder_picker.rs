@@ -8,24 +8,15 @@ use crate::domain::{
 };
 use futures::TryStreamExt;
 
-pub struct LocalFolderPicker {
-    config: LocalStorageConfig,
-}
-
-impl LocalFolderPicker {
-    pub fn new(config: LocalStorageConfig) -> Self {
-        Self { config }
-    }
-
-    async fn storage(&self) -> Result<LocalStorage, AuthorizationError> {
-        self.config
-            .open()
-            .await
-            .map_err(|_| AuthorizationError::Setup)
+impl LocalStorageConfig {
+    async fn open_for_picker(
+        &self,
+    ) -> Result<LocalStorage, AuthorizationError> {
+        self.open().await.map_err(|_| AuthorizationError::Setup)
     }
 
     fn require_writable(&self) -> Result<(), AuthorizationError> {
-        if self.config.read_only {
+        if self.read_only {
             return Err(AuthorizationError::PermissionDenied);
         }
         Ok(())
@@ -48,7 +39,7 @@ fn picker_read_error(error: ReadDirError) -> AuthorizationError {
 }
 
 #[async_trait::async_trait(?Send)]
-impl FolderPicker for LocalFolderPicker {
+impl FolderPicker for LocalStorageConfig {
     async fn list(
         &self,
         parent: Option<&str>,
@@ -57,21 +48,23 @@ impl FolderPicker for LocalFolderPicker {
             .map(folder_path)
             .transpose()?
             .unwrap_or_else(StoragePath::root);
-        let storage = self.storage().await?;
+        let storage = self.open_for_picker().await?;
         let mut entries =
             storage.read_dir(path).await.map_err(picker_read_error)?;
         let mut folders = Vec::new();
         while let Some(entry) =
             entries.try_next().await.map_err(picker_read_error)?
         {
-            if entry.is_dir() {
-                let name = entry.file_name();
-                if folder_component(&name) {
-                    folders.push(StorageFolder {
-                        id: join_folder(parent, &name),
-                        name,
-                    });
-                }
+            if !entry.is_dir() {
+                continue;
+            }
+
+            let name = entry.file_name();
+            if folder_component(&name) {
+                folders.push(StorageFolder {
+                    id: join_folder(parent, &name),
+                    name,
+                });
             }
         }
         Ok(folders)
@@ -88,7 +81,7 @@ impl FolderPicker for LocalFolderPicker {
         }
         let id = join_folder(parent, name);
         let path = folder_path(&id)?;
-        self.storage()
+        self.open_for_picker()
             .await?
             .file_system
             .create_directory(path)
@@ -108,7 +101,7 @@ impl FolderPicker for LocalFolderPicker {
             self.require_writable()?;
         }
         let path = folder_path(folder_id)?;
-        let storage = self.storage().await?;
+        let storage = self.open_for_picker().await?;
         drop(storage.read_dir(path).await.map_err(picker_read_error)?);
         if writable
             && let Some(access) = storage.access()
@@ -119,7 +112,7 @@ impl FolderPicker for LocalFolderPicker {
         {
             return Err(AuthorizationError::PermissionDenied);
         }
-        let mut config = self.config.clone();
+        let mut config = self.clone();
         config.directory =
             Some(join_folder(config.directory.as_deref(), folder_id));
         config.read_only = !writable;
