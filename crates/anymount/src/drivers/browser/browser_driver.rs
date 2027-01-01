@@ -182,7 +182,7 @@ impl Driver for BrowserDriver {
         &self,
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let storage = mount.runtime()?.connect().await?;
+        let storage = mount.connect_storage().await?;
         let mount = BrowserMount::new(
             mount.name.clone(),
             mount.path.clone(),

@@ -377,8 +377,8 @@ mod tests {
             read_only: true,
             storage: selection.config,
         };
-        let runtime = mount.runtime().expect("selected folder runtime");
-        let storage = runtime.connect().await.expect("open selected folder");
+        let storage =
+            mount.connect_storage().await.expect("open selected folder");
         let path = StoragePath::try_from(PathBuf::from("note.txt"))
             .expect("file path");
         let mut contents = Vec::new();

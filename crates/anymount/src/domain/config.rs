@@ -1,6 +1,6 @@
 use super::{
     AccessMode, ConnectStorageError, CreateFolderPickerError, DriverConfig,
-    FolderPicker, MountRuntime, StorageConfig,
+    FolderPicker, Storage, StorageConfig,
 };
 use std::path::PathBuf;
 
@@ -18,17 +18,17 @@ pub struct MountConfig {
 }
 
 impl MountConfig {
-    /// Prepares a provider connection and applies this mount's policy.
+    /// Opens storage and applies this mount's access policy.
     ///
     /// # Errors
     ///
-    /// Returns an error if the provider settings cannot create a connector.
-    pub fn runtime(&self) -> Result<MountRuntime, ConnectStorageError> {
+    /// Returns an error if the provider cannot create a connector or open storage.
+    pub async fn connect_storage(
+        &self,
+    ) -> Result<Box<dyn Storage>, ConnectStorageError> {
         let connector = self.storage.create_connector(self.name.clone())?;
-        Ok(MountRuntime::new(
-            connector,
-            AccessMode::new(self.read_only),
-        ))
+        let storage = connector.connect().await?;
+        Ok(storage.restrict_access(AccessMode::new(self.read_only)))
     }
 
     /// Prepares a folder picker restricted by this mount's policy.

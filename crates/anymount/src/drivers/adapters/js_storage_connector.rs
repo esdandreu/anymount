@@ -1,7 +1,7 @@
 use crate::domain::{
     AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CreateFolderPickerError, FolderPicker,
-    FolderSelection, MountRuntime, ReadDirError, Storage, StorageConfig,
+    FolderSelection, ReadDirError, Storage, StorageConfig, StorageConnector,
     StorageKind, StoragePath,
 };
 use futures::StreamExt;
@@ -16,7 +16,8 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 /// Configures workspace storage and handles redirect sign-in for JavaScript.
 #[wasm_bindgen]
 pub struct JsStorageConnector {
-    runtime: MountRuntime,
+    connector: Box<dyn StorageConnector>,
+    mode: AccessMode,
     redirect: RedirectSession,
 }
 
@@ -77,7 +78,8 @@ impl JsStorageConnector {
             .create_connector(identity)
             .map_err(connector_setup_error)?;
         Ok(Self {
-            runtime: MountRuntime::new(connector, AccessMode::new(read_only)),
+            connector,
+            mode: AccessMode::new(read_only),
             redirect,
         })
     }
@@ -125,11 +127,11 @@ impl JsStorageConnector {
         redirect_uri: &str,
     ) -> Result<String, JsValue> {
         let authorization = self
-            .runtime
+            .connector
             .authorization()
             .ok_or_else(unsupported_redirect)?;
         self.redirect
-            .begin(authorization, redirect_uri, self.runtime.access_mode())
+            .begin(authorization, redirect_uri, self.mode)
             .await
     }
 
@@ -141,12 +143,10 @@ impl JsStorageConnector {
     #[wasm_bindgen(js_name = completeRedirect)]
     pub async fn complete_redirect(&self) -> Result<(), JsValue> {
         let authorization = self
-            .runtime
+            .connector
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect
-            .complete(authorization, self.runtime.access_mode())
-            .await
+        self.redirect.complete(authorization, self.mode).await
     }
 }
 
@@ -157,25 +157,28 @@ impl JsStorageConnector {
     ///
     /// Returns an error if sign-in or input is required, or connection fails.
     pub async fn connect(&self) -> Result<Box<dyn Storage>, JsValue> {
-        self.runtime.connect().await.map_err(|error| match error {
-            ConnectStorageError::NotAuthenticated { .. } => {
-                authorization_error(AuthorizationError::SignInRequired)
-            }
-            ConnectStorageError::Failed { .. } => {
-                js_error("StorageConnectionError", &error.to_string())
-            }
-            ConnectStorageError::MissingInput { .. } => {
-                js_error("SetupError", &error.to_string())
-            }
-        })
+        self.connector
+            .connect()
+            .await
+            .map(|storage| storage.restrict_access(self.mode))
+            .map_err(|error| match error {
+                ConnectStorageError::NotAuthenticated { .. } => {
+                    authorization_error(AuthorizationError::SignInRequired)
+                }
+                ConnectStorageError::Failed { .. } => {
+                    js_error("StorageConnectionError", &error.to_string())
+                }
+                ConnectStorageError::MissingInput { .. } => {
+                    js_error("SetupError", &error.to_string())
+                }
+            })
     }
 
     #[cfg(test)]
-    pub fn from_test_connector(
-        connector: Box<dyn crate::domain::StorageConnector>,
-    ) -> Self {
+    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
         Self {
-            runtime: MountRuntime::new(connector, AccessMode::ReadWrite),
+            connector,
+            mode: AccessMode::ReadWrite,
             redirect: RedirectSession::with_storage_key(JsValue::UNDEFINED),
         }
     }
