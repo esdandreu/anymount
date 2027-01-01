@@ -2,7 +2,7 @@
 mod file_system_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_system_native;
-mod local_folder_picker;
+mod folder_picker;
 #[cfg(target_arch = "wasm32")]
 mod open_directory_handle;
 mod parse_path;
