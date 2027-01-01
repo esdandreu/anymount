@@ -43,19 +43,19 @@ pub trait StorageConfig:
 
 dyn_clone::clone_trait_object!(StorageConfig);
 
+#[derive(Serialize)]
+struct StorageConfigSerializer<'a> {
+    r#type: &'static str,
+    #[serde(flatten)]
+    settings: &'a dyn erased_serde::Serialize,
+}
+
 impl Serialize for dyn StorageConfig {
     fn serialize<S: Serializer>(
         &self,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Tagged<'a> {
-            r#type: &'static str,
-            #[serde(flatten)]
-            settings: &'a dyn erased_serde::Serialize,
-        }
-
-        Tagged {
+        StorageConfigSerializer {
             r#type: self.kind(),
             settings: self,
         }
