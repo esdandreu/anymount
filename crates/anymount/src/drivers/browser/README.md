@@ -29,14 +29,8 @@ kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
 
 Call `new JsStorageConnector(configJson, identity)` with tagged storage JSON
-and a stable configuration identity. For OneDrive, `client_id` in the config
-overrides all defaults. Otherwise, the connector uses the linked Rust
-application's `DefaultOneDriveClientId` registration, then
-`ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID` if set when building the Rust library.
-The OneDrive `client_id` field is `required` in `storageKinds()` when no usable
-default is available. If no usable ID is supplied or inherited, the connector
-raises `SetupError`.
-Pass the connector to `await driver.mount_workspace(name, path, connector)`.
+and a stable configuration identity. Pass the connector to
+`await driver.mount_workspace(name, path, connector)`.
 The driver opens it before registering the workspace.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
@@ -50,9 +44,9 @@ or replacement. If callback cleanup fails, start sign-in again. The grant
 remains in memory, so reloading after completion can require sign-in again.
 Start a fresh connector before signing in again after its credentials change.
 
-For new local storage, pick a parent directory from a user gesture and call
-`await save_directory_handle({ parentHandle, childName })`. Use the returned
-source as `path` in the `local` storage config. To rebind, call
+To bind a browser directory, pick a parent directory from a user gesture and
+call `await save_directory_handle({ parentHandle, childName })`. Use the
+returned source in the advertised `directory` field. To rebind, call
 `await save_directory_handle({ parentHandle, source })` with the existing source.
 
 After a reload, recreate the connector with the same config and call
@@ -60,7 +54,5 @@ After a reload, recreate the connector with the same config and call
 saved, it returns `SetupError`. If it returns `false`, call
 `await driver.connect_workspace(name, true)` from a user gesture to reconnect.
 
-For OneDrive, register the exact same-origin redirect URI as a Microsoft
-single-page application (SPA) redirect. The token, Graph, and download endpoints
-must allow the browser requests under CORS. Partial downloads must expose
-`Content-Range`.
+Storage endpoints must allow browser requests from the application's origin
+under CORS and expose any response headers the connector needs.

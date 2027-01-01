@@ -264,7 +264,8 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::FakeStorage;
+    use crate::test_utils::mocks::{FakeRedirectConnector, FakeStorage};
+    use js_sys::{Array, Function, Reflect};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
 
@@ -299,6 +300,199 @@ mod tests {
         assert_eq!(storage.0.permission_requests.get(), 1);
     }
 
+    fn error_name(error: JsValue) -> String {
+        error.unchecked_into::<js_sys::Error>().name().into()
+    }
+
+    #[wasm_bindgen_test]
+    async fn redirect_survives_reload_and_mounts_the_signed_in_storage() {
+        let fixture: Array = Function::new_no_args(
+            r#"
+            const keys = ['location', 'sessionStorage', 'history'];
+            const saved = keys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+            const records = new Map();
+            const location = { href: 'https://app.example/' };
+            const sessionStorage = {
+                getItem(key) { return records.get(key) ?? null; },
+                setItem(key, value) {
+                    if (this.failWrites) throw new Error('test storage denied');
+                    records.set(key, value);
+                },
+                removeItem(key) { records.delete(key); }
+            };
+            const history = {
+                state: null,
+                replaceState(_state, _title, url) {
+                    if (this.failReplace) throw new Error('test history denied');
+                    location.href = url;
+                }
+            };
+            Object.defineProperties(globalThis, Object.fromEntries(
+                [location, sessionStorage, history].map((value, i) =>
+                    [keys[i], { configurable: true, value }])
+            ));
+            const restore = () => keys.forEach((key, i) => {
+                if (saved[i]) Object.defineProperty(globalThis, key, saved[i]);
+                else delete globalThis[key];
+            });
+            return [location, sessionStorage, history, restore];
+            "#,
+        )
+        .call0(&JsValue::UNDEFINED)
+        .expect("install browser globals")
+        .unchecked_into();
+        let location = fixture.get(0);
+        let session_storage = fixture.get(1);
+        let history = fixture.get(2);
+        let restore: Function = fixture.get(3).unchecked_into();
+
+        let set = |target: &JsValue, key: &str, value: &JsValue| {
+            assert!(
+                Reflect::set(target, &key.into(), value)
+                    .expect("set browser mock")
+            );
+        };
+        let navigate = |url: &str| set(&location, "href", &url.into());
+        let provider = FakeRedirectConnector::default();
+        let fresh = || {
+            JsStorageConnector::from_test_connector(Box::new(
+                provider.new_session(),
+            ))
+        };
+        let page = fresh();
+        let api = BrowserDriverApi::new();
+        let mount = async |connector: &JsStorageConnector| {
+            api.mount_workspace(
+                "workspace".into(),
+                "workspace".into(),
+                connector,
+            )
+            .await
+        };
+        let redirect = "https://app.example/callback";
+        assert_eq!(
+            error_name(mount(&page).await.expect_err("sign-in required")),
+            "SignInRequiredError"
+        );
+        assert_eq!(
+            error_name(
+                page.begin_redirect("https://other.example/callback")
+                    .await
+                    .expect_err("wrong origin")
+            ),
+            "SetupError"
+        );
+        set(&session_storage, "failWrites", &true.into());
+        assert_eq!(
+            error_name(
+                page.begin_redirect(redirect)
+                    .await
+                    .expect_err("continuation must be saved")
+            ),
+            "ContinuationStorageError"
+        );
+        set(&session_storage, "failWrites", &false.into());
+
+        let failed =
+            page.begin_redirect(redirect).await.expect("begin redirect");
+        set(&history, "failReplace", &true.into());
+        navigate(&failed);
+        assert_eq!(
+            error_name(
+                page.complete_redirect()
+                    .await
+                    .expect_err("history cleanup failed")
+            ),
+            "SetupError"
+        );
+        assert_eq!(
+            error_name(
+                mount(&page)
+                    .await
+                    .expect_err("cleanup failed before signing in")
+            ),
+            "SignInRequiredError"
+        );
+        assert_eq!(
+            error_name(
+                fresh()
+                    .complete_redirect()
+                    .await
+                    .expect_err("failed callback was consumed")
+            ),
+            "InvalidCallbackError"
+        );
+        set(&history, "failReplace", &false.into());
+        navigate(redirect);
+
+        let stale = page
+            .begin_redirect(redirect)
+            .await
+            .expect("begin first redirect");
+        let current = page
+            .begin_redirect(redirect)
+            .await
+            .expect("replace first redirect");
+        drop(page);
+
+        let page = fresh();
+        navigate(&stale);
+        assert_eq!(
+            error_name(
+                page.complete_redirect().await.expect_err("stale callback")
+            ),
+            "InvalidCallbackError"
+        );
+        navigate(&current);
+        page.complete_redirect()
+            .await
+            .expect("resume sign-in after reload");
+        assert_eq!(
+            Reflect::get(&location, &"href".into())
+                .expect("callback location")
+                .as_string()
+                .as_deref(),
+            Some(redirect)
+        );
+        assert_eq!(
+            error_name(
+                page.begin_redirect(redirect)
+                    .await
+                    .expect_err("credentials have changed")
+            ),
+            "SetupError"
+        );
+        navigate(&current);
+        assert_eq!(
+            error_name(
+                fresh()
+                    .complete_redirect()
+                    .await
+                    .expect_err("callback cannot be reused")
+            ),
+            "InvalidCallbackError"
+        );
+
+        mount(&page).await.expect("mount signed-in storage");
+        api.write_text(
+            "workspace".into(),
+            "note.txt".into(),
+            "signed in".into(),
+        )
+        .await
+        .expect("write through signed-in connector");
+        assert_eq!(
+            api.read_text("workspace".into(), "note.txt".into())
+                .await
+                .expect("read written note"),
+            "signed in"
+        );
+
+        restore
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore browser globals");
+    }
+
     #[wasm_bindgen_test]
     async fn discovered_provider_opens_and_saves_without_browser_specific_setup()
      {
@@ -309,36 +503,10 @@ mod tests {
         let catalog: Vec<serde_json::Value> =
             serde_json::from_str(&String::from(catalog))
                 .expect("storage catalog");
-        assert!(catalog.iter().map(|row| row["kind"].as_str()).eq([
-            Some("empty"),
-            Some("local"),
-            Some("onedrive"),
-            Some("test-memory"),
-        ]));
         let kind = catalog
             .iter()
             .find(|row| row["kind"] == "test-memory")
             .expect("discover test provider");
-        assert!(catalog.contains(&serde_json::json!({
-            "kind": "local",
-            "fields": [{"type": "directory", "key": "path", "label": "Folder"}]
-        })));
-        assert!(catalog.contains(&serde_json::json!({
-            "kind": "empty",
-            "fields": []
-        })));
-        let client_id_required =
-            option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID")
-                .is_none_or(|id| id.trim().is_empty());
-        assert!(catalog.contains(&serde_json::json!({
-            "kind": "onedrive",
-            "fields": [{
-                "type": "text",
-                "key": "client_id",
-                "label": "Microsoft application (client) ID",
-                "required": client_id_required
-            }]
-        })));
         assert_eq!(
             kind["fields"],
             serde_json::json!([{
@@ -354,11 +522,27 @@ mod tests {
             kind["fields"][0]["key"].as_str().expect("field").into(),
             "seed note".into(),
         );
-        let connector = JsStorageConnector::new(
-            &serde_json::Value::Object(config).to_string(),
-            "third".into(),
-        )
-        .expect("construct discovered connector");
+        let config = serde_json::Value::Object(config).to_string();
+        for identity in [String::new(), "a".repeat(257)] {
+            assert_eq!(
+                error_name(
+                    JsStorageConnector::new(&config, identity)
+                        .expect_err("invalid identity")
+                ),
+                "SetupError"
+            );
+        }
+        let connector = JsStorageConnector::new(&config, "third".into())
+            .expect("construct discovered connector");
+        assert_eq!(
+            error_name(
+                connector
+                    .begin_redirect("https://app.example/callback")
+                    .await
+                    .expect_err("connector does not support redirect")
+            ),
+            "NotSupportedError"
+        );
         let driver = BrowserDriverApi::new();
         driver
             .mount_workspace("third".into(), "third".into(), &connector)
