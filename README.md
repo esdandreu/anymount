@@ -4,8 +4,7 @@
 
 _Mount anything anywhere_
 
-Mount cloud storage as local filesystems using platform-native APIs. Today,
-storage providers offer both the storage service and the client software used to
+Today, storage providers offer both the storage service and the client software used to
 access it. Storage providers have no incentive to build client software that
 compresses on device in order to reduce transfer and storage costs. They are not
 motivated either to include first-class end-to-end encryption features. The
