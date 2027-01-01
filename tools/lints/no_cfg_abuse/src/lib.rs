@@ -14,7 +14,10 @@ use std::path::Path;
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Item, ItemUse, Meta, Token, punctuated::Punctuated};
+use syn::{
+    Attribute, Item, ItemUse, Meta, Token, UseTree, Visibility,
+    punctuated::Punctuated,
+};
 
 dylint_linting::dylint_library!();
 
@@ -22,6 +25,8 @@ rustc_lint_defs::declare_lint!(pub NO_CFG_ABUSE, Deny, "conditional compilation 
 rustc_lint_defs::declare_lint_pass!(NoCfgAbuse => [NO_CFG_ABUSE]);
 
 const DRIVERS_ROOT: &str = "crates/anymount/src/drivers.rs";
+const MOCKS_ROOT: &str = "crates/anymount/src/test_utils/mocks/mod.rs";
+const BROWSER_HANDLE_MOCK: &str = "fake_browser_directory_handle";
 
 #[unsafe(no_mangle)]
 pub fn register_lints(
@@ -96,7 +101,8 @@ fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
     let path = path.to_string_lossy().replace('\\', "/");
     let selects_platform: Option<fn(&Meta) -> bool> = match path.as_str() {
         "crates/anymount/src/lib.rs"
-        | "crates/anymount/src/test_utils/mod.rs" => Some(is_wasm),
+        | "crates/anymount/src/test_utils/mod.rs"
+        | MOCKS_ROOT => Some(is_wasm),
         "crates/anymount/src/storages/local.rs"
         | "crates/anymount/src/storages/onedrive/oauth_runtime.rs" => {
             Some(|meta| is_wasm(meta) || is_not_wasm(meta))
@@ -107,10 +113,21 @@ fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
         _ => None,
     };
     if let Some(selects_platform) = selects_platform {
+        let in_mocks = path == MOCKS_ROOT;
         for item in &mut syntax.items {
             let attrs = match item {
-                Item::Mod(module) if module.content.is_none() => &mut module.attrs,
-                Item::Use(import) => &mut import.attrs,
+                Item::Mod(module)
+                    if module.content.is_none()
+                        && (!in_mocks
+                            || module.ident == BROWSER_HANDLE_MOCK) =>
+                {
+                    &mut module.attrs
+                }
+                Item::Use(import)
+                    if !in_mocks || is_browser_handle_export(import) =>
+                {
+                    &mut import.attrs
+                }
                 _ => continue,
             };
             attrs.retain(|attr| {
@@ -123,6 +140,15 @@ fn check_source(path: &Path, source: &str) -> syn::Result<usize> {
     let mut checker = Checker { path: &path, count: 0 };
     checker.visit_file(&syntax);
     Ok(checker.count)
+}
+
+fn is_browser_handle_export(import: &ItemUse) -> bool {
+    import.leading_colon.is_none()
+        && matches!(import.vis, Visibility::Public(_))
+        && matches!(&import.tree, UseTree::Path(path)
+            if path.ident == BROWSER_HANDLE_MOCK
+                && matches!(path.tree.as_ref(), UseTree::Name(name)
+                    if name.ident == "FakeBrowserDirectoryHandle"))
 }
 
 struct Checker<'a> {
@@ -170,9 +196,8 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
         }
         return match path {
             "crates/anymount/src/lib.rs"
-            | "crates/anymount/src/config_repositories.rs" => is_not_wasm(&predicate),
-            "crates/anymount/src/test_utils/mocks/mod.rs" => {
-                is_wasm(&predicate) || is_not_wasm(&predicate)
+            | "crates/anymount/src/config_repositories.rs" => {
+                is_not_wasm(&predicate)
             }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
             "crates/anymount/src/storages/onedrive.rs"
@@ -300,17 +325,41 @@ fn native_write_permissions_allow_only_filesystem_platform_selection() {
 }
 
 #[test]
-fn local_storage_and_shared_mocks_allow_only_wasm_selection() {
+fn local_storage_can_select_wasm_or_native_modules() {
     let source = r#"
         #[cfg(target_arch = "wasm32")] mod browser;
         #[cfg(not(target_arch = "wasm32"))] mod native;
         #[cfg(unix)] mod unix;
     "#;
-    for file in [
-        "crates/anymount/src/storages/local.rs",
-        "crates/anymount/src/test_utils/mocks/mod.rs",
+    let path = Path::new("crates/anymount/src/storages/local.rs");
+    assert_eq!(check_source(path, source).unwrap(), 1);
+}
+
+#[test]
+fn shared_mocks_allow_wasm_gates_only_for_the_browser_directory_handle() {
+    let path = Path::new(MOCKS_ROOT);
+    let allowed = r#"
+        #[cfg(target_arch = "wasm32")] mod fake_browser_directory_handle;
+        #[cfg(target_arch = "wasm32")]
+        pub use fake_browser_directory_handle::FakeBrowserDirectoryHandle;
+    "#;
+    assert_eq!(check_source(path, allowed).unwrap(), 0);
+
+    for item in [
+        "mod fake_redirect_connector;",
+        "pub use fake_redirect_connector::FakeRedirectConnector;",
+        "mod fake_browser_directory_handle {}",
+        "pub use fake_browser_directory_handle::{FakeBrowserDirectoryHandle, Other};",
+        "pub use other::FakeBrowserDirectoryHandle;",
     ] {
-        assert_eq!(check_source(Path::new(file), source).unwrap(), 1);
+        let source = format!(r#"#[cfg(target_arch = "wasm32")] {item}"#);
+        assert_eq!(check_source(path, &source).unwrap(), 1, "{item}");
+    }
+    for source in [
+        r#"#[cfg(not(target_arch = "wasm32"))] mod fake_browser_directory_handle;"#,
+        r#"mod nested { #[cfg(target_arch = "wasm32")] mod fake_browser_directory_handle; }"#,
+    ] {
+        assert_eq!(check_source(path, source).unwrap(), 1, "{source}");
     }
 }
 
