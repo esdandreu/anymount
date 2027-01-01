@@ -175,24 +175,16 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
                 is_wasm(&predicate) || is_not_wasm(&predicate)
             }
             "crates/anymount/tests/browser_registry.rs" => is_wasm(&predicate),
+            "crates/anymount/src/mount.rs" => {
+                is_platform_test(&predicate, is_wasm)
+            }
             "crates/anymount/src/storages/onedrive.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_folder_picker.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_storage.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_connector.rs"
             | "crates/anymount/src/storages/onedrive/one_drive_connector/device_authorization.rs"
-            | "crates/anymount/src/storages/onedrive/one_drive_connector/redirect_authorization.rs" =>
-            {
-                let Meta::List(list) = &predicate else {
-                    return false;
-                };
-                list.path.is_ident("all")
-                    && Punctuated::<Meta, Token![,]>::parse_terminated
-                        .parse2(list.tokens.clone())
-                        .is_ok_and(|args| {
-                            args.len() == 2
-                                && matches!(&args[0], Meta::Path(p) if p.is_ident("test"))
-                                && is_not_wasm(&args[1])
-                        })
+            | "crates/anymount/src/storages/onedrive/one_drive_connector/redirect_authorization.rs" => {
+                is_platform_test(&predicate, is_not_wasm)
             }
             DRIVERS_ROOT => {
                 has_value(&predicate, "target_os", "windows")
@@ -247,6 +239,20 @@ fn allowed_attribute(path: &str, meta: &Meta) -> bool {
             });
     }
     true
+}
+
+fn is_platform_test(predicate: &Meta, platform: fn(&Meta) -> bool) -> bool {
+    let Meta::List(list) = predicate else {
+        return false;
+    };
+    list.path.is_ident("all")
+        && Punctuated::<Meta, Token![,]>::parse_terminated
+            .parse2(list.tokens.clone())
+            .is_ok_and(|args| {
+                args.len() == 2
+                    && matches!(&args[0], Meta::Path(p) if p.is_ident("test"))
+                    && platform(&args[1])
+            })
 }
 
 fn has_value(meta: &Meta, key: &str, expected: &str) -> bool {
@@ -352,6 +358,26 @@ fn allows_platform_selection_in_oauth_runtime_and_native_provider_tests() {
     assert_eq!(check_source(runtime, source).unwrap(), 1);
     for provider in providers {
         assert_eq!(check_source(Path::new(provider), source).unwrap(), 2);
+    }
+}
+
+#[test]
+fn browser_mount_cfg_requires_test_and_wasm() {
+    let path = Path::new("crates/anymount/src/mount.rs");
+    assert_eq!(
+        check_source(
+            path,
+            r#"#[cfg(all(test, target_arch = "wasm32"))] mod browser_tests {}"#
+        )
+        .unwrap(),
+        0
+    );
+    for guard in [
+        r#"target_arch = "wasm32""#,
+        r#"all(test, not(target_arch = "wasm32"))"#,
+    ] {
+        let source = format!("#[cfg({guard})] mod browser_tests {{}}");
+        assert_eq!(check_source(path, &source).unwrap(), 1, "{guard}");
     }
 }
 

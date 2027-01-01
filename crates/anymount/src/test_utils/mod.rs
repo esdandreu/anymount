@@ -1,5 +1,3 @@
-#[cfg(target_arch = "wasm32")]
-mod browser_storage;
 mod create_sparse_file;
 #[cfg(target_arch = "wasm32")]
 mod mock_directory_handle_store;
