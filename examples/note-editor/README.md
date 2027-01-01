@@ -25,6 +25,23 @@ for a workspace overrides the default.
 Register `http://localhost:4173/` as a single-page application redirect URI
 in the app registration you use.
 
+Follow **Try the OneDrive folder picker** to try all three access modes. Enter
+the mount application's client ID and register the displayed callback URL as a
+single-page application redirect URI. In Selected mode, sign in with the setup
+app, browse or create a folder, and approve the grant. Copy the receipt, then
+click **Continue to mount sign-in**. Use the same button to retry sign-in
+without granting access again. This demo lists the mounted folder; it does not
+edit the note.
+
+The grant stays in OneDrive if mount sign-in fails or is canceled, or if you
+remove the mount. Each receipt contains the drive, item, permission, and
+mount client IDs and the granted role, not tokens. Receipts stay in the same
+tab across sign-in attempts, but save copies before closing the tab. AnyMount
+does not revoke grants automatically because other mounts can use them. To
+revoke access, an authorized user can use the receipt with
+[Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/permission-delete?view=graph-rest-1.0):
+`DELETE /drives/{drive-id}/items/{item-id}/permissions/{permission-id}`.
+
 Use **Active workspace** to switch between notes. Click **Reconnect workspace**
 if the browser needs permission again. To replace the parent of the active local
 workspace, including when its saved handle is missing, click **Rebind existing

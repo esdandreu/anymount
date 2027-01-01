@@ -109,6 +109,36 @@ must register their exact redirect URI as a single-page application redirect.
 Set `storage.client_id` to override the default or when no default is available.
 Blank IDs are invalid. Changing the effective ID requires a fresh sign-in.
 
+Set `storage.access.mode` to `full` (the default), `app_folder`, or `selected`.
+`full` requests read/write access to the user's files. `app_folder` uses only
+the application's special folder. `selected` uses one granted work or school
+folder. `storage.root` is relative to the chosen mode's root; changing it does
+not change permissions.
+
+For `selected`, register a runtime app with the delegated
+`Files.SelectedOperations.Selected` permission and obtain admin consent. Use a
+separate setup app with delegated `Files.ReadWrite` to browse or create folders
+and `Sites.FullControl.All` to grant access. An authorized user must sign in to
+that app. The picker uses a temporary setup token; the mount signs in separately.
+Use distinct runtime registrations for Full and restricted modes: Microsoft
+refresh tokens can request other permissions already consented to for the same
+app. Selected grants apply to the app registration, not to an individual mount.
+They remain in OneDrive if mount sign-in fails or is canceled, or if a mount is
+removed. AnyMount does not revoke them automatically: other mounts may rely on
+the same permission.
+
+Use `StorageConfig::create_folder_picker` in Rust or `new JsFolderPicker` in
+JavaScript with tagged storage settings. For OneDrive setup, set `access.mode`
+to `selected` and pass the setup registration as `setup_client_id`. The app can
+browse and create folders using opaque IDs. Selecting a folder returns mount
+settings without setup credentials. In JavaScript, `select` returns JSON with
+`config` and `permission_id`. Save that ID with the drive and item IDs from the
+mount settings before starting mount sign-in. An authorized user can revoke
+access with [Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/permission-delete?view=graph-rest-1.0):
+`DELETE /drives/{drive-id}/items/{item-id}/permissions/{permission-id}`. The
+[Note Editor example](examples/note-editor/README.md) shows and saves receipts
+in the current tab.
+
 [entra-registrations]: https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM
 
 ## Notable dependencies

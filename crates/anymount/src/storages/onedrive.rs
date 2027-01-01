@@ -3,6 +3,7 @@
 mod grant_binding;
 mod oauth_runtime;
 mod one_drive_connector;
+mod one_drive_folder_picker;
 mod one_drive_storage;
 mod one_drive_write_session;
 
@@ -11,26 +12,49 @@ pub use one_drive_storage::OneDriveStorage;
 use crate::{
     DefaultOneDriveClientId,
     domain::{
-        AuthorizationError, ConnectStorageError, StorageConfig,
+        AuthorizationError, ConnectStorageError, FolderPicker, StorageConfig,
         StorageConnector, StorageField, StorageKind,
     },
 };
-use grant_binding::GrantBinding;
+use grant_binding::{
+    FILES_READ_WRITE, GrantBinding, GrantScope, OneDriveAccess,
+};
 use oauth_runtime::OAuthRuntime;
 use one_drive_connector::{OneDriveConnector, RequestCredential};
+use one_drive_folder_picker::OneDriveFolderPicker;
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf};
 
 const DEFAULT_TOKEN_EXPIRY_BUFFER_SECS: u64 = 60;
 const COMPILED_CLIENT_ID: Option<&str> =
     option_env!("ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID");
+const GRAPH_ENDPOINT: &str = "https://graph.microsoft.com/v1.0";
+
+fn valid_item_id(value: &str) -> bool {
+    !value.trim().is_empty() && !matches!(value, "." | "..")
+}
+
+fn drive_item_url(
+    endpoint: &str,
+    drive_id: &str,
+    item_id: &str,
+    suffix: &str,
+) -> String {
+    format!(
+        "{endpoint}/drives/{}/items/{}{suffix}",
+        urlencoding::encode(drive_id),
+        urlencoding::encode(item_id),
+    )
+}
 
 /// Encodes OneDrive credentials directly in the host's local configuration.
 ///
 /// An explicit `client_id` overrides any application or build-time default.
 /// Access tokens are opaque. Unknown expiry and absent refresh tokens are valid.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct OneDriveConfig {
+    #[serde(default)]
+    pub access: OneDriveAccess,
     #[serde(default)]
     pub root: PathBuf,
     #[serde(default = "default_endpoint")]
@@ -39,6 +63,8 @@ struct OneDriveConfig {
     pub refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    #[serde(skip_serializing)]
+    pub setup_client_id: Option<String>,
     pub token_expiry_buffer_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
@@ -50,7 +76,7 @@ struct OneDriveConfig {
     pub credential_generation: u64,
 }
 fn default_endpoint() -> String {
-    "https://graph.microsoft.com/v1.0".into()
+    GRAPH_ENDPOINT.into()
 }
 fn is_zero(value: &u64) -> bool {
     *value == 0
@@ -80,34 +106,50 @@ impl OneDriveConfig {
         }]),
     );
 
-    fn resolve_binding(
+    fn resolve_client_id(
         &self,
         compiled_default: Option<&'static str>,
-    ) -> Result<GrantBinding, ConnectStorageError> {
-        let endpoint = self.endpoint.trim_end_matches('/');
-        if !matches!(
-            endpoint,
-            "https://graph.microsoft.com/v1.0"
-                | "https://graph.microsoft.com/beta"
-        ) {
-            return Err(connect_error(AuthorizationError::Setup));
-        }
-        let client_id = resolve_client_id(
+    ) -> Result<&str, &'static str> {
+        resolve_client_id(
             self.client_id.as_deref(),
             inventory::iter::<DefaultOneDriveClientId>,
             compiled_default,
         )
-        .map_err(|message| ConnectStorageError::Failed {
-            kind: Self::KIND.kind(),
-            message: message.into(),
-        })?;
-        Ok(GrantBinding {
-            provider: Self::KIND.kind().into(),
-            client_id: client_id.into(),
-            authority: "https://login.microsoftonline.com/common/oauth2/v2.0"
-                .into(),
-            resource: endpoint.into(),
-        })
+    }
+
+    fn validate_endpoint(&self) -> Result<(), AuthorizationError> {
+        match self.endpoint.trim_end_matches('/') {
+            GRAPH_ENDPOINT | "https://graph.microsoft.com/beta" => Ok(()),
+            _ => Err(AuthorizationError::Setup),
+        }
+    }
+
+    fn resolve_binding(
+        &self,
+        compiled_default: Option<&'static str>,
+    ) -> Result<GrantBinding, ConnectStorageError> {
+        self.validate_endpoint().map_err(connect_error)?;
+        let client_id =
+            self.resolve_client_id(compiled_default)
+                .map_err(|message| ConnectStorageError::Failed {
+                    kind: Self::KIND.kind(),
+                    message: message.into(),
+                })?;
+        let scope = match &self.access {
+            OneDriveAccess::Full => GrantScope::Full,
+            OneDriveAccess::AppFolder => GrantScope::AppFolder,
+            OneDriveAccess::Selected { drive_id, item_id } => {
+                if !valid_item_id(drive_id) || !valid_item_id(item_id) {
+                    return Err(connect_error(AuthorizationError::Setup));
+                }
+                GrantScope::Selected
+            }
+        };
+        Ok(GrantBinding::new(
+            client_id,
+            self.endpoint.trim_end_matches('/'),
+            scope,
+        ))
     }
 }
 
@@ -173,6 +215,20 @@ impl StorageConfig for OneDriveConfig {
             runtime,
         )))
     }
+
+    fn create_folder_picker(
+        self: Box<Self>,
+        identity: String,
+    ) -> Result<Option<Box<dyn FolderPicker>>, AuthorizationError> {
+        if !matches!(self.access, OneDriveAccess::Selected { .. }) {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(OneDriveFolderPicker::new(
+            *self,
+            identity,
+            COMPILED_CLIENT_ID,
+        )?)))
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -186,8 +242,8 @@ mod tests {
         test_utils::{FakeOAuthRuntime, config, connector, with_runtime},
     };
     use crate::domain::{
-        ConnectStorageError, StorageConfig, StorageConnector, StorageField,
-        StorageKind,
+        AuthorizationError, ConnectStorageError, StorageConfig,
+        StorageConnector, StorageField, StorageKind,
     };
     use serde_json::{Value, json};
 
@@ -437,6 +493,54 @@ mod tests {
                 assert!(auth.credential_snapshot(0).is_none());
             }
         }
+    }
+
+    #[test]
+    fn selected_folder_draft_cannot_connect_without_valid_ids() {
+        for access in [
+            json!({"mode":"selected"}),
+            json!({"mode":"selected","drive_id":"drive"}),
+            json!({"mode":"selected","drive_id":" ","item_id":"folder"}),
+            json!({"mode":"selected","drive_id":"drive","item_id":".."}),
+        ] {
+            let config: OneDriveConfig = serde_json::from_value(
+                json!({"client_id":"test-client","access":access}),
+            )
+            .expect("deserialize selected draft");
+            assert!(matches!(
+                config.create_connector("drive".into()),
+                Err(ConnectStorageError::Failed {
+                    kind: "onedrive",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn folder_picker_requires_selected_mode_and_a_setup_registration() {
+        let prepare = |mode: &str, setup_client_id: Option<&str>| {
+            let config: Box<dyn StorageConfig> =
+                serde_json::from_value(json!({
+                    "type": "onedrive",
+                    "client_id": "runtime-app",
+                    "setup_client_id": setup_client_id,
+                    "access": {"mode": mode},
+                }))
+                .expect("deserialize OneDrive configuration");
+            config.create_folder_picker("drive".into())
+        };
+        for mode in ["full", "app_folder"] {
+            assert!(matches!(prepare(mode, Some("setup-app")), Ok(None)));
+        }
+        assert!(matches!(
+            prepare("selected", None),
+            Err(AuthorizationError::Setup)
+        ));
+        assert!(matches!(
+            prepare("selected", Some("setup-app")),
+            Ok(Some(_))
+        ));
     }
 
     #[test]

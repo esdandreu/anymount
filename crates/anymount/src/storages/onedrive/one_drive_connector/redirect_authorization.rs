@@ -1,6 +1,6 @@
 use super::{
     Attempt, Continuation, OneDriveConnector, cancel_attempt, classify_basic,
-    install,
+    client, install, sign_in_scopes,
 };
 use crate::domain::{
     AuthorizationAttempt, AuthorizationError, RedirectAuthorization,
@@ -9,7 +9,7 @@ use crate::domain::{
 use futures::{FutureExt, future::LocalBoxFuture};
 use oauth2::{
     AuthorizationCode, CsrfToken, PkceCodeChallenge, PkceCodeVerifier,
-    RedirectUrl, Scope,
+    RedirectUrl,
 };
 
 const CONTINUATION_LIFETIME: u64 = 600;
@@ -50,20 +50,20 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Setup);
         }
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let oauth = self.oauth_client()?.set_redirect_uri(
+        let oauth = client(&self.0.binding)?.set_redirect_uri(
             RedirectUrl::new(redirect.to_string())
                 .map_err(|_| AuthorizationError::Setup)?,
         );
         let (url, correlation) = oauth
             .authorize_url(CsrfToken::new_random)
             .set_pkce_challenge(challenge)
-            .add_scope(Scope::new("Files.ReadWrite".into()))
-            .add_scope(Scope::new("offline_access".into()))
+            .add_scopes(sign_in_scopes(self.0.binding.scope))
             .url();
         let now = self.0.runtime.now();
         let record = Continuation {
             identity: self.0.identity.clone(),
             binding: self.0.binding.clone(),
+            access: state.config.access.clone(),
             generation: state.config.credential_generation,
             redirect: redirect.to_string(),
             state: correlation.secret().clone(),
@@ -89,6 +89,11 @@ impl OneDriveConnector {
     ///
     /// The host must retain only its newest attempt and atomically remove it
     /// before completion. Long-lived configurations never store continuations.
+    ///
+    /// # Errors
+    ///
+    /// Rejects continuations that are invalid, expired, consumed, or no
+    /// longer match the session.
     pub fn resume_redirect(
         &self,
         continuation: &str,
@@ -107,6 +112,7 @@ impl OneDriveConnector {
         }
         if record.identity != self.0.identity
             || record.binding != self.0.binding
+            || record.access != state.config.access
             || record.generation != state.config.credential_generation
             || record.state.is_empty()
             || record.verifier.len() < 43
@@ -164,7 +170,7 @@ impl OneDriveConnector {
                 if state.config.credential_generation != generation {
                     return Err(AuthorizationError::Cancelled);
                 }
-                let oauth = self.oauth_client()?.set_redirect_uri(
+                let oauth = client(&self.0.binding)?.set_redirect_uri(
                     RedirectUrl::new(record.redirect)
                         .map_err(|_| AuthorizationError::Setup)?,
                 );
@@ -181,8 +187,13 @@ impl OneDriveConnector {
                 return Err(AuthorizationError::Cancelled);
             }
             // Renewal of the old grant during the exchange does not supersede sign-in.
-            install(&mut state, response?, false, self.0.runtime.now());
-            Ok(())
+            install(
+                &mut state,
+                self.0.binding.scope,
+                response?,
+                false,
+                self.0.runtime.now(),
+            )
         }
         .boxed_local())
     }
@@ -263,10 +274,16 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{AuthorizationError, OneDriveConnector};
-    use crate::domain::{Authorization, RedirectAuthorization};
-    use crate::storages::onedrive::test_utils::{
-        FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
-        with_runtime,
+    use crate::domain::{
+        Authorization, ConnectStorageError, RedirectAuthorization,
+    };
+    use crate::storages::onedrive::{
+        GRAPH_ENDPOINT, GrantBinding, GrantScope, OneDriveAccess,
+        OneDriveConfig,
+        test_utils::{
+            FakeOAuthRuntime, config, connector, credential_field, snapshot,
+            token, with_runtime,
+        },
     };
     use futures::FutureExt;
     use serde_json::json;
@@ -283,6 +300,188 @@ mod tests {
         format!(
             "https://app.example/callback?code=secret-authorization-code&state={state}"
         )
+    }
+
+    #[tokio::test]
+    async fn changed_grant_binding_requires_sign_in_with_current_settings() {
+        let config = config();
+        let binding = config.resolve_binding(None).expect("binding");
+        for stale in [
+            GrantBinding {
+                client_id: "previous-client".into(),
+                ..binding.clone()
+            },
+            GrantBinding {
+                authority: "https://login.microsoftonline.com/organizations/oauth2/v2.0"
+                    .into(),
+                ..binding.clone()
+            },
+            GrantBinding {
+                resource: "https://graph.microsoft.com/beta".into(),
+                ..binding.clone()
+            },
+        ] {
+            let fake = FakeOAuthRuntime::new(1_000);
+            let mut config = config.clone();
+            config.binding = Some(stale);
+            config.expires_at = Some(2_000);
+            config.scopes = Some(vec!["Files.ReadWrite".into()]);
+            let owner = with_runtime(config, "mount".into(), fake.runtime())
+                .expect("connector with current settings");
+            assert!(matches!(
+                owner.connect(),
+                Err(ConnectStorageError::NotAuthenticated { .. })
+            ));
+            assert_eq!(
+                owner.request_credentials(None).await.err(),
+                Some(AuthorizationError::SignInRequired)
+            );
+            assert!(fake.requests().is_empty());
+
+            let begin = owner
+                .begin_redirect("https://app.example/callback")
+                .await
+                .expect("sign in");
+            let url = url::Url::parse(&begin.authorization_url).expect("URL");
+            assert!(url.query_pairs().any(|(name, value)| {
+                name == "client_id" && value == binding.client_id
+            }));
+            fake.push_json(200, token("new-access", None));
+            owner
+                .claim_redirect(&callback(&begin))
+                .expect("claim")
+                .await
+                .expect("complete sign-in");
+            owner.connect().expect("authenticated mount");
+            let update = snapshot(&owner);
+            assert_eq!(update["access_token"], "new-access");
+            assert!(update["refresh_token"].is_null());
+            assert_eq!(update["binding"], json!(binding));
+            let requests = fake.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].url, binding.token_url());
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_redirect_and_renewal_never_install_a_broad_token() {
+        for (access, expected_scope, tenant) in [
+            (
+                OneDriveAccess::AppFolder,
+                "Files.ReadWrite.AppFolder",
+                "common",
+            ),
+            (
+                OneDriveAccess::Selected {
+                    drive_id: "drive".into(),
+                    item_id: "folder".into(),
+                },
+                "Files.SelectedOperations.Selected",
+                "organizations",
+            ),
+        ] {
+            let fake = FakeOAuthRuntime::new(1_000);
+            let mut config = config();
+            config.access = access;
+            config.scopes = Some(vec!["Files.ReadWrite".into()]);
+            config.binding =
+                Some(config.resolve_binding(None).expect("binding"));
+            let owner = with_runtime(config, "scoped".into(), fake.runtime())
+                .expect("connector");
+            assert!(owner.connect().is_err());
+
+            let redirect = "https://app.example/callback";
+            let rejected = owner.begin_redirect(redirect).await.expect("begin");
+            let url =
+                url::Url::parse(&rejected.authorization_url).expect("URL");
+            assert_eq!(url.path(), format!("/{tenant}/oauth2/v2.0/authorize"));
+            assert!(url.query_pairs().any(|(key, value)| key == "scope"
+                && value == format!("{expected_scope} offline_access")));
+            fake.push_json(200, token("broad", Some("broad-refresh")));
+            assert_eq!(
+                owner
+                    .claim_redirect(&callback(&rejected))
+                    .expect("claim")
+                    .await,
+                Err(AuthorizationError::PermissionDenied)
+            );
+            assert!(owner.connect().is_err());
+            assert!(owner.credential_snapshot(0).is_none());
+
+            let accepted = owner.begin_redirect(redirect).await.expect("retry");
+            let mut grant = token("restricted", Some("restricted-refresh"));
+            grant["scope"] = json!(expected_scope);
+            fake.push_json(200, grant);
+            owner
+                .claim_redirect(&callback(&accepted))
+                .expect("claim")
+                .await
+                .expect("sign in");
+            assert_eq!(
+                &*owner.request_credentials(None).await.expect("access").token,
+                "restricted"
+            );
+
+            fake.push_json(200, token("broad-renewal", Some("broad-refresh")));
+            assert_eq!(
+                owner.request_credentials(Some(1)).await.err(),
+                Some(AuthorizationError::PermissionDenied)
+            );
+            let requests = fake.requests();
+            assert!(requests.iter().all(|request|
+                request.url == format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token")
+            ));
+            assert!(url::form_urlencoded::parse(&requests[2].body).any(
+                |(name, value)| name == "scope" && value == expected_scope
+            ));
+            let saved = snapshot(&owner);
+            assert_eq!(saved["access_token"], "restricted");
+            assert_eq!(saved["refresh_token"], "restricted-refresh");
+            assert_eq!(saved["credential_generation"], 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_setup_sign_in_never_exports_or_renews_credentials() {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let owner = OneDriveConnector::new(
+            OneDriveConfig::default(),
+            "setup".into(),
+            GrantBinding::new(
+                "setup-app",
+                GRAPH_ENDPOINT,
+                GrantScope::FolderSetup,
+            ),
+            fake.runtime(),
+        );
+        let begin = owner
+            .begin_redirect("https://app.example/callback")
+            .await
+            .expect("setup sign-in");
+        let url = url::Url::parse(&begin.authorization_url).expect("URL");
+        assert_eq!(url.path(), "/organizations/oauth2/v2.0/authorize");
+        assert!(url.query_pairs().any(|(key, value)| key == "scope"
+            && value == "Sites.FullControl.All Files.ReadWrite"));
+
+        let mut grant = token("setup-token", Some("unexpected-refresh"));
+        grant["scope"] = json!("Sites.FullControl.All Files.ReadWrite");
+        fake.push_json(200, grant);
+        owner
+            .claim_redirect(&callback(&begin))
+            .expect("claim")
+            .await
+            .expect("sign in");
+        assert_eq!(
+            &*owner.request_credentials(None).await.expect("access").token,
+            "setup-token"
+        );
+        assert!(owner.credential_snapshot(0).is_none());
+        fake.advance(3_600);
+        assert_eq!(
+            owner.request_credentials(None).await.err(),
+            Some(AuthorizationError::SignInRequired)
+        );
+        assert_eq!(fake.requests().len(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -372,6 +571,79 @@ mod tests {
         assert!(form.contains("client_id=host-client"));
         assert!(form.contains("code_verifier="));
         assert!(!form.contains("client_secret"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sign_in_does_not_replace_credentials_at_the_generation_limit() {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let mut config = config();
+        config.credential_generation = u64::MAX;
+        let owner = with_runtime(config, "drive".into(), fake.runtime())
+            .expect("connector");
+        let begin = owner
+            .begin_redirect("https://app.example/callback")
+            .await
+            .expect("begin");
+        fake.push_json(200, token("new-access", None));
+        assert_eq!(
+            owner
+                .claim_redirect(&callback(&begin))
+                .expect("claim")
+                .await,
+            Err(AuthorizationError::Setup)
+        );
+        let credential = owner.request_credentials(None).await.expect("access");
+        assert_eq!(&*credential.token, "opaque-old-access");
+        assert_eq!(credential.generation, u64::MAX);
+    }
+
+    #[tokio::test]
+    async fn selected_redirect_resumes_only_for_the_original_folder() {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let selected = |drive_id: &str, item_id: &str| {
+            let mut config = config();
+            config.access = OneDriveAccess::Selected {
+                drive_id: drive_id.into(),
+                item_id: item_id.into(),
+            };
+            with_runtime(config, "mount".into(), fake.runtime())
+                .expect("selected connector")
+        };
+        let begin = selected("drive", "folder")
+            .begin_redirect("https://app.example/callback")
+            .await
+            .expect("begin");
+        let callback = callback(&begin);
+
+        for (drive, item) in
+            [("other-drive", "folder"), ("drive", "other-item")]
+        {
+            let changed = selected(drive, item);
+            assert_eq!(
+                changed.resume_redirect(&begin.continuation),
+                Err(AuthorizationError::InvalidCallback)
+            );
+            assert_eq!(
+                changed.claim_redirect(&callback).err(),
+                Some(AuthorizationError::InvalidCallback)
+            );
+        }
+        assert!(fake.requests().is_empty());
+
+        let resumed = selected("drive", "folder");
+        resumed
+            .resume_redirect(&begin.continuation)
+            .expect("resume for the same folder");
+        let mut grant = token("selected-access", None);
+        grant["scope"] = json!("Files.SelectedOperations.Selected");
+        fake.push_json(200, grant);
+        resumed
+            .claim_redirect(&callback)
+            .expect("claim")
+            .await
+            .expect("complete sign-in");
+        assert_eq!(snapshot(&resumed)["access_token"], "selected-access");
+        assert_eq!(fake.requests().len(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

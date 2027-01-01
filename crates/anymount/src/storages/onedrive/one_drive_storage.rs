@@ -1,5 +1,5 @@
 use super::{
-    OneDriveConfig, OneDriveConnector,
+    OneDriveAccess, OneDriveConfig, OneDriveConnector, drive_item_url,
     oauth_runtime::{DownloadBody, DownloadResponse},
     one_drive_connector,
     one_drive_write_session::OneDriveWriteSession,
@@ -23,6 +23,7 @@ use std::{
 pub struct OneDriveStorage {
     root: String,
     endpoint: String,
+    scoped_item_base: Option<String>,
     connector: OneDriveConnector,
 }
 pub fn new(
@@ -36,28 +37,48 @@ pub fn new(
             root.push_str(&urlencoding::encode(name));
         }
     }
+    let endpoint = config.endpoint.trim_end_matches('/');
+    let scoped_item_base = match &config.access {
+        OneDriveAccess::Full => None,
+        OneDriveAccess::AppFolder => {
+            Some(format!("{endpoint}/me/drive/special/approot"))
+        }
+        OneDriveAccess::Selected { drive_id, item_id } => {
+            Some(drive_item_url(endpoint, drive_id, item_id, ""))
+        }
+    };
     OneDriveStorage {
         root,
-        endpoint: config.endpoint.trim_end_matches('/').into(),
+        endpoint: endpoint.into(),
+        scoped_item_base,
         connector,
     }
 }
 
 impl OneDriveStorage {
-    fn item_url(&self, path: &StoragePath) -> String {
-        let mut url = format!("{}/me/drive/root", self.endpoint);
-        if self.root.is_empty() && path.as_path().as_os_str().is_empty() {
-            return url;
-        }
-        url.push(':');
-        url.push_str(&self.root);
-        for component in path.as_path().components() {
-            if let Component::Normal(name) = component {
-                url.push('/');
-                url.push_str(&urlencoding::encode(&name.to_string_lossy()));
+    fn item_url(&self, path: &StoragePath, suffix: &str) -> String {
+        let mut url = match &self.scoped_item_base {
+            Some(base) => {
+                let mut url = String::with_capacity(base.len() + suffix.len());
+                url.push_str(base);
+                url
+            }
+            None => format!("{}/me/drive/root", self.endpoint),
+        };
+        if !self.root.is_empty() || !path.as_path().as_os_str().is_empty() {
+            url.push(':');
+            url.push_str(&self.root);
+            for component in path.as_path().components() {
+                if let Component::Normal(name) = component {
+                    url.push('/');
+                    url.push_str(&urlencoding::encode(&name.to_string_lossy()));
+                }
+            }
+            if self.scoped_item_base.is_none() || !suffix.is_empty() {
+                url.push(':');
             }
         }
-        url.push(':');
+        url.push_str(suffix);
         url
     }
     async fn graph_get(
@@ -135,7 +156,7 @@ impl OneDriveStorage {
         &self,
         path: &StoragePath,
     ) -> Result<String, ReadFileAtError> {
-        let metadata = self.graph_get(&self.item_url(path)).await?;
+        let metadata = self.graph_get(&self.item_url(path, "")).await?;
         match metadata.status().as_u16() {
             200 => {}
             404 => return Err(ReadFileAtError::NotFound),
@@ -320,7 +341,7 @@ impl Storage for OneDriveStorage {
         path: StoragePath,
     ) -> Result<DirStream, ReadDirError> {
         let first = self
-            .directory_page(&format!("{}/children", self.item_url(&path)))
+            .directory_page(&self.item_url(&path, "/children"))
             .await?;
         let storage = self.clone();
         let stream = futures::stream::unfold(
@@ -488,8 +509,7 @@ impl Storage for OneDriveStorage {
                 message: "invalid OneDrive file path".into(),
             });
         }
-        let mut url = self.item_url(&path);
-        url.push_str("/content");
+        let url = self.item_url(&path, "/content");
         Ok(Box::new(OneDriveWriteSession::new(&self.connector, url)))
     }
 }
@@ -503,13 +523,69 @@ mod tests {
     use crate::domain::{
         Authorization, MAX_READ_FILE_AT_RANGE_SIZE, WriteFileError,
     };
-    use crate::storages::onedrive::test_utils::{
-        FakeOAuthRuntime, config, connector, snapshot, token, with_runtime,
+    use crate::storages::onedrive::{
+        OneDriveAccess,
+        test_utils::{
+            FakeOAuthRuntime, config, connector, snapshot, token, with_runtime,
+        },
     };
     use crate::test_utils::mocks::FakeWriter;
     use futures::{FutureExt, StreamExt, io::AsyncWriteExt};
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn scoped_mounts_address_only_the_app_or_selected_folder() {
+        for (access, scope, base) in [
+            (
+                OneDriveAccess::AppFolder,
+                "Files.ReadWrite.AppFolder",
+                "https://graph.microsoft.com/v1.0/me/drive/special/approot",
+            ),
+            (
+                OneDriveAccess::Selected {
+                    drive_id: "b!drive".into(),
+                    item_id: "item".into(),
+                },
+                "Files.SelectedOperations.Selected",
+                "https://graph.microsoft.com/v1.0/drives/b%21drive/items/item",
+            ),
+        ] {
+            let fake = FakeOAuthRuntime::new(1_000);
+            let mut config = config();
+            config.access = access;
+            config.scopes = Some(vec![scope.into()]);
+            config.binding =
+                Some(config.resolve_binding(None).expect("binding"));
+            let storage = with_runtime(config, "scoped".into(), fake.runtime())
+                .expect("connector")
+                .connect()
+                .expect("stored scoped grant");
+
+            fake.push_json(200, json!({"value":[]}));
+            assert!(storage.read_dir(StoragePath::root()).await.is_ok());
+            let mut writer = Vec::new();
+            fake.push_json(403, json!({}));
+            assert!(matches!(
+                storage.read_file_at(note_path(), &mut writer, 0..1).await,
+                Err(ReadFileAtError::PermissionDenied)
+            ));
+            fake.push_json(201, json!({"size":1}));
+            let mut upload =
+                storage.start_write_file(note_path()).await.expect("start");
+            upload.write_all(b"x").await.expect("stage");
+            upload.close().await.expect("seal");
+            upload.finish().await.expect("upload");
+
+            let requests = fake.requests();
+            assert_eq!(requests[0].url, format!("{base}/children"));
+            assert_eq!(requests[1].url, format!("{base}:/Notes/Jan%201.txt"));
+            assert_eq!(
+                requests[2].url,
+                format!("{base}:/Notes/Jan%201.txt:/content")
+            );
+        }
+    }
 
     fn download_metadata(fake: &FakeOAuthRuntime) {
         fake.push_json(

@@ -2,8 +2,9 @@ mod device_authorization;
 mod redirect_authorization;
 
 use super::{
-    DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, GrantBinding, OneDriveConfig,
-    OneDriveStorage, connect_error,
+    DEFAULT_TOKEN_EXPIRY_BUFFER_SECS, FILES_READ_WRITE, GRAPH_ENDPOINT,
+    GrantBinding, GrantScope, OneDriveAccess, OneDriveConfig, OneDriveStorage,
+    connect_error,
     oauth_runtime::{OAuthRuntime, RuntimeFuture},
     one_drive_storage,
 };
@@ -16,7 +17,7 @@ use crate::domain::{
 use futures::{FutureExt, channel::oneshot, future::Shared};
 use oauth2::{
     AuthUrl, ClientId, DeviceAuthorizationUrl, RefreshToken, RequestTokenError,
-    TokenResponse, TokenUrl,
+    Scope, TokenResponse, TokenUrl,
     basic::{BasicClient, BasicErrorResponseType, BasicTokenResponse},
 };
 use serde::{Deserialize, Serialize};
@@ -27,13 +28,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-
-const AUTH_URL: &str =
-    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
-const TOKEN_URL: &str =
-    "https://login.microsoftonline.com/common/oauth2/v2.0/token";
-const DEVICE_URL: &str =
-    "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
 
 type OAuthClient = oauth2::Client<
     oauth2::basic::BasicErrorResponse,
@@ -48,10 +42,41 @@ type OAuthClient = oauth2::Client<
     oauth2::EndpointSet,
 >;
 
+fn client(binding: &GrantBinding) -> Result<OAuthClient, AuthorizationError> {
+    Ok(BasicClient::new(ClientId::new(binding.client_id.clone()))
+        .set_auth_uri(
+            AuthUrl::new(format!("{}/authorize", binding.authority))
+                .map_err(|_| AuthorizationError::Setup)?,
+        )
+        .set_token_uri(
+            TokenUrl::new(binding.token_url())
+                .map_err(|_| AuthorizationError::Setup)?,
+        )
+        .set_device_authorization_url(
+            DeviceAuthorizationUrl::new(format!(
+                "{}/devicecode",
+                binding.authority
+            ))
+            .map_err(|_| AuthorizationError::Setup)?,
+        ))
+}
+
+fn sign_in_scopes(scope: GrantScope) -> impl Iterator<Item = Scope> {
+    let extra_scope = if scope == GrantScope::FolderSetup {
+        FILES_READ_WRITE
+    } else {
+        "offline_access"
+    };
+    [scope.oauth_scope(), extra_scope]
+        .into_iter()
+        .map(|scope| Scope::new(scope.into()))
+}
+
 #[derive(Serialize, Deserialize)]
 struct Continuation {
     identity: String,
     binding: GrantBinding,
+    access: OneDriveAccess,
     generation: u64,
     redirect: String,
     state: String,
@@ -151,8 +176,13 @@ impl OneDriveConnector {
         runtime: OAuthRuntime,
     ) -> Self {
         let needs_sign_in = match config.binding.take() {
-            Some(saved) => saved != binding,
-            None => config.client_id.is_none(),
+            Some(saved) => {
+                saved != binding
+                    || !binding.scope.allows(config.scopes.iter().flatten())
+            }
+            None => {
+                binding.scope != GrantScope::Full || config.client_id.is_none()
+            }
         };
         if needs_sign_in {
             config.access_token = None;
@@ -179,22 +209,21 @@ impl OneDriveConnector {
         }))
     }
 
-    fn oauth_client(&self) -> Result<OAuthClient, AuthorizationError> {
-        Ok(
-            BasicClient::new(ClientId::new(self.0.binding.client_id.clone()))
-                .set_auth_uri(
-                    AuthUrl::new(AUTH_URL.into())
-                        .map_err(|_| AuthorizationError::Setup)?,
-                )
-                .set_token_uri(
-                    TokenUrl::new(TOKEN_URL.into())
-                        .map_err(|_| AuthorizationError::Setup)?,
-                )
-                .set_device_authorization_url(
-                    DeviceAuthorizationUrl::new(DEVICE_URL.into())
-                        .map_err(|_| AuthorizationError::Setup)?,
-                ),
-        )
+    pub fn for_folder_setup(
+        client_id: &str,
+        identity: String,
+    ) -> Result<Self, AuthorizationError> {
+        let binding = GrantBinding::new(
+            client_id,
+            GRAPH_ENDPOINT,
+            GrantScope::FolderSetup,
+        );
+        Ok(Self::new(
+            OneDriveConfig::default(),
+            identity,
+            binding,
+            OAuthRuntime::new()?,
+        ))
     }
 
     /// Creates a storage handle without network I/O or sign-in.
@@ -291,7 +320,7 @@ impl OneDriveConnector {
                     .refresh_token
                     .clone()
                     .ok_or(AuthorizationError::SignInRequired)?;
-                let oauth = self.oauth_client()?;
+                let oauth = client(&self.0.binding)?;
                 let session = self.clone();
                 let (sender, receiver) = oneshot::channel();
                 let future: RuntimeFuture<_> = Box::pin(async move {
@@ -306,8 +335,10 @@ impl OneDriveConnector {
                 };
                 self.0.runtime.spawn(Box::pin(async move {
                     let result = async {
+                        let scope = session.0.binding.scope;
                         let response = oauth
                             .exchange_refresh_token(&RefreshToken::new(refresh))
+                            .add_scope(Scope::new(scope.oauth_scope().into()))
                             .request_async(&session.0.runtime)
                             .await
                             .map_err(classify_basic)?;
@@ -316,10 +347,11 @@ impl OneDriveConnector {
                         if state.config.credential_generation == generation {
                             install(
                                 &mut state,
+                                scope,
                                 response,
                                 true,
                                 session.0.runtime.now(),
-                            );
+                            )?;
                         }
                         state
                             .request_token
@@ -380,7 +412,9 @@ impl OneDriveConnector {
     ) -> Option<CredentialUpdate> {
         let state = self.0.state.lock().expect("session state");
         let generation = state.config.credential_generation;
-        if generation <= after_generation.max(self.0.initial_generation) {
+        if generation <= after_generation.max(self.0.initial_generation)
+            || self.0.binding.scope == GrantScope::FolderSetup
+        {
             return None;
         }
         let config = &state.config;
@@ -426,6 +460,13 @@ impl OneDriveConnector {
                     Some(string(&binding.resource)),
                 ),
                 field(
+                    &["binding", "scope"],
+                    Some(
+                        serde_json::to_value(binding.scope)
+                            .expect("grant scope"),
+                    ),
+                ),
+                field(
                     &["credential_generation"],
                     Some(Value::from(generation)),
                 ),
@@ -451,15 +492,33 @@ fn cancel_attempt(state: &mut State) {
 }
 fn install(
     state: &mut State,
+    scope: GrantScope,
     response: BasicTokenResponse,
     renewal: bool,
     now: u64,
-) {
+) -> Result<(), AuthorizationError> {
+    if !scope.allows(
+        response
+            .scopes()
+            .into_iter()
+            .flatten()
+            .map(|scope| scope.as_str()),
+    ) {
+        return Err(AuthorizationError::PermissionDenied);
+    }
+    let generation = state
+        .config
+        .credential_generation
+        .checked_add(1)
+        .ok_or(AuthorizationError::Setup)?;
     state.config.access_token = Some(response.access_token().secret().clone());
     state.request_token =
         Some(Arc::from(response.access_token().secret().as_str()));
-    let replacement =
-        response.refresh_token().map(|token| token.secret().clone());
+    let replacement = if scope == GrantScope::FolderSetup {
+        None
+    } else {
+        response.refresh_token().map(|token| token.secret().clone())
+    };
     if !renewal || replacement.is_some() {
         state.config.refresh_token = replacement;
     }
@@ -471,16 +530,16 @@ fn install(
             scopes.iter().map(|scope| scope.to_string()).collect()
         });
     }
-    state.config.credential_generation += 1;
+    state.config.credential_generation = generation;
     state.refresh = None;
     state.refresh_failure = None;
-    let generation = state.config.credential_generation;
     for (_, sender) in state
         .waiters
         .extract_if(.., |(after, _)| generation > *after)
     {
         let _ = sender.send(generation);
     }
+    Ok(())
 }
 fn classify_basic(
     error: RequestTokenError<

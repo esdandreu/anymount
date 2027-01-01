@@ -1,6 +1,6 @@
 use super::{
-    Attempt, OneDriveConnector, Session, TOKEN_URL, cancel_attempt,
-    classify_basic, classify_code, install,
+    Attempt, OneDriveConnector, Session, cancel_attempt, classify_basic,
+    classify_code, client, install, sign_in_scopes,
 };
 use crate::domain::{
     AuthorizationAttempt, AuthorizationError, DeviceAuthorization,
@@ -11,7 +11,7 @@ use futures::{
     future::{Either, select},
 };
 use oauth2::{
-    DeviceCodeErrorResponse, DeviceCodeErrorResponseType, Scope,
+    DeviceCodeErrorResponse, DeviceCodeErrorResponseType,
     basic::BasicTokenResponse,
 };
 use std::time::Duration;
@@ -51,12 +51,11 @@ impl OneDriveConnector {
         let (oauth, epoch) = {
             let mut state = self.0.state.lock().expect("session state");
             cancel_attempt(&mut state);
-            (self.oauth_client()?, state.epoch)
+            (client(&self.0.binding)?, state.epoch)
         };
         let details = oauth
             .exchange_device_code()
-            .add_scope(Scope::new("Files.ReadWrite".into()))
-            .add_scope(Scope::new("offline_access".into()))
+            .add_scopes(sign_in_scopes(self.0.binding.scope))
             .request_async(&self.0.runtime)
             .await;
         let mut state = self.0.state.lock().expect("session state");
@@ -169,8 +168,13 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Cancelled);
         }
         state.attempt = None;
-        install(&mut state, result?, false, self.0.runtime.now());
-        Ok(())
+        install(
+            &mut state,
+            self.0.binding.scope,
+            result?,
+            false,
+            self.0.runtime.now(),
+        )
     }
 
     async fn exchange_device_token(
@@ -189,7 +193,7 @@ impl OneDriveConnector {
             .append_pair("client_id", &self.0.binding.client_id)
             .finish();
         let request = oauth2::http::Request::builder()
-            .uri(TOKEN_URL)
+            .uri(self.0.binding.token_url())
             .method("POST")
             .header("Accept", "application/json")
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -235,8 +239,11 @@ impl DeviceAuthorizationFlow for OneDriveConnector {
 mod tests {
     use super::AuthorizationError;
     use crate::domain::Authorization;
-    use crate::storages::onedrive::test_utils::{
-        FakeOAuthRuntime, connector, snapshot, token,
+    use crate::storages::onedrive::{
+        OneDriveAccess,
+        test_utils::{
+            FakeOAuthRuntime, config, connector, snapshot, token, with_runtime,
+        },
     };
     use futures::FutureExt;
     use serde_json::json;
@@ -251,6 +258,34 @@ mod tests {
             "verification_uri":"https://microsoft.com/devicelogin",
             "expires_in":600, "interval":2
         })
+    }
+
+    #[tokio::test]
+    async fn selected_device_sign_in_requests_only_the_selected_scope() {
+        let fake = FakeOAuthRuntime::new(1_000);
+        let mut config = config();
+        config.access = OneDriveAccess::Selected {
+            drive_id: "drive".into(),
+            item_id: "folder".into(),
+        };
+        let owner = with_runtime(config, "selected".into(), fake.runtime())
+            .expect("connector");
+        device_code(&fake, "selected-device");
+
+        owner.begin_device().await.expect("begin device sign-in");
+
+        let requests = fake.requests();
+        assert_eq!(
+            requests[0].url,
+            "https://login.microsoftonline.com/organizations/oauth2/v2.0/devicecode"
+        );
+        assert!(
+            url::form_urlencoded::parse(&requests[0].body).any(
+                |(name, value)| name == "scope"
+                    && value
+                        == "Files.SelectedOperations.Selected offline_access"
+            )
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
