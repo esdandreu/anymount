@@ -48,22 +48,6 @@ type OAuthClient = oauth2::Client<
     oauth2::EndpointSet,
 >;
 
-fn client(client_id: &str) -> Result<OAuthClient, AuthorizationError> {
-    Ok(BasicClient::new(ClientId::new(client_id.into()))
-        .set_auth_uri(
-            AuthUrl::new(AUTH_URL.into())
-                .map_err(|_| AuthorizationError::Setup)?,
-        )
-        .set_token_uri(
-            TokenUrl::new(TOKEN_URL.into())
-                .map_err(|_| AuthorizationError::Setup)?,
-        )
-        .set_device_authorization_url(
-            DeviceAuthorizationUrl::new(DEVICE_URL.into())
-                .map_err(|_| AuthorizationError::Setup)?,
-        ))
-}
-
 #[derive(Serialize, Deserialize)]
 struct Continuation {
     identity: String,
@@ -194,6 +178,25 @@ impl OneDriveConnector {
             }),
         }))
     }
+
+    fn oauth_client(&self) -> Result<OAuthClient, AuthorizationError> {
+        Ok(
+            BasicClient::new(ClientId::new(self.0.binding.client_id.clone()))
+                .set_auth_uri(
+                    AuthUrl::new(AUTH_URL.into())
+                        .map_err(|_| AuthorizationError::Setup)?,
+                )
+                .set_token_uri(
+                    TokenUrl::new(TOKEN_URL.into())
+                        .map_err(|_| AuthorizationError::Setup)?,
+                )
+                .set_device_authorization_url(
+                    DeviceAuthorizationUrl::new(DEVICE_URL.into())
+                        .map_err(|_| AuthorizationError::Setup)?,
+                ),
+        )
+    }
+
     /// Creates a storage handle without network I/O or sign-in.
     ///
     /// # Errors
@@ -288,7 +291,7 @@ impl OneDriveConnector {
                     .refresh_token
                     .clone()
                     .ok_or(AuthorizationError::SignInRequired)?;
-                let oauth = client(&self.0.binding.client_id)?;
+                let oauth = self.oauth_client()?;
                 let session = self.clone();
                 let (sender, receiver) = oneshot::channel();
                 let future: RuntimeFuture<_> = Box::pin(async move {

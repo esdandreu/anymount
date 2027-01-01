@@ -1,6 +1,6 @@
 use super::{
     Attempt, OneDriveConnector, Session, TOKEN_URL, cancel_attempt,
-    classify_basic, classify_code, client, install,
+    classify_basic, classify_code, install,
 };
 use crate::domain::{
     AuthorizationAttempt, AuthorizationError, DeviceAuthorization,
@@ -51,7 +51,7 @@ impl OneDriveConnector {
         let (oauth, epoch) = {
             let mut state = self.0.state.lock().expect("session state");
             cancel_attempt(&mut state);
-            (client(&self.0.binding.client_id)?, state.epoch)
+            (self.oauth_client()?, state.epoch)
         };
         let details = oauth
             .exchange_device_code()
@@ -137,12 +137,8 @@ impl OneDriveConnector {
                     return Err(AuthorizationError::Expired);
                 }
                 guard.next_interval = None;
-                let result = self
-                    .exchange_device_token(
-                        device_code.secret(),
-                        &self.0.binding.client_id,
-                    )
-                    .await?;
+                let result =
+                    self.exchange_device_token(device_code.secret()).await?;
                 match result {
                     Ok(grant) => return Ok(grant),
                     Err(error) => match error.error() {
@@ -180,7 +176,6 @@ impl OneDriveConnector {
     async fn exchange_device_token(
         &self,
         device_code: &str,
-        client_id: &str,
     ) -> Result<
         Result<BasicTokenResponse, DeviceCodeErrorResponse>,
         AuthorizationError,
@@ -191,7 +186,7 @@ impl OneDriveConnector {
                 "urn:ietf:params:oauth:grant-type:device_code",
             )
             .append_pair("device_code", device_code)
-            .append_pair("client_id", client_id)
+            .append_pair("client_id", &self.0.binding.client_id)
             .finish();
         let request = oauth2::http::Request::builder()
             .uri(TOKEN_URL)

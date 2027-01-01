@@ -1,6 +1,6 @@
 use super::{
     Attempt, Continuation, OneDriveConnector, cancel_attempt, classify_basic,
-    client, install,
+    install,
 };
 use crate::domain::{
     AuthorizationAttempt, AuthorizationError, RedirectAuthorization,
@@ -50,7 +50,7 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Setup);
         }
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-        let oauth = client(&self.0.binding.client_id)?.set_redirect_uri(
+        let oauth = self.oauth_client()?.set_redirect_uri(
             RedirectUrl::new(redirect.to_string())
                 .map_err(|_| AuthorizationError::Setup)?,
         );
@@ -164,11 +164,10 @@ impl OneDriveConnector {
                 if state.config.credential_generation != generation {
                     return Err(AuthorizationError::Cancelled);
                 }
-                let oauth = client(&self.0.binding.client_id)?
-                    .set_redirect_uri(
-                        RedirectUrl::new(record.redirect)
-                            .map_err(|_| AuthorizationError::Setup)?,
-                    );
+                let oauth = self.oauth_client()?.set_redirect_uri(
+                    RedirectUrl::new(record.redirect)
+                        .map_err(|_| AuthorizationError::Setup)?,
+                );
                 (oauth, code)
             };
             let response = oauth
