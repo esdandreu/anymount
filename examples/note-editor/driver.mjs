@@ -8,16 +8,17 @@ export function supportsDirectory(host = globalThis) {
   return !!host.isSecureContext && typeof host.showDirectoryPicker === "function" && !!host.indexedDB;
 }
 
-export async function selectParentDirectory(host = globalThis, options = { mode: "readwrite" }) {
+const options = { mode: "readwrite" };
+
+export async function selectParentDirectory(host = globalThis) {
   if (!supportsDirectory(host)) {
     throw new Error("This browser does not support local folders.");
   }
   return host.showDirectoryPicker(options);
 }
 
-export async function bindWorkspace(saveDirectoryHandle, selection, host = globalThis, readOnly = false) {
-  const options = { mode: readOnly ? "read" : "readwrite" };
-  const parentHandle = await selectParentDirectory(host, options);
+export async function bindWorkspace(saveDirectoryHandle, selection, host = globalThis) {
+  const parentHandle = await selectParentDirectory(host);
   if ((await parentHandle.queryPermission(options)) !== "granted") {
     throw new Error("Workspace permission is needed.");
   }
@@ -30,16 +31,15 @@ export class NoteWorkspace {
   #mounted = false;
   #canSave = false;
 
-  constructor(driver, connectorFor, id, kind, readOnly = false) {
+  constructor(driver, connectorFor, id, kind) {
     this.driver = driver;
     this.connectorFor = connectorFor;
     this.id = id;
     this.kind = kind;
-    this.readOnly = readOnly;
   }
 
   get canSave() {
-    return !this.readOnly && this.#canSave;
+    return this.#canSave;
   }
 
   recoveryFor(error) {
@@ -76,7 +76,6 @@ export class NoteWorkspace {
   }
 
   async save(text) {
-    if (this.readOnly) throw new DOMException("This workspace is read-only.", "NotAllowedError");
     if (!this.#canSave) throw new Error("Load the note before saving.");
     try {
       await this.driver.write_text(this.id, NOTE_FILE, text);

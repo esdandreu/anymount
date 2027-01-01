@@ -8,10 +8,10 @@ pub use browser_driver_api::BrowserDriverApi;
 use workspace_write_session::WorkspaceWriteSession;
 
 use crate::domain::{
-    AccessMode, ConnectMountError, DefaultDriverConfig, DirStream,
-    DisconnectMountError, Driver, DriverConfig, Mount, MountConfig, MountError,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
-    StorageAccessError, StoragePath, UnregisterMountError, WriteFileSession,
+    ConnectMountError, DefaultDriverConfig, DirStream, DisconnectMountError,
+    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, StartWriteFileError, Storage, StorageAccessError,
+    StoragePath, UnregisterMountError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::{StreamExt, io::AsyncWrite};
@@ -63,11 +63,7 @@ impl BrowserWorkspace {
     ) -> Result<bool, StorageAccessError> {
         self.connected.set(false);
         let connected = match self.storage.access() {
-            Some(access) => {
-                access
-                    .check(AccessMode::ReadWrite, request_permission)
-                    .await?
-            }
+            Some(access) => access.check(request_permission).await?,
             None => true,
         };
         self.connected.set(connected);
@@ -182,7 +178,8 @@ impl Driver for BrowserDriver {
         &self,
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let storage = mount.runtime()?.connect().await?;
+        let connector = mount.storage.create_connector(mount.name.clone())?;
+        let storage = connector.connect().await?;
         let mount = BrowserMount::new(
             mount.name.clone(),
             mount.path.clone(),
@@ -366,7 +363,6 @@ mod tests {
             .mount(&MountConfig {
                 name: "workspace".into(),
                 path: "workspace".into(),
-                read_only: false,
                 storage: rejecting,
             })
             .await;
@@ -398,7 +394,6 @@ mod tests {
             .mount(&MountConfig {
                 name: "other".into(),
                 path: "other".into(),
-                read_only: false,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await
@@ -412,7 +407,6 @@ mod tests {
             .mount(&MountConfig {
                 name: "second".into(),
                 path: "second".into(),
-                read_only: false,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await

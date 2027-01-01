@@ -16,12 +16,11 @@ test("a folder picker is only available in a secure context with IndexedDB", asy
   }
 });
 
-test("setup and rebind prompt once and request the saved mount's access mode", async () => {
+test("setup and rebind each prompt once, and rebind sends the saved folder path to storage", async () => {
   const source = "root:123e4567-e89b-42d3-a456-426614174000";
   const directory = "notes/2026";
-  let expectedMode = "readwrite";
   const queryPermission = async ({ mode }) => {
-    assert.equal(mode, expectedMode);
+    assert.equal(mode, "readwrite");
     return "granted";
   };
   const parent = { name: "parent", queryPermission };
@@ -32,7 +31,7 @@ test("setup and rebind prompt once and request the saved mount's access mode", a
     isSecureContext: true,
     indexedDB: {},
     async showDirectoryPicker({ mode }) {
-      assert.equal(mode, expectedMode);
+      assert.equal(mode, "readwrite");
       prompts++;
       return selected;
     },
@@ -43,8 +42,7 @@ test("setup and rebind prompt once and request the saved mount's access mode", a
   assert.equal(await bindWorkspace(save, { source }, host), parent);
   assert.equal(prompts, 1);
   selected = replacement;
-  expectedMode = "read";
-  await bindWorkspace(save, { source, directory }, host, true);
+  await bindWorkspace(save, { source, directory }, host);
   assert.equal(prompts, 2);
   assert.deepEqual(writes, [
     { parentHandle: parent, source },
@@ -136,18 +134,6 @@ test("a missing note can be created, but a failed load cannot overwrite a worksp
   await assert.rejects(() => other.load(), /storage unavailable/);
   await assert.rejects(() => other.save("stale note"), /Load the note/);
   assert.equal(notes.get("other"), "updated separately");
-});
-
-test("a read-only workspace loads its note without enabling saves", async () => {
-  const driver = {
-    async restore_workspace() { return true; },
-    async read_text() { return "private note"; },
-    async write_text() { assert.fail("read-only workspace attempted a write"); },
-  };
-  const note = new NoteWorkspace(driver, () => ({}), "read-only", { fields: [] }, true);
-  assert.equal((await note.load()).text, "private note");
-  assert.equal(note.canSave, false);
-  await assert.rejects(() => note.save("edited"), { name: "NotAllowedError" });
 });
 
 test("missing setup offers a picker only for a declared directory field", async () => {

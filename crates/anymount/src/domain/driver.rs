@@ -87,7 +87,6 @@ mod tests {
             .mount(&MountConfig {
                 name: "test".into(),
                 path: "/tmp/test".into(),
-                read_only: false,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await

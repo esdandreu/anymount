@@ -54,8 +54,6 @@ pub struct ConfigUpdate {
 pub struct MountConfigUpdate {
     /// New mount path, or `None` to keep the current path.
     pub path: Option<PathBuf>,
-    /// New read-only setting, or `None` to keep the current setting.
-    pub read_only: Option<bool>,
     /// Storage change, or `None` to keep the current storage settings.
     pub storage: Option<StorageUpdate>,
 }
@@ -103,7 +101,6 @@ impl ConfigUpdate {
     pub fn is_empty(&self) -> bool {
         self.driver.is_none()
             && self.mount.path.is_none()
-            && self.mount.read_only.is_none()
             && match &self.mount.storage {
                 None => true,
                 Some(StorageUpdate::Replace(_)) => false,
@@ -118,8 +115,8 @@ impl From<CredentialUpdate> for ConfigUpdate {
     fn from(update: CredentialUpdate) -> Self {
         Self {
             mount: MountConfigUpdate {
+                path: None,
                 storage: Some(StorageUpdate::Credentials(update)),
-                ..MountConfigUpdate::default()
             },
             driver: None,
         }

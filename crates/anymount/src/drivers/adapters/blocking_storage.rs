@@ -1,7 +1,6 @@
 use crate::domain::{
-    AccessMode, ConnectStorageError, DirEntry, MountConfig, MountError,
-    MountRuntime, ReadDirError, ReadFileAtError, Storage, StorageConnector,
-    StoragePath,
+    ConnectStorageError, DirEntry, MountConfig, MountError, ReadDirError,
+    ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
 use futures::{
     Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
@@ -226,10 +225,9 @@ impl AsyncWrite for ChunkWriter {
 impl BlockingStorage {
     pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
         let identity = config.name.clone();
-        let mode = AccessMode::new(config.read_only);
         let storage = config.storage.clone();
         tokio::task::spawn_blocking(move || {
-            Self::open(mode, move || storage.create_connector(identity))
+            Self::open(move || storage.create_connector(identity))
         })
         .await
         .map_err(|error| MountError::CannotMountAtPath {
@@ -240,17 +238,12 @@ impl BlockingStorage {
     }
 
     fn open(
-        mode: AccessMode,
         open: impl FnOnce()
             -> Result<Box<dyn StorageConnector>, ConnectStorageError>
         + Send
         + 'static,
     ) -> Result<Self, ConnectStorageError> {
-        Self::start(move || {
-            Box::pin(
-                async move { MountRuntime::new(open()?, mode).connect().await },
-            )
-        })
+        Self::start(move || Box::pin(async move { open()?.connect().await }))
     }
 
     #[cfg(test)]
@@ -782,7 +775,7 @@ mod tests {
 
     #[test]
     fn worker_serves_requests_from_a_local_connector() {
-        let worker = BlockingStorage::open(AccessMode::Read, || {
+        let worker = BlockingStorage::open(|| {
             let mut storage = MockStorage::new();
             storage.expect_read_dir().returning(|_| {
                 Ok(vec![Box::new(TestDirEntry {
@@ -811,7 +804,6 @@ mod tests {
         let mount = MountConfig {
             name: "test".into(),
             path: "/tmp/test".into(),
-            read_only: false,
             storage,
         };
         let result = BlockingStorage::open_mount(&mount).await;

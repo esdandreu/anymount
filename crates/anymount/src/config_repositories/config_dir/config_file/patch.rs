@@ -239,9 +239,6 @@ impl<'json> ConfigNode<'_, 'json> {
         if let Some(path) = mount.path {
             self.replace("path", path)?;
         }
-        if let Some(read_only) = mount.read_only {
-            self.replace("read_only", read_only)?;
-        }
         match driver {
             Some(DriverUpdate::Set(driver)) => {
                 self.replace("driver", driver)?
@@ -819,7 +816,6 @@ driver:
             std::fs::write(&path, original).expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
             let mut update = ConfigUpdate::default();
-            update.mount.read_only = Some(true);
             update.mount.storage =
                 Some(StorageUpdate::Replace(Box::new(EmptyStorageConfig)));
             update.driver = Some(DriverUpdate::Set(Box::new(NoOpDriverConfig)));
@@ -832,7 +828,6 @@ driver:
                 repository.find("demo").expect("read replaced settings");
             assert_eq!(config.mount.name, "demo");
             assert_eq!(config.mount.path, std::path::Path::new("/mnt/demo"));
-            assert!(config.mount.read_only);
             assert_eq!(config.mount.storage.kind(), "empty");
             assert_eq!(
                 config.driver.expect("configured driver").kind(),
@@ -863,23 +858,8 @@ driver:
 
             let actual = read_document();
             assert!(actual.get("driver").is_none());
-            assert_eq!(actual["read_only"], true);
             assert_eq!(actual["storage"], serde_json::json!({"type": "empty"}));
             assert_eq!(actual["label"], "retained");
-
-            let mut update = ConfigUpdate::default();
-            update.mount.read_only = Some(false);
-            repository
-                .update("demo", update)
-                .await
-                .expect("allow writes");
-            assert!(
-                !repository
-                    .find("demo")
-                    .expect("read settings")
-                    .mount
-                    .read_only
-            );
         }
     }
 

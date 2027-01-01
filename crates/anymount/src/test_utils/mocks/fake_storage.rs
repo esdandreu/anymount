@@ -1,6 +1,6 @@
 use super::WriteSessionState;
 use crate::domain::{
-    AccessMode, ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
+    ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
     WriteFileSession,
@@ -80,7 +80,6 @@ impl Default for FakeStorage {
 impl StorageAccess for FakeStorage {
     async fn check(
         &self,
-        _mode: AccessMode,
         request_permission: bool,
     ) -> Result<bool, StorageAccessError> {
         let permission = self

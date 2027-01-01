@@ -1,8 +1,6 @@
-mod access_mode;
 mod path;
 mod write_file_session;
 
-pub use access_mode::AccessMode;
 pub use path::{InvalidStoragePath, StoragePath};
 #[doc(inline)]
 pub use write_file_session::{WriteFileError, WriteFileSession};
@@ -80,14 +78,13 @@ pub type DirStream =
 /// Checks permission to access the storage root.
 #[async_trait(?Send)]
 pub trait StorageAccess {
-    /// Checks the requested access mode, optionally prompting the user.
+    /// Returns whether access is granted, optionally prompting the user.
     ///
     /// # Errors
     ///
     /// Returns an error if permission cannot be checked or requested.
     async fn check(
         &self,
-        mode: AccessMode,
         request_permission: bool,
     ) -> Result<bool, StorageAccessError>;
 }
@@ -269,8 +266,6 @@ pub enum StartWriteFileError {
     NotAFile,
     #[error("storage permission denied")]
     PermissionDenied,
-    #[error("mount is read-only")]
-    ReadOnly,
     #[error("storage is disconnected")]
     Disconnected,
     #[error("storage is unavailable: {message}")]

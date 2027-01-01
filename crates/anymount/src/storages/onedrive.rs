@@ -186,8 +186,8 @@ mod tests {
         test_utils::{FakeOAuthRuntime, config, connector, with_runtime},
     };
     use crate::domain::{
-        AccessMode, ConnectStorageError, StorageConfig, StorageConnector,
-        StorageField, StorageKind,
+        ConnectStorageError, StorageConfig, StorageConnector, StorageField,
+        StorageKind,
     };
     use serde_json::{Value, json};
 
@@ -330,10 +330,7 @@ mod tests {
             .and_then(|auth| auth.redirect())
             .expect("redirect");
         let start = flow
-            .begin_redirect(
-                "https://app.example/callback",
-                AccessMode::ReadWrite,
-            )
+            .begin_redirect("https://app.example/callback")
             .await
             .expect("begin");
         let url = url::Url::parse(&start.authorization_url).expect("URL");
@@ -356,35 +353,6 @@ mod tests {
         let connector =
             config.create_connector("drive".into()).expect("connector");
         assert_redirect_client_id(connector.as_ref(), "mount-id").await;
-    }
-
-    #[tokio::test]
-    async fn redirect_authorization_requests_scopes_for_the_access_mode() {
-        let connector = config()
-            .create_connector("drive".into())
-            .expect("connector");
-        let redirect = connector
-            .authorization()
-            .and_then(|auth| auth.redirect())
-            .expect("redirect");
-
-        for (mode, expected) in [
-            (AccessMode::Read, "Files.Read offline_access"),
-            (AccessMode::ReadWrite, "Files.ReadWrite offline_access"),
-        ] {
-            let start = redirect
-                .begin_redirect("https://app.example/callback", mode)
-                .await
-                .expect("begin");
-            let url = url::Url::parse(&start.authorization_url)
-                .expect("authorization URL");
-            let scopes = url
-                .query_pairs()
-                .find(|(key, _)| key == "scope")
-                .expect("scope")
-                .1;
-            assert_eq!(scopes, expected);
-        }
     }
 
     #[tokio::test]

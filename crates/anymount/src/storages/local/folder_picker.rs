@@ -3,8 +3,8 @@ use super::{
     folder_path,
 };
 use crate::domain::{
-    AccessMode, AuthorizationError, FolderPicker, FolderSelection,
-    ReadDirError, Storage, StorageFolder, StoragePath,
+    AuthorizationError, FolderPicker, FolderSelection, ReadDirError, Storage,
+    StorageFolder, StoragePath,
 };
 use futures::TryStreamExt;
 
@@ -89,13 +89,15 @@ impl FolderPicker for LocalStorageConfig {
         folder_id: &str,
         writable: bool,
     ) -> Result<FolderSelection, AuthorizationError> {
+        if !writable {
+            return Err(AuthorizationError::PermissionDenied);
+        }
         let path = folder_path(folder_id)?;
         let storage = self.open_for_picker().await?;
         drop(storage.read_dir(path).await.map_err(picker_read_error)?);
-        if writable
-            && let Some(access) = storage.access()
+        if let Some(access) = storage.access()
             && !access
-                .check(AccessMode::ReadWrite, false)
+                .check(false)
                 .await
                 .map_err(|_| AuthorizationError::PermissionDenied)?
         {
