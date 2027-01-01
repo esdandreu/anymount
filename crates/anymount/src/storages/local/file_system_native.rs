@@ -322,7 +322,7 @@ fn picker_io_error(error: std::io::Error) -> AuthorizationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{FolderPicker, MountConfig, Storage, StorageConfig};
+    use crate::domain::{MountConfig, Storage, StorageConfig};
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
     use tempfile::TempDir;

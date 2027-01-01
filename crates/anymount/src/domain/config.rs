@@ -1,6 +1,6 @@
 use super::{
     AccessMode, ConnectStorageError, CreateFolderPickerError, DriverConfig,
-    MountFolderPicker, MountRuntime, StorageConfig,
+    FolderPicker, MountRuntime, StorageConfig,
 };
 use std::path::PathBuf;
 
@@ -38,14 +38,11 @@ impl MountConfig {
     /// Returns an error if picking is unsupported or setup fails.
     pub fn folder_picker(
         &self,
-    ) -> Result<MountFolderPicker, CreateFolderPickerError> {
+    ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
         let picker = self
             .storage
             .clone()
             .create_folder_picker(self.name.clone())?;
-        Ok(MountFolderPicker::new(
-            picker,
-            AccessMode::for_mount(self.read_only),
-        ))
+        Ok(picker.restrict_access(AccessMode::for_mount(self.read_only)))
     }
 }

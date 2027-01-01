@@ -1,7 +1,5 @@
-mod mount_folder_picker;
 mod mount_runtime;
 
-pub use mount_folder_picker::MountFolderPicker;
 pub use mount_runtime::MountRuntime;
 
 use async_trait::async_trait;

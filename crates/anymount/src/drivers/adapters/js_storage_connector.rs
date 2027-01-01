@@ -1,8 +1,8 @@
 use crate::domain::{
     AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CreateFolderPickerError, FolderPicker,
-    FolderSelection, MountFolderPicker, MountRuntime, ReadDirError, Storage,
-    StorageConfig, StorageKind, StoragePath,
+    FolderSelection, MountRuntime, ReadDirError, Storage, StorageConfig,
+    StorageKind, StoragePath,
 };
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
@@ -194,7 +194,8 @@ struct DirectoryEntry {
 /// Browses storage folders and configures a mount for the selection.
 #[wasm_bindgen]
 pub struct JsFolderPicker {
-    picker: MountFolderPicker,
+    picker: Box<dyn FolderPicker>,
+    mode: AccessMode,
     redirect: RedirectSession,
 }
 
@@ -234,11 +235,10 @@ impl JsFolderPicker {
                 }
             },
         )?;
+        let mode = AccessMode::for_mount(read_only);
         Ok(Self {
-            picker: MountFolderPicker::new(
-                picker,
-                AccessMode::for_mount(read_only),
-            ),
+            picker: picker.restrict_access(mode),
+            mode,
             redirect,
         })
     }
@@ -259,7 +259,7 @@ impl JsFolderPicker {
             .authorization()
             .ok_or_else(unsupported_redirect)?;
         self.redirect
-            .begin(authorization, redirect_uri, self.picker.access_mode())
+            .begin(authorization, redirect_uri, self.mode)
             .await
     }
 
@@ -274,9 +274,7 @@ impl JsFolderPicker {
             .picker
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect
-            .complete(authorization, self.picker.access_mode())
-            .await
+        self.redirect.complete(authorization, self.mode).await
     }
 
     /// Lists child folders as JSON records with opaque IDs and names.

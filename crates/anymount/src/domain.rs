@@ -21,8 +21,8 @@ pub use config_repository::{
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{
-    ConnectMountError, DisconnectMountError, Mount, MountFolderPicker,
-    MountRuntime, UnregisterMountError,
+    ConnectMountError, DisconnectMountError, Mount, MountRuntime,
+    UnregisterMountError,
 };
 pub use storage::{
     AccessMode, ConnectStorageError, DirStream, InvalidStoragePath,
