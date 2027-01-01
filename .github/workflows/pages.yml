@@ -24,7 +24,7 @@ jobs:
             - uses: jdx/mise-action@v2
             - name: Build examples
               env:
-                  ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID: ${{ secrets.ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID }}
+                  ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID: ${{ secrets.ANYMOUNT_EXAMPLES_DEFAULT_ONEDRIVE_CLIENT_ID }}
               run: |
                   [[ -n "$ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID" ]] || unset ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID
                   mise run 'examples:*:build'
