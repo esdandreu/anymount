@@ -1,7 +1,10 @@
 use serde::{Serialize, Serializer};
 use std::path::PathBuf;
 
-use super::{ConnectStorageError, DriverConfig, StorageConnector};
+use super::{
+    AuthorizationError, ConnectStorageError, DriverConfig, FolderPicker,
+    StorageConnector,
+};
 
 pub struct Config {
     pub mount: MountConfig,
@@ -35,6 +38,20 @@ pub trait StorageConfig:
         &self,
         identity: String,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError>;
+
+    /// Prepares folder selection for the host's stable record identity.
+    ///
+    /// Returns `None` when these settings do not support folder selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the picker settings are invalid or setup fails.
+    fn create_folder_picker(
+        self: Box<Self>,
+        _identity: String,
+    ) -> Result<Option<Box<dyn FolderPicker>>, AuthorizationError> {
+        Ok(None)
+    }
 }
 
 #[derive(Serialize)]

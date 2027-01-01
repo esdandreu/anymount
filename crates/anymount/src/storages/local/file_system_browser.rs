@@ -4,13 +4,15 @@ use super::{
 };
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StorageAccess,
-    StorageAccessError, StoragePath, WriteFileError, WriteFileSession,
+    AuthorizationError, ConnectStorageError, DirEntry, DirStream,
+    MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
+    StartWriteFileError, StorageAccess, StorageAccessError, StoragePath,
+    WriteFileError, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::io::{AsyncWrite, AsyncWriteExt};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use std::path::Path;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -19,22 +21,21 @@ use wasm_bindgen_futures::JsFuture;
 pub struct FileSystem {
     handle: JsValue,
     child: Option<String>,
+    directory: StoragePath,
+    read_only: bool,
 }
 
 impl LocalStorage {
     /// Uses an existing browser-authorized directory handle.
     pub fn from_directory_handle(handle: JsValue) -> Self {
         Self {
-            file_system: FileSystem::new(handle),
-        }
-    }
-}
-
-impl FileSystem {
-    fn new(handle: JsValue) -> Self {
-        Self {
-            handle,
-            child: None,
+            file_system: FileSystem {
+                handle,
+                child: None,
+                directory: StoragePath::root(),
+                read_only: false,
+            },
+            read_only: false,
         }
     }
 }
@@ -48,38 +49,36 @@ impl LocalFileSystem for FileSystem {
         &self,
         path: StoragePath,
     ) -> Result<DirStream, ReadDirError> {
-        let parts: Vec<_> = path.as_path().iter().collect();
         let directory = self
-            .directory_handle(&parts)
+            .directory_handle(path.as_path())
             .await
-            .map_err(|error| self.read_dir_error(error))?;
+            .map_err(read_dir_error)?;
         let iterator = call(&directory, "values", &Array::new())
-            .map_err(|error| self.read_dir_error(error))?;
-        let storage = self.clone();
+            .map_err(read_dir_error)?;
         Ok(Box::pin(futures::stream::unfold(
-            Some((iterator, storage)),
+            Some(iterator),
             |state| async move {
-                let (iterator, storage) = state?;
+                let iterator = state?;
                 let result = async {
                     let next = call_async(&iterator, "next", &Array::new())
                         .await
-                        .map_err(|error| storage.read_dir_error(error))?;
+                        .map_err(read_dir_error)?;
                     let done = Reflect::get(&next, &JsValue::from_str("done"))
-                        .map_err(|error| storage.read_dir_error(error))?;
+                        .map_err(read_dir_error)?;
                     if done.as_bool().unwrap_or(false) {
                         return Ok(None);
                     }
                     let entry =
                         Reflect::get(&next, &JsValue::from_str("value"))
-                            .map_err(|error| storage.read_dir_error(error))?;
+                            .map_err(read_dir_error)?;
                     let name = Reflect::get(&entry, &JsValue::from_str("name"))
-                        .map_err(|error| storage.read_dir_error(error))?
+                        .map_err(read_dir_error)?
                         .as_string()
                         .ok_or_else(|| ReadDirError::Unknown {
                             message: "directory entry has no name".to_owned(),
                         })?;
                     let kind = Reflect::get(&entry, &JsValue::from_str("kind"))
-                        .map_err(|error| storage.read_dir_error(error))?
+                        .map_err(read_dir_error)?
                         .as_string()
                         .ok_or_else(|| ReadDirError::Unknown {
                             message: "directory entry has no kind".to_owned(),
@@ -104,9 +103,7 @@ impl LocalFileSystem for FileSystem {
                 }
                 .await;
                 match result {
-                    Ok(Some(entry)) => {
-                        Some((Ok(entry), Some((iterator, storage))))
-                    }
+                    Ok(Some(entry)) => Some((Ok(entry), Some(iterator))),
                     Ok(None) => None,
                     Err(error) => Some((Err(error), None)),
                 }
@@ -178,29 +175,44 @@ impl LocalFileSystem for FileSystem {
                 .map_err(|error| self.start_write_file_error(error))?;
         Ok(Box::new(WriteSession::new(self, writable)))
     }
+
+    async fn create_directory(
+        &self,
+        path: StoragePath,
+    ) -> Result<(), AuthorizationError> {
+        if self.read_only {
+            return Err(AuthorizationError::PermissionDenied);
+        }
+        let (directories, name) =
+            entry_path(path.as_path()).ok_or(AuthorizationError::Setup)?;
+        let parent = self
+            .directory_handle(directories)
+            .await
+            .map_err(authorization_error)?;
+        // The browser has no exclusive create, so check for an existing entry.
+        match resolve_child_directory(&parent, name).await {
+            Ok(_) => return Err(AuthorizationError::Setup),
+            Err(error)
+                if error_name(&error).as_deref() == Some("NotFoundError") => {}
+            Err(error) => return Err(authorization_error(error)),
+        }
+        let options = Object::new();
+        Reflect::set(&options, &"create".into(), &JsValue::TRUE)
+            .map_err(authorization_error)?;
+        call_async(
+            &parent,
+            "getDirectoryHandle",
+            &Array::of2(&JsValue::from_str(name), &options),
+        )
+        .await
+        .map_err(authorization_error)?;
+        Ok(())
+    }
 }
 
 impl FileSystem {
-    fn error_name(&self, error: &JsValue) -> Option<String> {
-        let name = Reflect::get(error, &JsValue::from_str("name"))
-            .ok()
-            .and_then(|value| value.as_string());
-        name
-    }
-
-    fn read_dir_error(&self, error: JsValue) -> ReadDirError {
-        match self.error_name(&error).as_deref() {
-            Some("NotFoundError") => ReadDirError::NotFound,
-            Some("NotAllowedError") => ReadDirError::PermissionDenied,
-            Some("TypeMismatchError") => ReadDirError::NotADirectory,
-            _ => ReadDirError::Unknown {
-                message: js_message(&error),
-            },
-        }
-    }
-
     fn read_file_error(&self, error: JsValue) -> ReadFileAtError {
-        match self.error_name(&error).as_deref() {
+        match error_name(&error).as_deref() {
             Some("NotFoundError") => ReadFileAtError::NotFound,
             Some("NotAllowedError") => ReadFileAtError::PermissionDenied,
             Some("TypeMismatchError") => ReadFileAtError::NotAFile,
@@ -211,7 +223,7 @@ impl FileSystem {
     }
 
     fn start_write_file_error(&self, error: JsValue) -> StartWriteFileError {
-        match self.error_name(&error).as_deref() {
+        match error_name(&error).as_deref() {
             Some("NotFoundError") => StartWriteFileError::NotFound,
             Some("NotAllowedError") => StartWriteFileError::PermissionDenied,
             Some("TypeMismatchError") => StartWriteFileError::NotAFile,
@@ -222,7 +234,7 @@ impl FileSystem {
     }
 
     pub fn write_error(&self, error: JsValue) -> WriteFileError {
-        match self.error_name(&error).as_deref() {
+        match error_name(&error).as_deref() {
             Some("NotFoundError") => WriteFileError::NotFound,
             Some("NotAllowedError") => WriteFileError::PermissionDenied,
             Some("TypeMismatchError") => WriteFileError::NotAFile,
@@ -232,24 +244,16 @@ impl FileSystem {
         }
     }
 
-    async fn directory_handle(
-        &self,
-        directories: &[&std::ffi::OsStr],
-    ) -> Result<JsValue, JsValue> {
+    async fn directory_handle(&self, path: &Path) -> Result<JsValue, JsValue> {
         let mut parent = self.handle.clone();
         if let Some(child) = &self.child {
             parent = resolve_child_directory(&parent, child).await?;
         }
-        for directory in directories {
+        for directory in self.directory.as_path().iter().chain(path.iter()) {
             let name = directory
                 .to_str()
                 .ok_or_else(|| JsValue::from_str("path is not UTF-8"))?;
-            parent = call_async(
-                &parent,
-                "getDirectoryHandle",
-                &Array::of1(&JsValue::from_str(name)),
-            )
-            .await?;
+            parent = resolve_child_directory(&parent, name).await?;
         }
         Ok(parent)
     }
@@ -259,14 +263,11 @@ impl FileSystem {
         path: StoragePath,
         create: bool,
     ) -> Result<JsValue, JsValue> {
-        let parts: Vec<_> = path.as_path().iter().collect();
-        let (name, directories) = parts
-            .split_last()
-            .ok_or_else(|| JsValue::from_str("file path is empty"))?;
+        let (directories, name) =
+            entry_path(path.as_path()).ok_or_else(|| {
+                JsValue::from_str("file path is empty or not UTF-8")
+            })?;
         let parent = self.directory_handle(directories).await?;
-        let name = name
-            .to_str()
-            .ok_or_else(|| JsValue::from_str("path is not UTF-8"))?;
         let options = Object::new();
         Reflect::set(
             &options,
@@ -282,36 +283,44 @@ impl FileSystem {
     }
 }
 
+fn entry_path(path: &Path) -> Option<(&Path, &str)> {
+    Some((path.parent()?, path.file_name()?.to_str()?))
+}
+
 pub async fn connect_local(
     path: &str,
-) -> Result<Box<dyn Storage>, ConnectStorageError> {
+    directory: StoragePath,
+    read_only: bool,
+) -> Result<LocalStorage, ConnectStorageError> {
     let parsed =
         parse_path(path).ok_or_else(|| ConnectStorageError::Failed {
             kind: "local",
             message: "invalid local source path".into(),
         })?;
-    let handle =
-        open_directory_handle(&JsValue::from_str(parsed.root_key), None)
-            .await
-            .map_err(|error| ConnectStorageError::Failed {
-                kind: "local",
-                message: format!(
-                    "could not read saved directory handle: {}",
-                    js_message(&error)
-                ),
-            })?;
+    let handle = open_directory_handle(&JsValue::from_str(parsed.root_key))
+        .await
+        .map_err(|error| ConnectStorageError::Failed {
+            kind: "local",
+            message: format!(
+                "could not read saved directory handle: {}",
+                js_message(&error)
+            ),
+        })?;
     if handle.is_null() || handle.is_undefined() {
         return Err(ConnectStorageError::MissingInput {
             kind: "local",
             input: "directory handle",
         });
     }
-    Ok(Box::new(LocalStorage {
+    Ok(LocalStorage {
         file_system: FileSystem {
             handle,
             child: parsed.child_name.map(str::to_owned),
+            directory,
+            read_only,
         },
-    }))
+        read_only,
+    })
 }
 
 pub async fn resolve_child_directory(
@@ -352,12 +361,33 @@ pub fn call(
     function.apply(receiver, args)
 }
 
+fn error_name(error: &JsValue) -> Option<String> {
+    Reflect::get(error, &"name".into()).ok()?.as_string()
+}
+
+fn read_dir_error(error: JsValue) -> ReadDirError {
+    match error_name(&error).as_deref() {
+        Some("NotFoundError") => ReadDirError::NotFound,
+        Some("NotAllowedError") => ReadDirError::PermissionDenied,
+        Some("TypeMismatchError") => ReadDirError::NotADirectory,
+        _ => ReadDirError::Unknown {
+            message: js_message(&error),
+        },
+    }
+}
+
+fn authorization_error(error: JsValue) -> AuthorizationError {
+    match error_name(&error).as_deref() {
+        Some("NotAllowedError") => AuthorizationError::PermissionDenied,
+        Some("NotFoundError" | "TypeMismatchError" | "TypeError") => {
+            AuthorizationError::Setup
+        }
+        _ => AuthorizationError::Temporary,
+    }
+}
+
 fn connect_permission_error(error: JsValue) -> StorageAccessError {
-    match Reflect::get(&error, &JsValue::from_str("name"))
-        .ok()
-        .and_then(|value| value.as_string())
-        .as_deref()
-    {
+    match error_name(&error).as_deref() {
         Some("NotAllowedError") => StorageAccessError::PermissionDenied,
         _ => StorageAccessError::Failed {
             message: js_message(&error),
@@ -382,7 +412,11 @@ impl StorageAccess for FileSystem {
         Reflect::set(
             &options,
             &JsValue::from_str("mode"),
-            &JsValue::from_str("readwrite"),
+            &JsValue::from_str(if self.read_only {
+                "read"
+            } else {
+                "readwrite"
+            }),
         )
         .map_err(connect_permission_error)?;
         let mut permission =
@@ -404,7 +438,7 @@ impl StorageAccess for FileSystem {
             return Ok(false);
         }
         match self
-            .directory_handle(&[])
+            .directory_handle(Path::new(""))
             .await
             .map_err(connect_permission_error)
         {
@@ -421,13 +455,16 @@ impl StorageAccess for FileSystem {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        LocalStorage, ReadFileAtError, Storage, StoragePath, connect_local,
+    use super::{LocalFileSystem, LocalStorage, connect_local};
+    use crate::domain::{
+        AuthorizationError, ReadFileAtError, StartWriteFileError, Storage,
+        StoragePath,
     };
     use crate::test_utils::{
         mock_directory_handle_store,
         mocks::{FakeBrowserDirectoryHandle, FakeWriter},
     };
+    use futures::{TryStreamExt, io::AsyncWriteExt};
     use js_sys::{Function, Reflect};
     use std::path::PathBuf;
     use wasm_bindgen::JsValue;
@@ -459,10 +496,14 @@ mod tests {
         .call0(&JsValue::UNDEFINED)
         .expect("parent handle");
         handles.set(&"/workspace".into(), &parent);
-        let storage = connect_local("/workspace/child").await.expect("connect");
-        let missing = connect_local("/workspace/missing")
-            .await
-            .expect("deferred connect");
+        let storage =
+            connect_local("/workspace/child", StoragePath::root(), false)
+                .await
+                .expect("connect");
+        let missing =
+            connect_local("/workspace/missing", StoragePath::root(), false)
+                .await
+                .expect("deferred connect");
         assert_eq!(
             Reflect::get(&parent, &"lookups".into())
                 .expect("lookups")
@@ -506,6 +547,117 @@ mod tests {
                 .expect("revoked while resolving child")
         );
         assert!(access.check(true).await.is_err());
+        restore
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB");
+    }
+
+    #[wasm_bindgen_test]
+    async fn browser_mounts_scope_and_enforces_read_only() {
+        let (restore, handles) = mock_directory_handle_store();
+        let scoped: JsValue = FakeBrowserDirectoryHandle::default().into();
+        let root = Function::new_with_args(
+            "scoped",
+            r#"
+            const children = new Map([['file', { kind: 'file', name: 'file' }]]);
+            scoped.values = async function* () { yield* children.values(); };
+            scoped.getDirectoryHandle = async (name, { create } = {}) => {
+                if (!children.has(name)) {
+                    if (!create) throw new DOMException('missing', 'NotFoundError');
+                    children.set(name, { kind: 'directory', name });
+                }
+                const entry = children.get(name);
+                if (entry.kind !== 'directory') throw new DOMException('file', 'TypeMismatchError');
+                return entry;
+            };
+            const branch = (expected, child) => ({
+                async getDirectoryHandle(name) {
+                    if (name !== expected) throw new DOMException('missing', 'NotFoundError');
+                    return child;
+                }
+            });
+            return Object.assign(branch('child', branch('a', branch('b', scoped))), {
+                async queryPermission({ mode }) {
+                    return mode === 'read' ? 'granted' : 'prompt';
+                },
+                async requestPermission({ mode }) {
+                    return mode === 'readwrite' ? 'granted' : 'denied';
+                }
+            });
+            "#,
+        )
+        .call1(&JsValue::UNDEFINED, &scoped)
+        .expect("parent handle");
+        handles.set(&"/workspace".into(), &root);
+        let scope = StoragePath::try_from(PathBuf::from("a/b")).expect("scope");
+        let readonly = connect_local("/workspace/child", scope.clone(), true)
+            .await
+            .expect("connect read-only");
+        let access = readonly.access().expect("access");
+        assert!(access.check(false).await.expect("read permission"));
+        let file = StoragePath::try_from(PathBuf::from("file")).expect("path");
+        let mut writer = FakeWriter::new();
+        readonly
+            .read_file_at(file.clone(), &mut writer, 1..3)
+            .await
+            .expect("read within scope");
+        assert_eq!(writer.bytes, [1, 2]);
+        assert!(matches!(
+            readonly.start_write_file(file.clone()).await,
+            Err(StartWriteFileError::PermissionDenied)
+        ));
+        let created =
+            StoragePath::try_from(PathBuf::from("created")).expect("path");
+        assert_eq!(
+            readonly.file_system.create_directory(created.clone()).await,
+            Err(AuthorizationError::PermissionDenied)
+        );
+
+        let writable = connect_local("/workspace/child", scope, false)
+            .await
+            .expect("connect writable");
+        let access = writable.access().expect("access");
+        assert!(!access.check(false).await.expect("write permission"));
+        assert!(access.check(true).await.expect("request write permission"));
+        let mut session = writable
+            .start_write_file(file.clone())
+            .await
+            .expect("start write within scope");
+        session.write_all(b"scoped").await.expect("write");
+        session.finish().await.expect("commit");
+        let mut writer = FakeWriter::new();
+        readonly
+            .read_file_at(file.clone(), &mut writer, 0..6)
+            .await
+            .expect("read committed data");
+        assert_eq!(writer.bytes, b"scoped");
+        writable
+            .file_system
+            .create_directory(created.clone())
+            .await
+            .expect("create within scope");
+        assert_eq!(
+            writable.file_system.create_directory(created).await,
+            Err(AuthorizationError::Setup)
+        );
+        assert_eq!(
+            writable.file_system.create_directory(file).await,
+            Err(AuthorizationError::Setup)
+        );
+        let entries = writable
+            .read_dir(StoragePath::root())
+            .await
+            .expect("list scoped root")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("list entries");
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.file_name(), entry.is_dir()))
+                .collect::<Vec<_>>(),
+            [("file".to_owned(), false), ("created".to_owned(), true)]
+        );
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore IndexedDB");

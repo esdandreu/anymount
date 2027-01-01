@@ -14,9 +14,9 @@ mise run examples:note-editor:serve
 ```
 
 Open `http://localhost:4173`. For a local workspace, select `local`, enter a
-workspace name, and click **Choose parent directory**. Then click **Choose
-workspace directory** and select a direct child of that parent to add the
-workspace. **Cancel folder setup** clears the parent selection.
+workspace name, and click **Choose parent directory**. After granting browser
+access, browse or create a subfolder in the app and select it as the workspace.
+**Cancel folder setup** discards the pending selection.
 
 For `onedrive`, add the workspace and select **Sign in**. Enter your Microsoft
 application (client) ID if the workspace form requires it. To embed a default,
@@ -28,7 +28,8 @@ in the app registration you use.
 Use **Active workspace** to switch between notes. Click **Reconnect workspace**
 if the browser needs permission again. To replace the parent of the active local
 workspace, including when its saved handle is missing, click **Rebind existing
-workspace** and select a parent that contains a child with the original name.
+workspace** and select a parent that contains the original workspace folder
+at the same relative path.
 
 Run the adapter tests with:
 

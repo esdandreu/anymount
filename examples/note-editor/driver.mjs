@@ -17,22 +17,13 @@ export async function selectParentDirectory(host = globalThis) {
   return host.showDirectoryPicker(options);
 }
 
-export async function bindWorkspace(parentHandle, saveDirectoryHandle, source, host = globalThis) {
-  let selection;
-  if (source === undefined) {
-    const child = await host.showDirectoryPicker(options);
-    const relative = await parentHandle.resolve(child);
-    if (!relative || relative.length !== 1 || relative[0] !== child.name) {
-      throw new Error("Choose a direct child of the selected parent directory.");
-    }
-    selection = { parentHandle, childName: child.name };
-  } else {
-    selection = { parentHandle, source };
-  }
+export async function bindWorkspace(saveDirectoryHandle, selection, host = globalThis) {
+  const parentHandle = await selectParentDirectory(host);
   if ((await parentHandle.queryPermission(options)) !== "granted") {
     throw new Error("Workspace permission is needed.");
   }
-  return saveDirectoryHandle(selection);
+  await saveDirectoryHandle({ parentHandle, ...selection });
+  return parentHandle;
 }
 
 export class NoteWorkspace {
@@ -57,6 +48,12 @@ export class NoteWorkspace {
     if (error?.name === "DisconnectedError" || (error?.name === "NotAllowedError" &&
       this.#mounted && !this.driver.is_connected(this.id))) return "permission";
     return null;
+  }
+
+  async mount() {
+    this.#connector ??= this.connectorFor();
+    await this.driver.mount_workspace(this.id, this.id, this.#connector);
+    this.#mounted = true;
   }
 
   async load() {

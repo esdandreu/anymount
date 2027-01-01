@@ -64,9 +64,25 @@
           <input id="workspace-name" required />
           <div id="storage-fields"></div>
           <button type="submit">Add workspace</button>
-          <button id="cancel-folder-setup" type="button" hidden>Cancel folder setup</button>
         </fieldset>
       </form>
+      <section id="folder-picker" hidden aria-labelledby="folder-picker-title">
+        <h2 id="folder-picker-title">Choose a workspace folder</h2>
+        <p id="folder-path" aria-live="polite"></p>
+        <fieldset id="folder-picker-inputs" disabled>
+          <legend>Folders</legend>
+          <button id="up" type="button" disabled>Up</button>
+          <p id="empty-folders" hidden>No folders here yet.</p>
+          <ul id="folders"></ul>
+          <form id="new-folder">
+            <label for="folder-name">New folder name</label>
+            <input id="folder-name" required />
+            <button type="submit">Create folder</button>
+          </form>
+          <button id="select-folder" type="button" disabled>Use this folder</button>
+          <button id="cancel-folder-setup" type="button">Cancel folder setup</button>
+        </fieldset>
+      </section>
       <label for="workspace">Active workspace</label>
       <select id="workspace" disabled>
         <option value="" disabled selected>Select a workspace</option>

@@ -8,9 +8,9 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StoragePath,
-    WriteFileSession,
+    AuthorizationError, ConnectStorageError, DirEntry, DirStream,
+    MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
+    StartWriteFileError, StoragePath, WriteFileSession,
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
@@ -25,16 +25,30 @@ fn local_error(message: impl std::fmt::Display) -> ConnectStorageError {
 
 pub async fn connect_local(
     path: &str,
-) -> Result<Box<dyn Storage>, ConnectStorageError> {
+    directory: StoragePath,
+    read_only: bool,
+) -> Result<LocalStorage, ConnectStorageError> {
     let settings = dirs::config_local_dir()
         .map(|dir| dir.join("anymount").join("local").join("bindings.json"));
-    connect_with_settings(path, settings.as_deref())
+    let root = connect_with_settings(path, settings.as_deref())?;
+    let root = if directory.as_path().as_os_str().is_empty() {
+        root
+    } else {
+        root.open_dir(directory.as_path()).map_err(local_error)?
+    };
+    Ok(LocalStorage {
+        file_system: FileSystem {
+            root: Ok(std::sync::Arc::new(root)),
+            chunk_size: DEFAULT_LOCAL_CHUNK_SIZE,
+        },
+        read_only,
+    })
 }
 
 fn connect_with_settings(
     path: &str,
     settings: Option<&Path>,
-) -> Result<Box<dyn Storage>, ConnectStorageError> {
+) -> Result<Dir, ConnectStorageError> {
     let parsed =
         parse_path(path).ok_or_else(|| local_error("invalid local source"))?;
     let binding = if let Some(settings) = settings {
@@ -83,12 +97,7 @@ fn connect_with_settings(
         }
         None => parent,
     };
-    Ok(Box::new(LocalStorage {
-        file_system: FileSystem {
-            root: Ok(std::sync::Arc::new(root)),
-            chunk_size: DEFAULT_LOCAL_CHUNK_SIZE,
-        },
-    }))
+    Ok(root)
 }
 
 #[derive(Clone)]
@@ -108,6 +117,7 @@ impl LocalStorage {
     pub fn new(root: PathBuf) -> Self {
         Self {
             file_system: FileSystem::new(root),
+            read_only: false,
         }
     }
 
@@ -286,12 +296,36 @@ impl LocalFileSystem for FileSystem {
         .await?;
         Ok(Box::new(session))
     }
+
+    async fn create_directory(
+        &self,
+        path: StoragePath,
+    ) -> Result<(), AuthorizationError> {
+        let root = self
+            .root
+            .as_ref()
+            .map_err(root_io_error)
+            .map_err(picker_io_error)?
+            .clone();
+        tokio::task::spawn_blocking(move || root.create_dir(path.as_path()))
+            .await
+            .map_err(|_| AuthorizationError::Temporary)?
+            .map_err(picker_io_error)
+    }
+}
+
+fn picker_io_error(error: std::io::Error) -> AuthorizationError {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        AuthorizationError::PermissionDenied
+    } else {
+        AuthorizationError::Setup
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::StorageConfig;
+    use crate::domain::{Storage, StorageConfig};
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
     use tempfile::TempDir;
@@ -361,16 +395,9 @@ mod tests {
             .expect("json"),
         )
         .expect("write bindings");
-        let storage = connect_with_settings(&source, Some(&settings))
+        let root = connect_with_settings(&source, Some(&settings))
             .expect("connect bound child");
-        let entries = storage
-            .read_dir(StoragePath::root())
-            .await
-            .expect("read child");
-        let entries: Vec<_> = futures::TryStreamExt::try_collect(entries)
-            .await
-            .expect("entries");
-        assert!(entries.iter().any(|entry| entry.file_name() == "example"));
+        assert!(root.is_file("example"));
         assert!(
             connect_with_settings(
                 &format!("root:{id}/missing"),

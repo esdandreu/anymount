@@ -34,6 +34,14 @@ pub fn mock_directory_handle_store() -> (Function, Map) {
                                 transaction.oncomplete();
                             });
                             return {};
+                        },
+                        delete(key) {
+                            if (mode !== 'readwrite') throw new Error('wrong mode for delete');
+                            queueMicrotask(() => {
+                                handles.delete(key);
+                                transaction.oncomplete();
+                            });
+                            return {};
                         }
                     };
                 } };

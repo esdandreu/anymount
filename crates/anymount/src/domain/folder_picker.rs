@@ -1,0 +1,47 @@
+use async_trait::async_trait;
+
+use super::{
+    Authorization, AuthorizationError, FolderSelection, StorageFolder,
+};
+
+/// Browses a storage provider and prepares a mount rooted at a selected folder.
+#[async_trait(?Send)]
+pub trait FolderPicker {
+    /// Exposes setup sign-in when required by the provider.
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        None
+    }
+
+    /// Lists child folders. Pass `None` to start at the provider's root.
+    ///
+    /// # Errors
+    /// Returns an error if the parent is invalid or cannot be listed.
+    async fn list(
+        &self,
+        parent: Option<&str>,
+    ) -> Result<Vec<StorageFolder>, AuthorizationError>;
+
+    /// Creates a child folder under the given parent or provider root.
+    ///
+    /// # Errors
+    /// Returns an error if the name or parent is invalid or creation fails.
+    async fn create(
+        &self,
+        parent: Option<&str>,
+        name: &str,
+    ) -> Result<StorageFolder, AuthorizationError>;
+
+    /// Returns mount settings without picker credentials and a permission ID
+    /// if the picker created a persistent provider grant.
+    ///
+    /// `writable` requests write access in addition to read access. A grant
+    /// can outlive a canceled sign-in or a removed mount.
+    ///
+    /// # Errors
+    /// Returns an error if the folder is invalid or cannot be granted access.
+    async fn select(
+        &self,
+        folder_id: &str,
+        writable: bool,
+    ) -> Result<FolderSelection, AuthorizationError>;
+}

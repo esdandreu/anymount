@@ -1,12 +1,14 @@
 use crate::domain::{
     Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, RedirectAuthorizationFlow, Storage, StorageConfig,
-    StorageConnector, StorageKind,
+    ConnectStorageError, FolderPicker, ReadDirError, Storage, StorageConfig,
+    StorageConnector, StorageKind, StoragePath,
 };
+use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
 use std::{
     cell::{Cell, RefCell},
     fmt,
+    path::PathBuf,
 };
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
@@ -14,9 +16,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
-    continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
-    redirect_sequence: Cell<u64>,
-    storage_key: JsValue,
+    redirect: RedirectSession,
 }
 
 impl fmt::Debug for JsStorageConnector {
@@ -27,26 +27,6 @@ impl fmt::Debug for JsStorageConnector {
 
 #[wasm_bindgen]
 impl JsStorageConnector {
-    /// Creates a connector from tagged storage JSON and a stable identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns `SetupError` if configuration or identity is missing or invalid.
-    #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
-        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
-            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
-        if identity.is_empty() || identity.len() > 256 {
-            return Err(authorization_error(AuthorizationError::Setup));
-        }
-        let storage_key =
-            JsValue::from_str(&format!("anymount.storage.redirect:{identity}"));
-        let connector = config
-            .create_connector(identity)
-            .map_err(connector_setup_error)?;
-        Ok(Self::with_connector(connector, storage_key))
-    }
-
     /// Lists the storage kinds registered for discovery in this build.
     ///
     /// Entries include the config kind and typed public setup fields.
@@ -75,6 +55,57 @@ impl JsStorageConnector {
         js_sys::JSON::parse(&json)
     }
 
+    /// Creates a connector from tagged storage JSON and a stable record identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `SetupError` for missing or invalid input.
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
+            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
+        let redirect =
+            RedirectSession::new("anymount.storage.redirect", &identity)?;
+        let connector = config
+            .create_connector(identity)
+            .map_err(connector_setup_error)?;
+        Ok(Self {
+            connector,
+            redirect,
+        })
+    }
+
+    /// Lists a storage-relative directory as JSON entry records.
+    ///
+    /// Pass an empty path to list the storage root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sign-in, connection, path validation, or listing
+    /// fails.
+    #[wasm_bindgen(js_name = readDir)]
+    pub async fn read_dir(&self, path: &str) -> Result<String, JsValue> {
+        let path =
+            StoragePath::try_from(PathBuf::from(path)).map_err(|_| {
+                js_error("InvalidPathError", "invalid storage path")
+            })?;
+        let storage = self.connect().await?;
+        let mut stream =
+            storage.read_dir(path).await.map_err(read_dir_error)?;
+        let mut entries = Vec::new();
+        while let Some(entry) = stream.next().await {
+            let entry = entry.map_err(read_dir_error)?;
+            entries.push(DirectoryEntry {
+                name: entry.file_name(),
+                is_dir: entry.is_dir(),
+                size: entry.size(),
+            });
+        }
+        serde_json::to_string(&entries).map_err(|_| {
+            js_error("StorageError", "directory could not be encoded")
+        })
+    }
+
     /// Stores the continuation in this tab and returns the sign-in URL.
     ///
     /// # Errors
@@ -86,7 +117,226 @@ impl JsStorageConnector {
         &self,
         redirect_uri: &str,
     ) -> Result<String, JsValue> {
-        let (authorization, flow) = self.redirect_flow()?;
+        let authorization = self
+            .connector
+            .authorization()
+            .ok_or_else(unsupported_redirect)?;
+        self.redirect.begin(authorization, redirect_uri).await
+    }
+
+    /// Completes the current page's redirect sign-in.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the callback cannot complete.
+    #[wasm_bindgen(js_name = completeRedirect)]
+    pub async fn complete_redirect(&self) -> Result<(), JsValue> {
+        let authorization = self
+            .connector
+            .authorization()
+            .ok_or_else(unsupported_redirect)?;
+        self.redirect.complete(authorization).await
+    }
+}
+
+impl JsStorageConnector {
+    /// Opens storage through the configured connector.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if sign-in or input is required, or connection fails.
+    pub async fn connect(&self) -> Result<Box<dyn Storage>, JsValue> {
+        self.connector.connect().await.map_err(|error| match error {
+            ConnectStorageError::NotAuthenticated { .. } => {
+                authorization_error(AuthorizationError::SignInRequired)
+            }
+            ConnectStorageError::Failed { .. } => {
+                js_error("StorageConnectionError", &error.to_string())
+            }
+            ConnectStorageError::MissingInput { .. } => {
+                js_error("SetupError", &error.to_string())
+            }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
+        Self {
+            connector,
+            redirect: RedirectSession::with_storage_key(JsValue::UNDEFINED),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct DirectoryEntry {
+    name: String,
+    is_dir: bool,
+    size: Option<u64>,
+}
+
+/// Browses storage folders and configures a mount for the selection.
+#[wasm_bindgen]
+pub struct JsFolderPicker {
+    picker: Box<dyn FolderPicker>,
+    redirect: RedirectSession,
+}
+
+impl fmt::Debug for JsFolderPicker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JsFolderPicker").finish_non_exhaustive()
+    }
+}
+
+#[wasm_bindgen]
+impl JsFolderPicker {
+    /// Creates a folder picker from tagged storage JSON and a stable identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NotSupportedError` if the config has no folder picker, or
+    /// `SetupError` if the config or identity is invalid.
+    #[wasm_bindgen(constructor)]
+    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+        let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
+            .map_err(|_| authorization_error(AuthorizationError::Setup))?;
+        let redirect =
+            RedirectSession::new("anymount.folder-picker.redirect", &identity)?;
+        let picker = config
+            .create_folder_picker(identity)
+            .map_err(authorization_error)?
+            .ok_or_else(|| {
+                js_error(
+                    "NotSupportedError",
+                    "storage does not support folder picking",
+                )
+            })?;
+        Ok(Self { picker, redirect })
+    }
+
+    /// Stores the setup continuation and returns the sign-in URL.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported sign-in, invalid redirects, unavailable tab storage,
+    /// or a changed grant.
+    #[wasm_bindgen(js_name = beginRedirect)]
+    pub async fn begin_redirect(
+        &self,
+        redirect_uri: &str,
+    ) -> Result<String, JsValue> {
+        let authorization = self
+            .picker
+            .authorization()
+            .ok_or_else(unsupported_redirect)?;
+        self.redirect.begin(authorization, redirect_uri).await
+    }
+
+    /// Completes setup sign-in without opening storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the callback cannot complete.
+    #[wasm_bindgen(js_name = completeRedirect)]
+    pub async fn complete_redirect(&self) -> Result<(), JsValue> {
+        let authorization = self
+            .picker
+            .authorization()
+            .ok_or_else(unsupported_redirect)?;
+        self.redirect.complete(authorization).await
+    }
+
+    /// Lists child folders as JSON records with opaque IDs and names.
+    ///
+    /// Omit the parent ID to list root folders.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parent is invalid or listing fails.
+    pub async fn list(
+        &self,
+        parent_id: Option<String>,
+    ) -> Result<String, JsValue> {
+        let folders = self
+            .picker
+            .list(parent_id.as_deref())
+            .await
+            .map_err(authorization_error)?;
+        encode_picker_result(&folders)
+    }
+
+    /// Creates a folder and returns its opaque ID and name as JSON.
+    ///
+    /// Omit the parent ID to create a folder at the root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parent is invalid or creation fails.
+    pub async fn create(
+        &self,
+        name: &str,
+        parent_id: Option<String>,
+    ) -> Result<String, JsValue> {
+        let folder = self
+            .picker
+            .create(parent_id.as_deref(), name)
+            .await
+            .map_err(authorization_error)?;
+        encode_picker_result(&folder)
+    }
+
+    /// Returns JSON with the tagged mount `config` and `permission_id` if
+    /// selection created a persistent permission.
+    ///
+    /// Pass `true` for read and write access, or `false` for read-only access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if selection or JSON encoding fails.
+    pub async fn select(
+        &self,
+        folder_id: &str,
+        writable: bool,
+    ) -> Result<String, JsValue> {
+        let selection = self
+            .picker
+            .select(folder_id, writable)
+            .await
+            .map_err(authorization_error)?;
+        encode_picker_result(&selection)
+    }
+}
+
+struct RedirectSession {
+    continuation: RefCell<Option<(String, AuthorizationAttempt)>>,
+    redirect_sequence: Cell<u64>,
+    storage_key: JsValue,
+}
+
+impl RedirectSession {
+    fn new(namespace: &str, identity: &str) -> Result<Self, JsValue> {
+        if identity.is_empty() || identity.len() > 256 {
+            return Err(authorization_error(AuthorizationError::Setup));
+        }
+        Ok(Self::with_storage_key(JsValue::from_str(&format!(
+            "{namespace}:{identity}"
+        ))))
+    }
+
+    fn with_storage_key(storage_key: JsValue) -> Self {
+        Self {
+            continuation: RefCell::new(None),
+            redirect_sequence: Cell::new(0),
+            storage_key,
+        }
+    }
+
+    async fn begin(
+        &self,
+        authorization: &dyn Authorization,
+        redirect_uri: &str,
+    ) -> Result<String, JsValue> {
+        let flow = authorization.redirect().ok_or_else(unsupported_redirect)?;
         validate_redirect_origin(redirect_uri)?;
         if authorization.credential_snapshot(0).is_some() {
             return Err(js_error(
@@ -125,14 +375,11 @@ impl JsStorageConnector {
         Ok(redirect.authorization_url)
     }
 
-    /// Completes the current page's redirect sign-in.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the callback cannot complete.
-    #[wasm_bindgen(js_name = completeRedirect)]
-    pub async fn complete_redirect(&self) -> Result<(), JsValue> {
-        let (authorization, flow) = self.redirect_flow()?;
+    async fn complete(
+        &self,
+        authorization: &dyn Authorization,
+    ) -> Result<(), JsValue> {
+        let flow = authorization.redirect().ok_or_else(unsupported_redirect)?;
         let callback = location_href()?;
         let record = self.load_continuation()?.ok_or_else(|| {
             authorization_error(AuthorizationError::InvalidCallback)
@@ -163,62 +410,7 @@ impl JsStorageConnector {
         }
         self.call_session_storage("removeItem", None)?;
         clear_result?;
-        exchange.await.map_err(authorization_error)?;
-        Ok(())
-    }
-}
-
-impl JsStorageConnector {
-    /// Opens storage through the configured connector.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if sign-in or input is required, or connection fails.
-    pub async fn connect(&self) -> Result<Box<dyn Storage>, JsValue> {
-        self.connector.connect().await.map_err(|error| match error {
-            ConnectStorageError::NotAuthenticated { .. } => {
-                authorization_error(AuthorizationError::SignInRequired)
-            }
-            ConnectStorageError::Failed { .. } => {
-                js_error("StorageConnectionError", &error.to_string())
-            }
-            ConnectStorageError::MissingInput { .. } => {
-                js_error("SetupError", &error.to_string())
-            }
-        })
-    }
-
-    fn with_connector(
-        connector: Box<dyn StorageConnector>,
-        storage_key: JsValue,
-    ) -> Self {
-        Self {
-            connector,
-            continuation: RefCell::new(None),
-            redirect_sequence: Cell::new(0),
-            storage_key,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
-        Self::with_connector(connector, JsValue::UNDEFINED)
-    }
-
-    fn redirect_flow(
-        &self,
-    ) -> Result<(&dyn Authorization, &dyn RedirectAuthorizationFlow), JsValue>
-    {
-        let unsupported = || {
-            js_error(
-                "NotSupportedError",
-                "storage does not support redirect sign-in",
-            )
-        };
-        let authorization =
-            self.connector.authorization().ok_or_else(unsupported)?;
-        let flow = authorization.redirect().ok_or_else(unsupported)?;
-        Ok((authorization, flow))
+        exchange.await.map_err(authorization_error)
     }
 
     fn call_session_storage(
@@ -253,6 +445,40 @@ impl JsStorageConnector {
         value.as_string().map(Some).ok_or_else(|| {
             authorization_error(AuthorizationError::InvalidCallback)
         })
+    }
+}
+
+fn unsupported_redirect() -> JsValue {
+    js_error(
+        "NotSupportedError",
+        "storage does not support redirect sign-in",
+    )
+}
+
+fn encode_picker_result(
+    value: &impl serde::Serialize,
+) -> Result<String, JsValue> {
+    serde_json::to_string(value).map_err(|_| {
+        js_error("StorageError", "folder picker result could not be encoded")
+    })
+}
+
+fn read_dir_error(error: ReadDirError) -> JsValue {
+    match error {
+        ReadDirError::Authorization(error) => authorization_error(error),
+        ReadDirError::NotFound => {
+            js_error("NotFoundError", "directory not found")
+        }
+        ReadDirError::NotADirectory => {
+            js_error("TypeMismatchError", "path is not a directory")
+        }
+        ReadDirError::PermissionDenied => {
+            js_error("PermissionDeniedError", "storage permission denied")
+        }
+        ReadDirError::Disconnected => {
+            js_error("DisconnectedError", "storage is disconnected")
+        }
+        _ => js_error("StorageError", "directory could not be read"),
     }
 }
 
