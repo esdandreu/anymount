@@ -7,7 +7,7 @@ pub enum AccessMode {
 
 impl AccessMode {
     /// Converts the mount's read-only policy into requested access.
-    pub fn for_mount(read_only: bool) -> Self {
+    pub fn new(read_only: bool) -> Self {
         if read_only {
             Self::Read
         } else {

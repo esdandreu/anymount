@@ -27,7 +27,7 @@ impl MountConfig {
         let connector = self.storage.create_connector(self.name.clone())?;
         Ok(MountRuntime::new(
             connector,
-            AccessMode::for_mount(self.read_only),
+            AccessMode::new(self.read_only),
         ))
     }
 
@@ -43,6 +43,6 @@ impl MountConfig {
             .storage
             .clone()
             .create_folder_picker(self.name.clone())?;
-        Ok(picker.restrict_access(AccessMode::for_mount(self.read_only)))
+        Ok(picker.restrict_access(AccessMode::new(self.read_only)))
     }
 }

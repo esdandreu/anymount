@@ -226,7 +226,7 @@ impl AsyncWrite for ChunkWriter {
 impl BlockingStorage {
     pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
         let identity = config.name.clone();
-        let mode = AccessMode::for_mount(config.read_only);
+        let mode = AccessMode::new(config.read_only);
         let storage = config.storage.clone();
         tokio::task::spawn_blocking(move || {
             Self::open(mode, move || storage.create_connector(identity))

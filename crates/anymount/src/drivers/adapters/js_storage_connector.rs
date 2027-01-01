@@ -77,10 +77,7 @@ impl JsStorageConnector {
             .create_connector(identity)
             .map_err(connector_setup_error)?;
         Ok(Self {
-            runtime: MountRuntime::new(
-                connector,
-                AccessMode::for_mount(read_only),
-            ),
+            runtime: MountRuntime::new(connector, AccessMode::new(read_only)),
             redirect,
         })
     }
@@ -235,7 +232,7 @@ impl JsFolderPicker {
                 }
             },
         )?;
-        let mode = AccessMode::for_mount(read_only);
+        let mode = AccessMode::new(read_only);
         Ok(Self {
             picker: picker.restrict_access(mode),
             mode,
