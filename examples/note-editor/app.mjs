@@ -5,12 +5,15 @@ import init, {
   forget_directory_handle,
   save_directory_handle,
 } from "./pkg/anymount_browser.js";
+import { installOneDriveDiagnostics } from "./diagnostics.mjs";
 import {
   NoteWorkspace,
   bindWorkspace,
   directoryField,
   supportsDirectory,
 } from "./driver.mjs";
+
+installOneDriveDiagnostics();
 
 const status = document.querySelector("#status");
 const workspace = document.querySelector("#workspace");
