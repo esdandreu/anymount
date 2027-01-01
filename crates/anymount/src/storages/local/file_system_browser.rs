@@ -460,6 +460,7 @@ mod tests {
         AuthorizationError, ReadFileAtError, StartWriteFileError, Storage,
         StoragePath,
     };
+    use crate::drivers::adapters::{JsFolderPicker, JsStorageConnector};
     use crate::test_utils::{
         mock_directory_handle_store,
         mocks::{FakeBrowserDirectoryHandle, FakeWriter},
@@ -590,9 +591,27 @@ mod tests {
         .expect("parent handle");
         handles.set(&"/workspace".into(), &root);
         let scope = StoragePath::try_from(PathBuf::from("a/b")).expect("scope");
-        let readonly = connect_local("/workspace/child", scope.clone(), true)
+        let picker = JsFolderPicker::new(
+            r#"{"type":"local","path":"/workspace/child"}"#,
+            "workspace".into(),
+            false,
+        )
+        .expect("folder picker");
+        let saved = picker
+            .select("a/b", false)
             .await
-            .expect("connect read-only");
+            .expect("select read-only folder");
+        let saved: serde_json::Value =
+            serde_json::from_str(&saved).expect("saved selection");
+        assert!(saved["config"].get("read_only").is_none());
+        let read_only = saved["read_only"].as_bool().expect("mount setting");
+        let config = saved["config"].to_string();
+        let readonly =
+            JsStorageConnector::new(&config, "workspace".into(), read_only)
+                .expect("saved connector")
+                .connect()
+                .await
+                .expect("connect read-only");
         let access = readonly.access().expect("access");
         assert!(access.check(false).await.expect("read permission"));
         let file = StoragePath::try_from(PathBuf::from("file")).expect("path");
@@ -608,9 +627,19 @@ mod tests {
         ));
         let created =
             StoragePath::try_from(PathBuf::from("created")).expect("path");
+        let picker =
+            JsFolderPicker::new(&config, "workspace".into(), read_only)
+                .expect("scoped picker");
+        let denied = picker
+            .create("created", None)
+            .await
+            .expect_err("read-only picker");
         assert_eq!(
-            readonly.file_system.create_directory(created.clone()).await,
-            Err(AuthorizationError::PermissionDenied)
+            Reflect::get(&denied, &"name".into())
+                .expect("error name")
+                .as_string()
+                .as_deref(),
+            Some("PermissionDeniedError")
         );
 
         let writable = connect_local("/workspace/child", scope, false)

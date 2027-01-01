@@ -21,6 +21,7 @@ impl StorageConfig for CannotConnectStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
+        _read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
         Ok(Box::new(self.clone()))
     }

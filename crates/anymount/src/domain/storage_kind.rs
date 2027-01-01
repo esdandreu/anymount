@@ -268,7 +268,7 @@ mod tests {
             serialized
         );
         let connector = cloned
-            .create_connector("fixture".to_owned())
+            .create_connector("fixture".to_owned(), false)
             .expect("create connector");
         assert!(matches!(
             connector.connect().await,

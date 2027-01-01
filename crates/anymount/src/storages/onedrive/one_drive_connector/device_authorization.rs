@@ -55,7 +55,7 @@ impl OneDriveConnector {
         };
         let details = oauth
             .exchange_device_code()
-            .add_scope(Scope::new("Files.ReadWrite".into()))
+            .add_scope(self.files_scope())
             .add_scope(Scope::new("offline_access".into()))
             .request_async(&self.0.runtime)
             .await;

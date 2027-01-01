@@ -51,6 +51,7 @@ type OAuthClient = oauth2::Client<
 #[derive(Serialize, Deserialize)]
 struct Continuation {
     identity: String,
+    read_only: bool,
     binding: GrantBinding,
     generation: u64,
     redirect: String,
@@ -97,6 +98,7 @@ struct State {
 }
 struct Session {
     identity: String,
+    read_only: bool,
     binding: GrantBinding,
     initial_generation: u64,
     runtime: OAuthRuntime,
@@ -147,6 +149,7 @@ impl OneDriveConnector {
     pub fn new(
         mut config: OneDriveConfig,
         identity: String,
+        read_only: bool,
         binding: GrantBinding,
         runtime: OAuthRuntime,
     ) -> Self {
@@ -163,6 +166,7 @@ impl OneDriveConnector {
         let request_token = config.access_token.as_deref().map(Arc::from);
         Self(Arc::new(Session {
             identity,
+            read_only,
             binding,
             runtime,
             initial_generation: config.credential_generation,
@@ -177,6 +181,17 @@ impl OneDriveConnector {
                 waiters: Vec::new(),
             }),
         }))
+    }
+
+    fn files_scope(&self) -> oauth2::Scope {
+        oauth2::Scope::new(
+            if self.0.read_only {
+                "Files.Read"
+            } else {
+                "Files.ReadWrite"
+            }
+            .into(),
+        )
     }
 
     fn oauth_client(&self) -> Result<OAuthClient, AuthorizationError> {
@@ -208,7 +223,11 @@ impl OneDriveConnector {
         {
             return Err(connect_error(AuthorizationError::SignInRequired));
         }
-        Ok(one_drive_storage::new(&state.config, self.clone()))
+        Ok(one_drive_storage::new(
+            &state.config,
+            self.clone(),
+            self.0.read_only,
+        ))
     }
 
     /// Retains a provider-confirmed terminal rejection for this generation.

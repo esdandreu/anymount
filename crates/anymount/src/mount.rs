@@ -36,6 +36,7 @@ mod tests {
             mount: MountConfig {
                 name: "workspace".to_owned(),
                 path: PathBuf::from("workspace"),
+                read_only: false,
                 storage: Box::new(EmptyStorageConfig),
             },
         };

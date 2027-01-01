@@ -57,17 +57,23 @@ impl JsStorageConnector {
 
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
+    /// Pass the mount's read-only setting separately from the provider JSON.
+    ///
     /// # Errors
     ///
     /// Returns `SetupError` for missing or invalid input.
     #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+    pub fn new(
+        config_json: &str,
+        identity: String,
+        read_only: bool,
+    ) -> Result<Self, JsValue> {
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
             RedirectSession::new("anymount.storage.redirect", &identity)?;
         let connector = config
-            .create_connector(identity)
+            .create_connector(identity, read_only)
             .map_err(connector_setup_error)?;
         Ok(Self {
             connector,
@@ -192,17 +198,23 @@ impl fmt::Debug for JsFolderPicker {
 impl JsFolderPicker {
     /// Creates a folder picker from tagged storage JSON and a stable identity.
     ///
+    /// Pass the source mount's read-only setting separately from the provider JSON.
+    ///
     /// # Errors
     ///
     /// Returns `NotSupportedError` if the config has no folder picker, or
     /// `SetupError` if the config or identity is invalid.
     #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+    pub fn new(
+        config_json: &str,
+        identity: String,
+        read_only: bool,
+    ) -> Result<Self, JsValue> {
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
             RedirectSession::new("anymount.folder-picker.redirect", &identity)?;
-        let picker = config.create_folder_picker(identity).map_err(
+        let picker = config.create_folder_picker(identity, read_only).map_err(
             |error| match error {
                 CreateFolderPickerError::NotSupported => {
                     js_error("NotSupportedError", &error.to_string())
@@ -286,8 +298,8 @@ impl JsFolderPicker {
         encode_picker_result(&folder)
     }
 
-    /// Returns JSON with the tagged mount `config` and `permission_id` if
-    /// selection created a persistent permission.
+    /// Returns JSON with tagged storage `config`, the mount's `read_only`
+    /// setting, and `permission_id` if selection created a persistent grant.
     ///
     /// Pass `true` for read and write access, or `false` for read-only access.
     ///

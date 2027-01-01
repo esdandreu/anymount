@@ -9,5 +9,7 @@ pub struct Config {
 pub struct MountConfig {
     pub name: String,
     pub path: PathBuf,
+    /// Restricts the mount to read access.
+    pub read_only: bool,
     pub storage: Box<dyn StorageConfig>,
 }

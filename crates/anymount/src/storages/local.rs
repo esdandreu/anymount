@@ -34,12 +34,11 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct LocalStorageConfig {
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     directory: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    read_only: bool,
 }
 
 impl LocalStorageConfig {
@@ -51,7 +50,10 @@ impl LocalStorageConfig {
         }]),
     );
 
-    async fn open(&self) -> Result<LocalStorage, ConnectStorageError> {
+    async fn open(
+        &self,
+        read_only: bool,
+    ) -> Result<LocalStorage, ConnectStorageError> {
         let directory = self
             .directory
             .as_deref()
@@ -62,7 +64,7 @@ impl LocalStorageConfig {
                 message: error.to_string(),
             })?
             .unwrap_or_else(StoragePath::root);
-        connect_local(&self.path, directory, self.read_only).await
+        connect_local(&self.path, directory, read_only).await
     }
 }
 
@@ -88,13 +90,15 @@ impl StorageConfig for LocalStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
+        read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
-        Ok(Box::new(LocalStorageConnector(self.clone())))
+        Ok(Box::new(LocalStorageConnector(self.clone(), read_only)))
     }
 
     fn create_folder_picker(
         self: Box<Self>,
         _identity: String,
+        read_only: bool,
     ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
         if parse_path(&self.path).is_none() {
             return Err(AuthorizationError::Setup.into());
@@ -102,17 +106,25 @@ impl StorageConfig for LocalStorageConfig {
         if let Some(directory) = &self.directory {
             folder_path(directory)?;
         }
-        Ok(self)
+        Ok(Box::new(LocalFolderPicker {
+            config: *self,
+            read_only,
+        }))
     }
 }
 
-struct LocalStorageConnector(LocalStorageConfig);
+struct LocalStorageConnector(LocalStorageConfig, bool);
 
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for LocalStorageConnector {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        Ok(Box::new(self.0.open().await?))
+        Ok(Box::new(self.0.open(self.1).await?))
     }
+}
+
+struct LocalFolderPicker {
+    config: LocalStorageConfig,
+    read_only: bool,
 }
 
 trait LocalFileSystem {

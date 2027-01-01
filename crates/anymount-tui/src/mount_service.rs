@@ -145,6 +145,7 @@ mod tests {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: path.into(),
+                read_only: false,
                 storage: serde_json::from_str(
                     r#"{"type":"onedrive","root":"/","client_id":"test-client"}"#,
                 )

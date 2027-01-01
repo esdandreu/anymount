@@ -526,7 +526,7 @@ mod tests {
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
-                    JsStorageConnector::new(&config, identity)
+                    JsStorageConnector::new(&config, identity, false)
                         .expect_err("invalid identity")
                 ),
                 "SetupError"
@@ -537,12 +537,13 @@ mod tests {
                 crate::drivers::adapters::JsFolderPicker::new(
                     &config,
                     "third".into(),
+                    false,
                 )
                 .expect_err("provider does not support folder picking")
             ),
             "NotSupportedError"
         );
-        let connector = JsStorageConnector::new(&config, "third".into())
+        let connector = JsStorageConnector::new(&config, "third".into(), false)
             .expect("construct discovered connector");
         assert_eq!(
             error_name(

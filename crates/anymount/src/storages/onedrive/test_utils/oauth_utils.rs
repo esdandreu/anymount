@@ -18,7 +18,9 @@ pub fn with_runtime(
     runtime: OAuthRuntime,
 ) -> Result<OneDriveConnector, ConnectStorageError> {
     let binding = config.resolve_binding(None)?;
-    Ok(OneDriveConnector::new(config, identity, binding, runtime))
+    Ok(OneDriveConnector::new(
+        config, identity, false, binding, runtime,
+    ))
 }
 
 pub fn connector(fake: &FakeOAuthRuntime) -> OneDriveConnector {

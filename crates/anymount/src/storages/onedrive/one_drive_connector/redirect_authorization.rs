@@ -57,12 +57,13 @@ impl OneDriveConnector {
         let (url, correlation) = oauth
             .authorize_url(CsrfToken::new_random)
             .set_pkce_challenge(challenge)
-            .add_scope(Scope::new("Files.ReadWrite".into()))
+            .add_scope(self.files_scope())
             .add_scope(Scope::new("offline_access".into()))
             .url();
         let now = self.0.runtime.now();
         let record = Continuation {
             identity: self.0.identity.clone(),
+            read_only: self.0.read_only,
             binding: self.0.binding.clone(),
             generation: state.config.credential_generation,
             redirect: redirect.to_string(),
@@ -106,6 +107,7 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Setup);
         }
         if record.identity != self.0.identity
+            || record.read_only != self.0.read_only
             || record.binding != self.0.binding
             || record.generation != state.config.credential_generation
             || record.state.is_empty()
@@ -297,6 +299,7 @@ mod tests {
             OneDriveConnector::new(
                 config.clone(),
                 "record-one".into(),
+                false,
                 config
                     .resolve_binding(Some("host-client"))
                     .expect("new binding"),

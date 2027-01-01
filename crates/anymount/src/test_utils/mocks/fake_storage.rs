@@ -43,6 +43,7 @@ impl StorageConfig for FakeStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
+        _read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
         let storage = FakeStorage::default();
         storage.0.writes.borrow_mut().committed =

@@ -149,7 +149,9 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::config_file::ReadConfigError;
     use super::*;
-    use crate::domain::ConnectStorageError;
+    use crate::domain::{
+        ConnectStorageError, StartWriteFileError, StoragePath,
+    };
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -180,7 +182,7 @@ mod tests {
         );
         assert!(matches!(
             listed.mount.storage
-                .create_connector(listed.mount.name)
+                .create_connector(listed.mount.name, listed.mount.read_only)
                 .expect("create connector")
                 .connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
@@ -229,7 +231,7 @@ error_message = "toml test"
         let mount = config_dir.find("demo").expect("read named config").mount;
         match mount
             .storage
-            .create_connector(mount.name)
+            .create_connector(mount.name, mount.read_only)
             .expect("create connector")
             .connect()
             .await
@@ -263,7 +265,7 @@ error_message = "toml test"
         let mount = config_dir.find("demo").expect("read named config").mount;
         match mount
             .storage
-            .create_connector(mount.name)
+            .create_connector(mount.name, mount.read_only)
             .expect("create connector")
             .connect()
             .await
@@ -296,7 +298,7 @@ storage:
         let mount = config_dir.find("demo").expect("read named config").mount;
         match mount
             .storage
-            .create_connector(mount.name)
+            .create_connector(mount.name, mount.read_only)
             .expect("create connector")
             .connect()
             .await
@@ -307,6 +309,46 @@ storage:
             }
             Err(error) => panic!("unexpected connection error: {error}"),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_only_mount_cannot_write_to_a_writable_local_folder() {
+        let dir = TempDir::new().expect("create temp dir");
+        let root = dir.path().join("files");
+        std::fs::create_dir(&root).expect("create local folder");
+        let settings = serde_json::json!({
+            "path": "/mnt/test",
+            "read_only": true,
+            "storage": { "type": "local", "path": root }
+        });
+        let file = dir.path().join("demo.json");
+        std::fs::write(&file, settings.to_string()).expect("write config");
+        let config_dir = ConfigDir::new(dir.path().to_path_buf());
+        let mount = config_dir.find("demo").expect("saved config").mount;
+        let connector = mount
+            .storage
+            .create_connector(mount.name, mount.read_only)
+            .expect("connector");
+        let storage = connector.connect().await.expect("local storage");
+        let path =
+            StoragePath::try_from(PathBuf::from("new.txt")).expect("file path");
+        assert!(matches!(
+            storage.start_write_file(path).await,
+            Err(StartWriteFileError::PermissionDenied)
+        ));
+
+        let mut misplaced = settings;
+        misplaced
+            .as_object_mut()
+            .expect("settings")
+            .remove("read_only");
+        misplaced["storage"]["read_only"] = true.into();
+        std::fs::write(file, misplaced.to_string())
+            .expect("write misplaced setting");
+        assert!(matches!(
+            config_dir.find("demo"),
+            Err(ConfigLookupError::Invalid)
+        ));
     }
 
     #[test]

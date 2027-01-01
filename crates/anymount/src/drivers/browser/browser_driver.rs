@@ -178,7 +178,9 @@ impl Driver for BrowserDriver {
         &self,
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let connector = mount.storage.create_connector(mount.name.clone())?;
+        let connector = mount
+            .storage
+            .create_connector(mount.name.clone(), mount.read_only)?;
         let storage = connector.connect().await?;
         let mount = BrowserMount::new(
             mount.name.clone(),
@@ -363,6 +365,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "workspace".into(),
                 path: "workspace".into(),
+                read_only: false,
                 storage: rejecting,
             })
             .await;
@@ -394,6 +397,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "other".into(),
                 path: "other".into(),
+                read_only: false,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await
@@ -407,6 +411,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "second".into(),
                 path: "second".into(),
+                read_only: false,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await

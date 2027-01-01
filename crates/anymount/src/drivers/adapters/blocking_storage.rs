@@ -225,9 +225,10 @@ impl AsyncWrite for ChunkWriter {
 impl BlockingStorage {
     pub async fn open_mount(config: &MountConfig) -> Result<Self, MountError> {
         let identity = config.name.clone();
+        let read_only = config.read_only;
         let storage = config.storage.clone();
         tokio::task::spawn_blocking(move || {
-            Self::open(move || storage.create_connector(identity))
+            Self::open(move || storage.create_connector(identity, read_only))
         })
         .await
         .map_err(|error| MountError::CannotMountAtPath {
@@ -804,6 +805,7 @@ mod tests {
         let mount = MountConfig {
             name: "test".into(),
             path: "/tmp/test".into(),
+            read_only: false,
             storage,
         };
         let result = BlockingStorage::open_mount(&mount).await;
