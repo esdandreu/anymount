@@ -1,9 +1,9 @@
 use super::{
     Attempt, OneDriveConnector, Session, TOKEN_URL, cancel_attempt,
-    classify_basic, classify_code, install,
+    classify_basic, classify_code, files_scope, install,
 };
 use crate::domain::{
-    AuthorizationAttempt, AuthorizationError, DeviceAuthorization,
+    AccessMode, AuthorizationAttempt, AuthorizationError, DeviceAuthorization,
     DeviceAuthorizationFlow,
 };
 use futures::{
@@ -47,6 +47,7 @@ impl OneDriveConnector {
     /// Obtains provider device instructions without synthesizing complete URLs.
     pub async fn begin_device(
         &self,
+        mode: AccessMode,
     ) -> Result<DeviceAuthorization, AuthorizationError> {
         let (oauth, epoch) = {
             let mut state = self.0.state.lock().expect("session state");
@@ -55,7 +56,7 @@ impl OneDriveConnector {
         };
         let details = oauth
             .exchange_device_code()
-            .add_scope(self.files_scope())
+            .add_scope(files_scope(mode))
             .add_scope(Scope::new("offline_access".into()))
             .request_async(&self.0.runtime)
             .await;
@@ -220,8 +221,9 @@ impl OneDriveConnector {
 impl DeviceAuthorizationFlow for OneDriveConnector {
     async fn begin_device(
         &self,
+        mode: AccessMode,
     ) -> Result<DeviceAuthorization, AuthorizationError> {
-        self.begin_device().await
+        self.begin_device(mode).await
     }
     async fn poll_device(
         &self,
@@ -234,7 +236,10 @@ impl DeviceAuthorizationFlow for OneDriveConnector {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::AuthorizationError;
-    use crate::domain::Authorization;
+    use crate::domain::{
+        AccessMode::{Read, ReadWrite},
+        Authorization,
+    };
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, connector, snapshot, token,
     };
@@ -254,15 +259,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn read_device_authorization_requests_only_read_access() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let owner = connector(&fake);
+        let flow = owner.device().expect("device capability");
+        device_code(&fake, "secret-device");
+
+        flow.begin_device(Read).await.expect("begin");
+
+        let requests = fake.requests();
+        let scopes = url::form_urlencoded::parse(&requests[0].body)
+            .find(|(key, _)| key == "scope")
+            .expect("scope")
+            .1;
+        assert_eq!(scopes, "Files.Read offline_access");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn a_delayed_device_start_cannot_replace_the_latest_attempt() {
         let fake = FakeOAuthRuntime::new(1000);
         let owner = connector(&fake);
         let flow = owner.device().expect("device capability");
         let response = fake.defer_response();
-        let mut stale = Box::pin(flow.begin_device());
+        let mut stale = Box::pin(flow.begin_device(ReadWrite));
         assert!(stale.as_mut().now_or_never().is_none());
         device_code(&fake, "latest-device");
-        let latest = flow.begin_device().await.expect("supersede");
+        let latest = flow.begin_device(ReadWrite).await.expect("supersede");
         response
             .send(
                 oauth2::http::Response::builder()
@@ -295,7 +317,8 @@ mod tests {
             let flow = owner.device().expect("device capability");
             fake.push_json(200, json!({"device_code":"secret-device", "user_code":"SHOW-USER",
                 "verification_uri":"https://microsoft.com/devicelogin", "expires_in":600, "interval":2}));
-            let instructions = flow.begin_device().await.expect("device begin");
+            let instructions =
+                flow.begin_device(ReadWrite).await.expect("device begin");
             assert_eq!(
                 instructions.verification_uri,
                 "https://microsoft.com/devicelogin"
@@ -327,7 +350,8 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.device().expect("device capability");
         device_code(&fake, "secret-device");
-        let attempt = flow.begin_device().await.expect("begin").attempt;
+        let attempt =
+            flow.begin_device(ReadWrite).await.expect("begin").attempt;
 
         let mut poll = Box::pin(flow.poll_device(attempt));
         assert!(poll.as_mut().now_or_never().is_none());
@@ -356,7 +380,8 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.device().expect("device capability");
         device_code(&fake, "secret-device");
-        let attempt = flow.begin_device().await.expect("begin").attempt;
+        let attempt =
+            flow.begin_device(ReadWrite).await.expect("begin").attempt;
 
         fake.push_json(400, json!({"error":"slow_down"}));
         let mut poll = Box::pin(flow.poll_device(attempt));
@@ -383,15 +408,19 @@ mod tests {
         let flow = owner.device().expect("device capability");
         for supersede in [false, true] {
             device_code(&fake, "secret-device");
-            let attempt = flow.begin_device().await.expect("begin").attempt;
+            let attempt =
+                flow.begin_device(ReadWrite).await.expect("begin").attempt;
             let response = fake.defer_response();
             let mut poll = Box::pin(flow.poll_device(attempt));
             assert!(poll.as_mut().now_or_never().is_none());
             assert!(poll.as_mut().now_or_never().is_none());
             if supersede {
                 device_code(&fake, "new-device");
-                let latest =
-                    flow.begin_device().await.expect("supersede").attempt;
+                let latest = flow
+                    .begin_device(ReadWrite)
+                    .await
+                    .expect("supersede")
+                    .attempt;
                 fake.push_json(200, token("new-access", None));
                 let mut newer = Box::pin(flow.poll_device(latest));
                 assert!(newer.as_mut().now_or_never().is_none());
@@ -423,7 +452,8 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.device().expect("device capability");
         device_code(&fake, "secret-device");
-        let attempt = flow.begin_device().await.expect("begin").attempt;
+        let attempt =
+            flow.begin_device(ReadWrite).await.expect("begin").attempt;
         fake.push_error(AuthorizationError::Temporary);
 
         assert_eq!(
@@ -441,7 +471,8 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.device().expect("device capability");
         device_code(&fake, "secret-device");
-        let attempt = flow.begin_device().await.expect("begin").attempt;
+        let attempt =
+            flow.begin_device(ReadWrite).await.expect("begin").attempt;
         let response = fake.defer_response();
         let mut poll = Box::pin(flow.poll_device(attempt));
         assert!(poll.as_mut().now_or_never().is_none());

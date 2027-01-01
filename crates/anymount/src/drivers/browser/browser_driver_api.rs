@@ -233,7 +233,8 @@ fn read_js_error(error: ReadFileAtError) -> JsValue {
 fn start_write_file_js_error(error: StartWriteFileError) -> JsValue {
     let name = match error {
         StartWriteFileError::NotFound => Some("NotFoundError"),
-        StartWriteFileError::PermissionDenied => Some("NotAllowedError"),
+        StartWriteFileError::PermissionDenied
+        | StartWriteFileError::ReadOnly => Some("NotAllowedError"),
         StartWriteFileError::Disconnected => Some("DisconnectedError"),
         _ => None,
     };
@@ -488,9 +489,65 @@ mod tests {
             "signed in"
         );
 
+        for (read_only, expected_scope) in [
+            (true, "Files.Read offline_access"),
+            (false, "Files.ReadWrite offline_access"),
+        ] {
+            let connector = JsStorageConnector::new(
+                r#"{"type":"onedrive","client_id":"test-app"}"#,
+                format!("consent-{read_only}"),
+                read_only,
+            )
+            .expect("OneDrive mount");
+            let url = connector
+                .begin_redirect(redirect)
+                .await
+                .expect("begin OneDrive consent");
+            let url = url::Url::parse(&url).expect("consent URL");
+            let scope = url
+                .query_pairs()
+                .find(|(key, _)| key == "scope")
+                .expect("consent scope")
+                .1;
+            assert_eq!(scope, expected_scope);
+        }
+
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");
+    }
+
+    #[wasm_bindgen_test]
+    async fn read_only_workspace_rejects_writes_without_disconnecting() {
+        let connector = JsStorageConnector::new(
+            r#"{"type":"test-memory","note":"original"}"#,
+            "read-only".into(),
+            true,
+        )
+        .expect("writable provider with read-only mount policy");
+        let driver = BrowserDriverApi::new();
+        let name = || "read-only".to_owned();
+        let file = || "anymount-note.txt".to_owned();
+        driver
+            .mount_workspace(name(), name(), &connector)
+            .await
+            .expect("mount");
+        assert_eq!(
+            error_name(
+                driver
+                    .write_text(name(), file(), "altered".into())
+                    .await
+                    .expect_err("read-only mount")
+            ),
+            "NotAllowedError"
+        );
+        assert_eq!(
+            driver
+                .read_text(name(), file())
+                .await
+                .expect("still connected"),
+            "original"
+        );
     }
 
     #[wasm_bindgen_test]

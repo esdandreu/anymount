@@ -181,9 +181,8 @@ mod tests {
             std::any::type_name::<NoOpDriverConfig>()
         );
         assert!(matches!(
-            listed.mount.storage
-                .create_connector(listed.mount.name, listed.mount.read_only)
-                .expect("create connector")
+            listed.mount.runtime()
+                .expect("prepare mount")
                 .connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
         ));
@@ -229,13 +228,7 @@ error_message = "toml test"
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount
-            .storage
-            .create_connector(mount.name, mount.read_only)
-            .expect("create connector")
-            .connect()
-            .await
-        {
+        match mount.runtime().expect("prepare mount").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -263,13 +256,7 @@ error_message = "toml test"
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount
-            .storage
-            .create_connector(mount.name, mount.read_only)
-            .expect("create connector")
-            .connect()
-            .await
-        {
+        match mount.runtime().expect("prepare mount").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -296,13 +283,7 @@ storage:
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount
-            .storage
-            .create_connector(mount.name, mount.read_only)
-            .expect("create connector")
-            .connect()
-            .await
-        {
+        match mount.runtime().expect("prepare mount").connect().await {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -325,16 +306,13 @@ storage:
         std::fs::write(&file, settings.to_string()).expect("write config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mount = config_dir.find("demo").expect("saved config").mount;
-        let connector = mount
-            .storage
-            .create_connector(mount.name, mount.read_only)
-            .expect("connector");
-        let storage = connector.connect().await.expect("local storage");
+        let runtime = mount.runtime().expect("prepare mount");
+        let storage = runtime.connect().await.expect("local storage");
         let path =
             StoragePath::try_from(PathBuf::from("new.txt")).expect("file path");
         assert!(matches!(
             storage.start_write_file(path).await,
-            Err(StartWriteFileError::PermissionDenied)
+            Err(StartWriteFileError::ReadOnly)
         ));
 
         let mut misplaced = settings;

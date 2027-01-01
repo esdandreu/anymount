@@ -50,10 +50,7 @@ impl LocalStorageConfig {
         }]),
     );
 
-    async fn open(
-        &self,
-        read_only: bool,
-    ) -> Result<LocalStorage, ConnectStorageError> {
+    async fn open(&self) -> Result<LocalStorage, ConnectStorageError> {
         let directory = self
             .directory
             .as_deref()
@@ -64,7 +61,7 @@ impl LocalStorageConfig {
                 message: error.to_string(),
             })?
             .unwrap_or_else(StoragePath::root);
-        connect_local(&self.path, directory, read_only).await
+        connect_local(&self.path, directory).await
     }
 }
 
@@ -90,15 +87,13 @@ impl StorageConfig for LocalStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
-        read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
-        Ok(Box::new(LocalStorageConnector(self.clone(), read_only)))
+        Ok(Box::new(LocalStorageConnector(self.clone())))
     }
 
     fn create_folder_picker(
         self: Box<Self>,
         _identity: String,
-        read_only: bool,
     ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
         if parse_path(&self.path).is_none() {
             return Err(AuthorizationError::Setup.into());
@@ -106,25 +101,17 @@ impl StorageConfig for LocalStorageConfig {
         if let Some(directory) = &self.directory {
             folder_path(directory)?;
         }
-        Ok(Box::new(LocalFolderPicker {
-            config: *self,
-            read_only,
-        }))
+        Ok(self)
     }
 }
 
-struct LocalStorageConnector(LocalStorageConfig, bool);
+struct LocalStorageConnector(LocalStorageConfig);
 
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for LocalStorageConnector {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        Ok(Box::new(self.0.open(self.1).await?))
+        Ok(Box::new(self.0.open().await?))
     }
-}
-
-struct LocalFolderPicker {
-    config: LocalStorageConfig,
-    read_only: bool,
 }
 
 trait LocalFileSystem {
@@ -184,7 +171,6 @@ impl DirEntry for LocalDirEntry {
 #[derive(Clone)]
 pub struct LocalStorage {
     file_system: FileSystem,
-    read_only: bool,
 }
 
 impl std::fmt::Debug for LocalStorage {
@@ -219,9 +205,6 @@ impl Storage for LocalStorage {
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
-        if self.read_only {
-            return Err(StartWriteFileError::PermissionDenied);
-        }
         self.file_system.start_write_file(path).await
     }
 }

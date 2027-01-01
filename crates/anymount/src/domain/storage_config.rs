@@ -17,7 +17,7 @@ pub trait StorageConfig:
 
     /// Creates a local connector for the host's stable record identity.
     ///
-    /// A read-only mount must not allow writes. Keep live state in the connector.
+    /// Keep live provider state in the connector.
     ///
     /// # Errors
     ///
@@ -25,12 +25,9 @@ pub trait StorageConfig:
     fn create_connector(
         &self,
         identity: String,
-        read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError>;
 
     /// Prepares folder selection for the host's stable record identity.
-    ///
-    /// A read-only mount cannot create folders or select a writable child.
     ///
     /// # Errors
     ///
@@ -39,7 +36,6 @@ pub trait StorageConfig:
     fn create_folder_picker(
         self: Box<Self>,
         _identity: String,
-        _read_only: bool,
     ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
         Err(CreateFolderPickerError::NotSupported)
     }

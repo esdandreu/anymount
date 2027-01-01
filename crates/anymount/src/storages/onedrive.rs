@@ -163,14 +163,12 @@ impl StorageConfig for OneDriveConfig {
     fn create_connector(
         &self,
         identity: String,
-        read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
         let binding = self.resolve_binding(COMPILED_CLIENT_ID)?;
         let runtime = OAuthRuntime::new().map_err(connect_error)?;
         Ok(Box::new(OneDriveConnector::new(
             self.clone(),
             identity,
-            read_only,
             binding,
             runtime,
         )))
@@ -188,8 +186,8 @@ mod tests {
         test_utils::{FakeOAuthRuntime, config, connector, with_runtime},
     };
     use crate::domain::{
-        ConnectStorageError, StartWriteFileError, StorageConfig,
-        StorageConnector, StorageField, StorageKind, StoragePath,
+        AccessMode, ConnectStorageError, StorageConfig, StorageConnector,
+        StorageField, StorageKind,
     };
     use serde_json::{Value, json};
 
@@ -332,7 +330,10 @@ mod tests {
             .and_then(|auth| auth.redirect())
             .expect("redirect");
         let start = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect(
+                "https://app.example/callback",
+                AccessMode::ReadWrite,
+            )
             .await
             .expect("begin");
         let url = url::Url::parse(&start.authorization_url).expect("URL");
@@ -352,40 +353,38 @@ mod tests {
             json!({"type": "onedrive", "client_id": "mount-id"}),
         )
         .expect("settings");
-        let connector = config
-            .create_connector("drive".into(), false)
-            .expect("connector");
+        let connector =
+            config.create_connector("drive".into()).expect("connector");
         assert_redirect_client_id(connector.as_ref(), "mount-id").await;
     }
 
     #[tokio::test]
-    async fn read_only_mount_blocks_writes_and_requests_only_read_access() {
+    async fn redirect_authorization_requests_scopes_for_the_access_mode() {
         let connector = config()
-            .create_connector("drive".into(), true)
+            .create_connector("drive".into())
             .expect("connector");
-        let storage = connector.connect().await.expect("storage");
-        let path = StoragePath::try_from(std::path::PathBuf::from("note.txt"))
-            .expect("path");
-        assert!(matches!(
-            storage.start_write_file(path).await,
-            Err(StartWriteFileError::PermissionDenied)
-        ));
         let redirect = connector
             .authorization()
             .and_then(|auth| auth.redirect())
             .expect("redirect");
-        let start = redirect
-            .begin_redirect("https://app.example/callback")
-            .await
-            .expect("begin");
-        let url = url::Url::parse(&start.authorization_url)
-            .expect("authorization URL");
-        let scopes = url
-            .query_pairs()
-            .find(|(key, _)| key == "scope")
-            .expect("scope")
-            .1;
-        assert_eq!(scopes, "Files.Read offline_access");
+
+        for (mode, expected) in [
+            (AccessMode::Read, "Files.Read offline_access"),
+            (AccessMode::ReadWrite, "Files.ReadWrite offline_access"),
+        ] {
+            let start = redirect
+                .begin_redirect("https://app.example/callback", mode)
+                .await
+                .expect("begin");
+            let url = url::Url::parse(&start.authorization_url)
+                .expect("authorization URL");
+            let scopes = url
+                .query_pairs()
+                .find(|(key, _)| key == "scope")
+                .expect("scope")
+                .1;
+            assert_eq!(scopes, expected);
+        }
     }
 
     #[tokio::test]
@@ -396,7 +395,7 @@ mod tests {
         ] {
             let config: Box<dyn StorageConfig> =
                 serde_json::from_value(settings).expect("settings");
-            let result = config.create_connector("drive".into(), false);
+            let result = config.create_connector("drive".into());
             let guidance = match option_env!(
                 "ANYMOUNT_DEFAULT_ONEDRIVE_CLIENT_ID"
             ) {
@@ -452,7 +451,6 @@ mod tests {
             let connector = OneDriveConnector::new(
                 config,
                 "drive".into(),
-                false,
                 binding,
                 fake.runtime(),
             );

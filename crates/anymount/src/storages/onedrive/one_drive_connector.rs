@@ -8,7 +8,7 @@ use super::{
     one_drive_storage,
 };
 use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
+    AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CredentialEdit, CredentialUpdate,
     DeviceAuthorizationFlow, RedirectAuthorizationFlow, Storage,
     StorageConnector,
@@ -98,7 +98,6 @@ struct State {
 }
 struct Session {
     identity: String,
-    read_only: bool,
     binding: GrantBinding,
     initial_generation: u64,
     runtime: OAuthRuntime,
@@ -149,7 +148,6 @@ impl OneDriveConnector {
     pub fn new(
         mut config: OneDriveConfig,
         identity: String,
-        read_only: bool,
         binding: GrantBinding,
         runtime: OAuthRuntime,
     ) -> Self {
@@ -166,7 +164,6 @@ impl OneDriveConnector {
         let request_token = config.access_token.as_deref().map(Arc::from);
         Self(Arc::new(Session {
             identity,
-            read_only,
             binding,
             runtime,
             initial_generation: config.credential_generation,
@@ -181,17 +178,6 @@ impl OneDriveConnector {
                 waiters: Vec::new(),
             }),
         }))
-    }
-
-    fn files_scope(&self) -> oauth2::Scope {
-        oauth2::Scope::new(
-            if self.0.read_only {
-                "Files.Read"
-            } else {
-                "Files.ReadWrite"
-            }
-            .into(),
-        )
     }
 
     fn oauth_client(&self) -> Result<OAuthClient, AuthorizationError> {
@@ -223,11 +209,7 @@ impl OneDriveConnector {
         {
             return Err(connect_error(AuthorizationError::SignInRequired));
         }
-        Ok(one_drive_storage::new(
-            &state.config,
-            self.clone(),
-            self.0.read_only,
-        ))
+        Ok(one_drive_storage::new(&state.config, self.clone()))
     }
 
     /// Retains a provider-confirmed terminal rejection for this generation.
@@ -451,6 +433,16 @@ impl OneDriveConnector {
             ],
         })
     }
+}
+
+fn files_scope(mode: AccessMode) -> oauth2::Scope {
+    oauth2::Scope::new(
+        match mode {
+            AccessMode::Read => "Files.Read",
+            AccessMode::ReadWrite => "Files.ReadWrite",
+        }
+        .into(),
+    )
 }
 
 fn cancel_attempt(state: &mut State) {

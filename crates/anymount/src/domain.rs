@@ -21,10 +21,11 @@ pub use config_repository::{
 pub use dir_entry::DirEntry;
 pub use driver::{DefaultDriverConfig, Driver, DriverConfig, MountError};
 pub use mount::{
-    ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
+    ConnectMountError, DisconnectMountError, Mount, MountFolderPicker,
+    MountRuntime, UnregisterMountError,
 };
 pub use storage::{
-    ConnectStorageError, DirStream, InvalidStoragePath,
+    AccessMode, ConnectStorageError, DirStream, InvalidStoragePath,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConnector, StoragePath, WriteFileError, WriteFileSession,

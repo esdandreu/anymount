@@ -1,6 +1,6 @@
 use super::WriteSessionState;
 use crate::domain::{
-    ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
+    AccessMode, ConnectStorageError, DirStream, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConfig, StorageConnector, StorageField, StorageKind, StoragePath,
     WriteFileSession,
@@ -43,7 +43,6 @@ impl StorageConfig for FakeStorageConfig {
     fn create_connector(
         &self,
         _identity: String,
-        _read_only: bool,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
         let storage = FakeStorage::default();
         storage.0.writes.borrow_mut().committed =
@@ -81,6 +80,7 @@ impl Default for FakeStorage {
 impl StorageAccess for FakeStorage {
     async fn check(
         &self,
+        _mode: AccessMode,
         request_permission: bool,
     ) -> Result<bool, StorageAccessError> {
         let permission = self

@@ -1,29 +1,18 @@
 use super::{
-    LocalFileSystem, LocalFolderPicker, LocalStorage, folder_component,
+    LocalFileSystem, LocalStorage, LocalStorageConfig, folder_component,
     folder_path,
 };
 use crate::domain::{
-    AuthorizationError, FolderPicker, FolderSelection, ReadDirError, Storage,
-    StorageFolder, StoragePath,
+    AccessMode, AuthorizationError, FolderPicker, FolderSelection,
+    ReadDirError, Storage, StorageFolder, StoragePath,
 };
 use futures::TryStreamExt;
 
-impl LocalFolderPicker {
+impl LocalStorageConfig {
     async fn open_for_picker(
         &self,
-        read_only: bool,
     ) -> Result<LocalStorage, AuthorizationError> {
-        self.config
-            .open(read_only)
-            .await
-            .map_err(|_| AuthorizationError::Setup)
-    }
-
-    fn require_writable(&self) -> Result<(), AuthorizationError> {
-        if self.read_only {
-            return Err(AuthorizationError::PermissionDenied);
-        }
-        Ok(())
+        self.open().await.map_err(|_| AuthorizationError::Setup)
     }
 }
 
@@ -43,7 +32,7 @@ fn picker_read_error(error: ReadDirError) -> AuthorizationError {
 }
 
 #[async_trait::async_trait(?Send)]
-impl FolderPicker for LocalFolderPicker {
+impl FolderPicker for LocalStorageConfig {
     async fn list(
         &self,
         parent: Option<&str>,
@@ -52,7 +41,7 @@ impl FolderPicker for LocalFolderPicker {
             .map(folder_path)
             .transpose()?
             .unwrap_or_else(StoragePath::root);
-        let storage = self.open_for_picker(true).await?;
+        let storage = self.open_for_picker().await?;
         let mut entries =
             storage.read_dir(path).await.map_err(picker_read_error)?;
         let mut folders = Vec::new();
@@ -79,13 +68,12 @@ impl FolderPicker for LocalFolderPicker {
         parent: Option<&str>,
         name: &str,
     ) -> Result<StorageFolder, AuthorizationError> {
-        self.require_writable()?;
         if !folder_component(name) {
             return Err(AuthorizationError::Setup);
         }
         let id = join_folder(parent, name);
         let path = folder_path(&id)?;
-        self.open_for_picker(false)
+        self.open_for_picker()
             .await?
             .file_system
             .create_directory(path)
@@ -101,27 +89,23 @@ impl FolderPicker for LocalFolderPicker {
         folder_id: &str,
         writable: bool,
     ) -> Result<FolderSelection, AuthorizationError> {
-        if writable {
-            self.require_writable()?;
-        }
         let path = folder_path(folder_id)?;
-        let storage = self.open_for_picker(!writable).await?;
+        let storage = self.open_for_picker().await?;
         drop(storage.read_dir(path).await.map_err(picker_read_error)?);
         if writable
             && let Some(access) = storage.access()
             && !access
-                .check(false)
+                .check(AccessMode::ReadWrite, false)
                 .await
                 .map_err(|_| AuthorizationError::PermissionDenied)?
         {
             return Err(AuthorizationError::PermissionDenied);
         }
-        let mut config = self.config.clone();
+        let mut config = self.clone();
         config.directory =
             Some(join_folder(config.directory.as_deref(), folder_id));
         Ok(FolderSelection {
             config: Box::new(config),
-            read_only: !writable,
             permission_id: None,
         })
     }

@@ -1,6 +1,6 @@
 use super::FakeStorage;
 use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
+    AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CredentialUpdate, RedirectAuthorization,
     RedirectAuthorizationFlow, Storage, StorageConnector,
 };
@@ -95,6 +95,7 @@ impl RedirectAuthorizationFlow for FakeRedirectConnector {
     async fn begin_redirect(
         &self,
         redirect_uri: &str,
+        _mode: AccessMode,
     ) -> Result<RedirectAuthorization, AuthorizationError> {
         let id = self.sequence.get() + 1;
         self.sequence.set(id);
@@ -111,6 +112,7 @@ impl RedirectAuthorizationFlow for FakeRedirectConnector {
     fn resume_redirect(
         &self,
         continuation: &str,
+        _mode: AccessMode,
     ) -> Result<AuthorizationAttempt, AuthorizationError> {
         let id = continuation
             .parse()

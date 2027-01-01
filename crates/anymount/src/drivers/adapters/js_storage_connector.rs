@@ -1,7 +1,8 @@
 use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CreateFolderPickerError, FolderPicker, ReadDirError,
-    Storage, StorageConfig, StorageConnector, StorageKind, StoragePath,
+    AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
+    ConnectStorageError, CreateFolderPickerError, FolderPicker,
+    FolderSelection, MountFolderPicker, MountRuntime, ReadDirError, Storage,
+    StorageConfig, StorageKind, StoragePath,
 };
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
@@ -15,7 +16,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 /// Configures workspace storage and handles redirect sign-in for JavaScript.
 #[wasm_bindgen]
 pub struct JsStorageConnector {
-    connector: Box<dyn StorageConnector>,
+    runtime: MountRuntime,
     redirect: RedirectSession,
 }
 
@@ -73,10 +74,13 @@ impl JsStorageConnector {
         let redirect =
             RedirectSession::new("anymount.storage.redirect", &identity)?;
         let connector = config
-            .create_connector(identity, read_only)
+            .create_connector(identity)
             .map_err(connector_setup_error)?;
         Ok(Self {
-            connector,
+            runtime: MountRuntime::new(
+                connector,
+                AccessMode::for_mount(read_only),
+            ),
             redirect,
         })
     }
@@ -124,10 +128,12 @@ impl JsStorageConnector {
         redirect_uri: &str,
     ) -> Result<String, JsValue> {
         let authorization = self
-            .connector
+            .runtime
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.begin(authorization, redirect_uri).await
+        self.redirect
+            .begin(authorization, redirect_uri, self.runtime.access_mode())
+            .await
     }
 
     /// Completes the current page's redirect sign-in.
@@ -138,10 +144,12 @@ impl JsStorageConnector {
     #[wasm_bindgen(js_name = completeRedirect)]
     pub async fn complete_redirect(&self) -> Result<(), JsValue> {
         let authorization = self
-            .connector
+            .runtime
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.complete(authorization).await
+        self.redirect
+            .complete(authorization, self.runtime.access_mode())
+            .await
     }
 }
 
@@ -152,7 +160,7 @@ impl JsStorageConnector {
     ///
     /// Returns an error if sign-in or input is required, or connection fails.
     pub async fn connect(&self) -> Result<Box<dyn Storage>, JsValue> {
-        self.connector.connect().await.map_err(|error| match error {
+        self.runtime.connect().await.map_err(|error| match error {
             ConnectStorageError::NotAuthenticated { .. } => {
                 authorization_error(AuthorizationError::SignInRequired)
             }
@@ -166,9 +174,11 @@ impl JsStorageConnector {
     }
 
     #[cfg(test)]
-    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
+    pub fn from_test_connector(
+        connector: Box<dyn crate::domain::StorageConnector>,
+    ) -> Self {
         Self {
-            connector,
+            runtime: MountRuntime::new(connector, AccessMode::ReadWrite),
             redirect: RedirectSession::with_storage_key(JsValue::UNDEFINED),
         }
     }
@@ -184,7 +194,7 @@ struct DirectoryEntry {
 /// Browses storage folders and configures a mount for the selection.
 #[wasm_bindgen]
 pub struct JsFolderPicker {
-    picker: Box<dyn FolderPicker>,
+    picker: MountFolderPicker,
     redirect: RedirectSession,
 }
 
@@ -214,7 +224,7 @@ impl JsFolderPicker {
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
             RedirectSession::new("anymount.folder-picker.redirect", &identity)?;
-        let picker = config.create_folder_picker(identity, read_only).map_err(
+        let picker = config.create_folder_picker(identity).map_err(
             |error| match error {
                 CreateFolderPickerError::NotSupported => {
                     js_error("NotSupportedError", &error.to_string())
@@ -224,7 +234,13 @@ impl JsFolderPicker {
                 }
             },
         )?;
-        Ok(Self { picker, redirect })
+        Ok(Self {
+            picker: MountFolderPicker::new(
+                picker,
+                AccessMode::for_mount(read_only),
+            ),
+            redirect,
+        })
     }
 
     /// Stores the setup continuation and returns the sign-in URL.
@@ -242,7 +258,9 @@ impl JsFolderPicker {
             .picker
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.begin(authorization, redirect_uri).await
+        self.redirect
+            .begin(authorization, redirect_uri, self.picker.access_mode())
+            .await
     }
 
     /// Completes setup sign-in without opening storage.
@@ -256,7 +274,9 @@ impl JsFolderPicker {
             .picker
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.complete(authorization).await
+        self.redirect
+            .complete(authorization, self.picker.access_mode())
+            .await
     }
 
     /// Lists child folders as JSON records with opaque IDs and names.
@@ -316,8 +336,18 @@ impl JsFolderPicker {
             .select(folder_id, writable)
             .await
             .map_err(authorization_error)?;
-        encode_picker_result(&selection)
+        encode_picker_result(&JsFolderSelection {
+            selection,
+            read_only: !writable,
+        })
     }
+}
+
+#[derive(serde::Serialize)]
+struct JsFolderSelection {
+    #[serde(flatten)]
+    selection: FolderSelection,
+    read_only: bool,
 }
 
 struct RedirectSession {
@@ -348,6 +378,7 @@ impl RedirectSession {
         &self,
         authorization: &dyn Authorization,
         redirect_uri: &str,
+        mode: AccessMode,
     ) -> Result<String, JsValue> {
         let flow = authorization.redirect().ok_or_else(unsupported_redirect)?;
         validate_redirect_origin(redirect_uri)?;
@@ -361,7 +392,7 @@ impl RedirectSession {
         let sequence = self.redirect_sequence.get().wrapping_add(1);
         self.redirect_sequence.set(sequence);
         let redirect = flow
-            .begin_redirect(redirect_uri)
+            .begin_redirect(redirect_uri, mode)
             .await
             .map_err(authorization_error)?;
         let save_continuation = || {
@@ -391,6 +422,7 @@ impl RedirectSession {
     async fn complete(
         &self,
         authorization: &dyn Authorization,
+        mode: AccessMode,
     ) -> Result<(), JsValue> {
         let flow = authorization.redirect().ok_or_else(unsupported_redirect)?;
         let callback = location_href()?;
@@ -406,8 +438,9 @@ impl RedirectSession {
             if let Some((_, attempt)) = self.continuation.take() {
                 authorization.cancel(attempt);
             }
-            let attempt =
-                flow.resume_redirect(&record).map_err(authorization_error)?;
+            let attempt = flow
+                .resume_redirect(&record, mode)
+                .map_err(authorization_error)?;
             self.continuation.replace(Some((record.clone(), attempt)));
         }
         let exchange = flow

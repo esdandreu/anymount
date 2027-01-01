@@ -26,7 +26,6 @@ fn local_error(message: impl std::fmt::Display) -> ConnectStorageError {
 pub async fn connect_local(
     path: &str,
     directory: StoragePath,
-    read_only: bool,
 ) -> Result<LocalStorage, ConnectStorageError> {
     let settings = dirs::config_local_dir()
         .map(|dir| dir.join("anymount").join("local").join("bindings.json"));
@@ -41,7 +40,6 @@ pub async fn connect_local(
             root: Ok(std::sync::Arc::new(root)),
             chunk_size: DEFAULT_LOCAL_CHUNK_SIZE,
         },
-        read_only,
     })
 }
 
@@ -117,7 +115,6 @@ impl LocalStorage {
     pub fn new(root: PathBuf) -> Self {
         Self {
             file_system: FileSystem::new(root),
-            read_only: false,
         }
     }
 
@@ -325,7 +322,7 @@ fn picker_io_error(error: std::io::Error) -> AuthorizationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Storage, StorageConfig};
+    use crate::domain::{FolderPicker, MountConfig, Storage, StorageConfig};
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
     use tempfile::TempDir;
@@ -347,9 +344,8 @@ mod tests {
                 "type": "local", "path": root.path(),
             }))
             .expect("local config");
-        let picker = config
-            .create_folder_picker("local".into(), false)
-            .expect("picker");
+        let picker =
+            config.create_folder_picker("local".into()).expect("picker");
         let folders = picker.list(None).await.expect("list root");
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].name, "projects");
@@ -375,11 +371,14 @@ mod tests {
             .select(&folder.id, false)
             .await
             .expect("select read-only folder");
-        let connector = selection
-            .config
-            .create_connector("local".into(), selection.read_only)
-            .expect("selected folder connector");
-        let storage = connector.connect().await.expect("open selected folder");
+        let mount = MountConfig {
+            name: "local".into(),
+            path: root.path().to_path_buf(),
+            read_only: true,
+            storage: selection.config,
+        };
+        let runtime = mount.runtime().expect("selected folder runtime");
+        let storage = runtime.connect().await.expect("open selected folder");
         let path = StoragePath::try_from(PathBuf::from("note.txt"))
             .expect("file path");
         let mut contents = Vec::new();
@@ -390,7 +389,7 @@ mod tests {
         assert_eq!(contents, b"selected");
         assert!(matches!(
             storage.start_write_file(path).await,
-            Err(StartWriteFileError::PermissionDenied)
+            Err(StartWriteFileError::ReadOnly)
         ));
         let mut entries = storage
             .read_dir(StoragePath::root())
@@ -407,16 +406,19 @@ mod tests {
             "note.txt"
         );
         assert!(entries.try_next().await.expect("end of listing").is_none());
-        let scoped_picker = selection
-            .config
-            .create_folder_picker("read-only".into(), selection.read_only)
-            .expect("scoped picker");
+        let scoped_picker = mount.folder_picker().expect("scoped picker");
+        std::fs::create_dir(root.path().join("projects/notes/nested"))
+            .expect("create nested folder");
+        scoped_picker
+            .select("nested", false)
+            .await
+            .expect("select a folder within the mounted root");
         assert!(matches!(
             scoped_picker.create(None, "forbidden").await,
             Err(AuthorizationError::PermissionDenied)
         ));
         assert!(matches!(
-            scoped_picker.select("notes", true).await,
+            scoped_picker.select("nested", true).await,
             Err(AuthorizationError::PermissionDenied)
         ));
     }
@@ -431,9 +433,8 @@ mod tests {
                 "type": "local", "path": root.path(),
             }))
             .expect("local config");
-        let picker = config
-            .create_folder_picker("local".into(), false)
-            .expect("picker");
+        let picker =
+            config.create_folder_picker("local".into()).expect("picker");
         for id in [
             "file",
             "../outside",

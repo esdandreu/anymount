@@ -24,12 +24,10 @@ pub struct OneDriveStorage {
     root: String,
     endpoint: String,
     connector: OneDriveConnector,
-    read_only: bool,
 }
 pub fn new(
     config: &OneDriveConfig,
     connector: OneDriveConnector,
-    read_only: bool,
 ) -> OneDriveStorage {
     let mut root = String::new();
     for name in config.root.to_string_lossy().split(['/', '\\']) {
@@ -42,7 +40,6 @@ pub fn new(
         root,
         endpoint: config.endpoint.trim_end_matches('/').into(),
         connector,
-        read_only,
     }
 }
 
@@ -479,9 +476,6 @@ impl Storage for OneDriveStorage {
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError> {
-        if self.read_only {
-            return Err(StartWriteFileError::PermissionDenied);
-        }
         if path.as_path().as_os_str().is_empty() {
             return Err(StartWriteFileError::NotAFile);
         }

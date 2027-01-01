@@ -33,7 +33,9 @@ JSON, a stable configuration identity, and the mount's read-only setting. For
 saved mount files, set `read_only` alongside `path` and `storage`, not inside
 `storage`. Omit it for a writable mount. Pass the connector to
 `await driver.mount_workspace(name, path, connector)`.
-The driver opens it before registering the workspace.
+The driver opens it before registering the workspace. A read-only workspace
+rejects writes and requests only read access when checking permissions or
+starting sign-in. It can still use existing credentials with broader access.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
 `await connector.beginRedirect(redirectUri)`. On the callback page, recreate
