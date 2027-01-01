@@ -245,6 +245,7 @@ version = "0.1.0"
 dependencies = [
  "dylint_linting",
  "syn 2.0.119",
+ "toml",
 ]
 
 [[package]]

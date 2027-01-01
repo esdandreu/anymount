@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 dylint_linting = "=6.0.4"
 syn = { version = "2", features = ["full", "visit"] }
+toml = "1"
 
 [workspace]
 

@@ -2,10 +2,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 
-use cap_std::fs::{Dir, OpenOptions};
-
-#[cfg(any(unix, windows))]
-use cap_std::fs::OpenOptionsExt;
+use cap_std::fs::{Dir, OpenOptions, OpenOptionsExt};
 
 #[cfg(target_os = "linux")]
 mod preserve_linux;
