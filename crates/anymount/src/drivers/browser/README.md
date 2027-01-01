@@ -27,8 +27,8 @@ To include a new provider, create a registration constant with
 kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
 
-Create a `JsStorageConnector` with tagged storage JSON, such as
-`{"type":"onedrive","client_id":"..."}`, and a stable configuration identity.
+Create a `JsStorageConnector` with tagged storage JSON and a stable
+configuration identity.
 Pass it to `await driver.mount_workspace(name, path, connector)`. The driver
 opens the connector before registering the workspace.
 
@@ -43,17 +43,12 @@ or replacement. If callback cleanup fails, start sign-in again. The grant
 remains in memory, so reloading after completion can require sign-in again.
 Start a fresh connector before signing in again after its credentials change.
 
-For new local storage, pick a parent directory from a user gesture and call
-`await save_directory_handle({ parentHandle, childName })`. Use the returned
-source as `path` in the `local` storage config. To rebind, call
+To bind a browser directory, pick a parent directory from a user gesture and
+call `await save_directory_handle({ parentHandle, childName })`. Use the
+returned source in the advertised `directory` field. To rebind, call
 `await save_directory_handle({ parentHandle, source })` with the existing source.
 
 After a reload, recreate the connector with the same config and call
 `await driver.restore_workspace(name, path, connector)`. If no directory was
 saved, it returns `SetupError`. If it returns `false`, call
 `await driver.connect_workspace(name, true)` from a user gesture to reconnect.
-
-For OneDrive, register the exact same-origin redirect URI as a Microsoft
-single-page application (SPA) redirect. The token, Graph, and download endpoints
-must allow the browser requests under CORS. Partial downloads must expose
-`Content-Range`.

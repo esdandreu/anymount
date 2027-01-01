@@ -102,6 +102,12 @@ flowchart TD
 
 Connecting Onedrive storages requires registering your application in [Microsoft Entra ID App Registration](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade/quickStartType~/null/sourceType/Microsoft_AAD_IAM).
 
+Browser clients can create a `JsStorageConnector` with tagged storage JSON,
+such as `{"type":"onedrive","client_id":"..."}`. Register the exact same-origin
+redirect URI as a Microsoft single-page application (SPA) redirect. The token,
+Graph, and download endpoints must allow browser requests under CORS. Partial
+downloads should expose `Content-Range`.
+
 ## Notable dependencies
 
 ### Windows

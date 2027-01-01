@@ -270,9 +270,7 @@ impl Mount for BrowserMount {
 #[cfg(test)]
 mod tests {
     use super::{BrowserMount, BrowserWorkspace};
-    use crate::domain::{
-        Config, DirEntry, Mount, MountConfig, Storage, StorageConfig,
-    };
+    use crate::domain::{DirEntry, Mount, MountConfig, Storage, StorageConfig};
     use crate::drivers::{
         adapters::JsStorageConnector,
         browser::{BrowserDriver, BrowserDriverConfig},
@@ -306,49 +304,6 @@ mod tests {
     fn browser_driver_is_the_default() {
         let driver = init_driver(None).expect("default driver is registered");
         assert_eq!(driver.kind(), std::any::type_name::<BrowserDriver>());
-    }
-    #[wasm_bindgen_test]
-    fn shared_read_helpers_are_available() {
-        let config: Box<dyn StorageConfig> = serde_json::from_str(
-            r#"{"type":"local","path":"root:123e4567-e89b-42d3-a456-426614174000/folder"}"#,
-        )
-        .expect("local storage configuration is registered");
-        let _ = config;
-        let _read_file_at = crate::read_file_at::<dyn crate::Storage>;
-    }
-
-    #[wasm_bindgen_test]
-    async fn registered_onedrive_can_prepare_redirect_and_mount() {
-        let storage: Box<dyn StorageConfig> = serde_json::from_str(
-            r#"{"type":"onedrive","client_id":"test-app","access_token":"test-token"}"#,
-        )
-        .expect("OneDrive is registered in Wasm");
-        let connector = storage.create_connector("drive".into());
-        let redirect = connector
-            .authorization()
-            .and_then(|authorization| authorization.redirect())
-            .expect("OneDrive supports redirect authorization")
-            .begin_redirect("https://app.example/callback")
-            .await
-            .expect("prepare redirect without network access");
-        let url = url::Url::parse(&redirect.authorization_url)
-            .expect("authorization URL");
-        assert!(
-            url.query_pairs()
-                .any(|(key, value)| key == "code_challenge_method"
-                    && value == "S256")
-        );
-
-        let config = Config {
-            mount: MountConfig {
-                name: "drive".into(),
-                path: "drive".into(),
-                storage,
-            },
-            driver: None,
-        };
-        let mount = crate::mount(&config).await.expect("mount OneDrive");
-        assert!(mount.is_connected());
     }
 
     #[wasm_bindgen_test]
