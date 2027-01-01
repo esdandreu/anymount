@@ -48,6 +48,38 @@ workspace, including when its saved handle is missing, click **Rebind existing
 workspace** and select a parent that contains the original workspace folder
 at the same relative path.
 
+The local server writes browser OneDrive HTTP diagnostics to
+`logs/note-editor.log`. Each event records whether it was a Graph request or a
+ranged download, the HTTP status (`null` if no response was available), and
+whether `Content-Range` was visible to JavaScript. The log does not include
+URLs, tokens, file names, or response bodies. Microsoft sign-in requests are
+not logged.
+
+The server exports logs using standard OTLP/HTTP with protobuf
+(`http/protobuf`). Point it at any compatible backend or OpenTelemetry
+Collector using the ignored root `.env` or the server environment:
+
+- `OTEL_EXPORTER_OTLP_ENDPOINT`: Base URL. The exporter appends `/v1/logs`.
+- `OTEL_EXPORTER_OTLP_HEADERS`: Authentication headers, if required.
+- `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` and `OTEL_EXPORTER_OTLP_LOGS_HEADERS`:
+  Override the shared settings for logs. Supply the full logs URL; no path
+  is appended.
+
+For [Grafana Cloud Free](https://grafana.com/docs/grafana-cloud/send-data/otlp/send-data-otlp/),
+copy the HTTPS base URL ending in `/otlp` from your stack's **OpenTelemetry**
+tile. Use a stack-scoped `logs:write` token and keep the space in the generated
+header encoded as `Authorization=Basic%20…`. The browser never receives these
+credentials. Start this instead of the local-only server:
+
+```sh
+mise run examples:note-editor:serve:otlp
+```
+
+In Grafana, query `{service_name="anymount-note-editor"}`. For remote API
+access, use the [Loki query endpoint](https://grafana.com/docs/grafana-cloud/send-data/logs/authenticate-to-query-logs/)
+with a separate stack-scoped `logs:read` credential. Keep both credentials out
+of source control and chat.
+
 Run the adapter tests with:
 
 ```sh

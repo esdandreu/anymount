@@ -1,7 +1,15 @@
 ["examples:note-editor:test"]
 description = "Test the note editor browser driver adapter"
-depends = ["examples:note-editor:registry-test"]
+depends = [
+    "examples:note-editor:registry-test",
+    "examples:note-editor:diagnostics-test",
+    "examples:note-editor:otlp-test",
+]
 run = "node --test examples/note-editor/driver.test.mjs"
+
+["examples:note-editor:diagnostics-test"]
+description = "Test the note editor OneDrive diagnostic events"
+run = "node --test examples/note-editor/diagnostics.test.mjs"
 
 ["examples:note-editor:registry-test"]
 description = "Test shared registries and mounting on WebAssembly"
@@ -12,5 +20,15 @@ description = "Build the browser driver WebAssembly package"
 run = "mise exec github:rustwasm/wasm-pack -- wasm-pack build crates/anymount --target web --out-dir ../../examples/note-editor/pkg --out-name anymount_browser --release"
 
 ["examples:note-editor:serve"]
-description = "Serve the note editor example on localhost"
-run = """python3 -c "import mimetypes, runpy; mimetypes.add_type('text/javascript', '.mjs'); runpy.run_module('http.server', run_name='__main__')" 4173 --directory examples/note-editor"""
+description = "Serve the note editor on localhost and capture OneDrive diagnostics"
+run = "python3 examples/note-editor/serve.py"
+
+["examples:note-editor:serve:otlp"]
+description = "Serve the note editor and export OneDrive diagnostics over OTLP/HTTP"
+tools.uv = "latest"
+run = "uv run --no-project --with-requirements examples/note-editor/requirements-otlp.txt python examples/note-editor/serve.py --otlp"
+
+["examples:note-editor:otlp-test"]
+description = "Test exporting note editor diagnostics over OTLP/HTTP"
+tools.uv = "latest"
+run = "uv run --no-project --with-requirements examples/note-editor/requirements-otlp.txt python -B examples/note-editor/serve_otlp_test.py"

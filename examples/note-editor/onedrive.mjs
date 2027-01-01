@@ -1,4 +1,7 @@
 import init, { JsFolderPicker, JsStorageConnector } from "./pkg/anymount_browser.js";
+import { installOneDriveDiagnostics } from "./diagnostics.mjs";
+
+installOneDriveDiagnostics();
 
 const element = id => document.getElementById(id);
 const connectionFields = element("connection-fields");
