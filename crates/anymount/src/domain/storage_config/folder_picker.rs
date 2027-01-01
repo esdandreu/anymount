@@ -1,4 +1,4 @@
-use super::{StorageConfig, StorageFolder};
+use super::StorageConfig;
 use crate::domain::{Authorization, AuthorizationError};
 use async_trait::async_trait;
 use serde::Serialize;
@@ -46,6 +46,15 @@ pub trait FolderPicker {
         folder_id: &str,
         writable: bool,
     ) -> Result<FolderSelection, AuthorizationError>;
+}
+
+/// Identifies a folder offered by a storage picker.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct StorageFolder {
+    /// Opaque identifier to pass back to the picker.
+    pub id: String,
+    /// Display name supplied by the provider.
+    pub name: String,
 }
 
 /// Mount settings and any persistent permission created by a folder picker.

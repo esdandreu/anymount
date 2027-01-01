@@ -1,16 +1,14 @@
 mod folder_picker;
-mod storage_folder;
-mod tagged_storage_config;
 
-pub use folder_picker::{FolderPicker, FolderSelection};
-pub use storage_folder::StorageFolder;
+pub use folder_picker::{FolderPicker, FolderSelection, StorageFolder};
 
 use super::{AuthorizationError, ConnectStorageError, StorageConnector};
+use serde::{Serialize, Serializer};
 
 /// Configures a storage provider.
 ///
 /// Serialize settings as a map, or use a unit struct for providers with no
-/// settings. The registry adds the reserved `type` field.
+/// settings. Serializing a trait object adds the reserved `type` field.
 pub trait StorageConfig:
     erased_serde::Serialize + dyn_clone::DynClone + Send + Sync
 {
@@ -44,6 +42,26 @@ pub trait StorageConfig:
 }
 
 dyn_clone::clone_trait_object!(StorageConfig);
+
+impl Serialize for dyn StorageConfig {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Tagged<'a> {
+            r#type: &'static str,
+            #[serde(flatten)]
+            settings: &'a dyn erased_serde::Serialize,
+        }
+
+        Tagged {
+            r#type: self.kind(),
+            settings: self,
+        }
+        .serialize(serializer)
+    }
+}
 
 /// Explains why a storage configuration cannot create a picker.
 #[derive(Debug, thiserror::Error)]
