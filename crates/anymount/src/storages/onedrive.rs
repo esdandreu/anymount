@@ -12,8 +12,9 @@ pub use one_drive_storage::OneDriveStorage;
 use crate::{
     DefaultOneDriveClientId,
     domain::{
-        AuthorizationError, ConnectStorageError, FolderPicker, StorageConfig,
-        StorageConnector, StorageField, StorageKind,
+        AuthorizationError, ConnectStorageError, CreateFolderPickerError,
+        FolderPicker, StorageConfig, StorageConnector, StorageField,
+        StorageKind,
     },
 };
 use grant_binding::{
@@ -219,15 +220,15 @@ impl StorageConfig for OneDriveConfig {
     fn create_folder_picker(
         self: Box<Self>,
         identity: String,
-    ) -> Result<Option<Box<dyn FolderPicker>>, AuthorizationError> {
+    ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
         if !matches!(self.access, OneDriveAccess::Selected { .. }) {
-            return Ok(None);
+            return Err(CreateFolderPickerError::NotSupported);
         }
-        Ok(Some(Box::new(OneDriveFolderPicker::new(
+        Ok(Box::new(OneDriveFolderPicker::new(
             *self,
             identity,
             COMPILED_CLIENT_ID,
-        )?)))
+        )?))
     }
 }
 
@@ -242,8 +243,8 @@ mod tests {
         test_utils::{FakeOAuthRuntime, config, connector, with_runtime},
     };
     use crate::domain::{
-        AuthorizationError, ConnectStorageError, StorageConfig,
-        StorageConnector, StorageField, StorageKind,
+        AuthorizationError, ConnectStorageError, CreateFolderPickerError,
+        StorageConfig, StorageConnector, StorageField, StorageKind,
     };
     use serde_json::{Value, json};
 
@@ -531,16 +532,18 @@ mod tests {
             config.create_folder_picker("drive".into())
         };
         for mode in ["full", "app_folder"] {
-            assert!(matches!(prepare(mode, Some("setup-app")), Ok(None)));
+            assert!(matches!(
+                prepare(mode, Some("setup-app")),
+                Err(CreateFolderPickerError::NotSupported)
+            ));
         }
         assert!(matches!(
             prepare("selected", None),
-            Err(AuthorizationError::Setup)
+            Err(CreateFolderPickerError::Authorization(
+                AuthorizationError::Setup
+            ))
         ));
-        assert!(matches!(
-            prepare("selected", Some("setup-app")),
-            Ok(Some(_))
-        ));
+        assert!(prepare("selected", Some("setup-app")).is_ok());
     }
 
     #[test]
