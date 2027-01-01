@@ -1,4 +1,4 @@
-#[cfg(any(target_os = "windows", feature = "fuse"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod blocking_storage;
 #[cfg(target_arch = "wasm32")]
 mod js_storage_connector;
