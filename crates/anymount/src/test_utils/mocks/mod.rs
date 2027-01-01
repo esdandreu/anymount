@@ -3,7 +3,6 @@ mod counting_writer;
 mod empty_storage_config;
 #[cfg(target_arch = "wasm32")]
 mod fake_browser_directory_handle;
-#[cfg(target_arch = "wasm32")]
 mod fake_redirect_connector;
 mod fake_storage;
 mod fake_writer;
@@ -24,7 +23,6 @@ pub use counting_writer::CountingWriter;
 pub use empty_storage_config::EmptyStorageConfig;
 #[cfg(target_arch = "wasm32")]
 pub use fake_browser_directory_handle::FakeBrowserDirectoryHandle;
-#[cfg(target_arch = "wasm32")]
 pub use fake_redirect_connector::FakeRedirectConnector;
 pub use fake_storage::{FakeStorage, FakeStorageState};
 pub use fake_writer::FakeWriter;
