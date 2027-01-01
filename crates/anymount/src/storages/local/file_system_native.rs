@@ -322,7 +322,7 @@ fn picker_io_error(error: std::io::Error) -> AuthorizationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Storage, StorageConfig};
+    use crate::domain::{MountConfig, Storage, StorageConfig};
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
     use tempfile::TempDir;
@@ -367,19 +367,18 @@ mod tests {
         )
         .expect("write selected file");
 
-        assert!(matches!(
-            picker.select(&folder.id, false).await,
-            Err(AuthorizationError::PermissionDenied)
-        ));
         let selection = picker
-            .select(&folder.id, true)
+            .select(&folder.id, false)
             .await
-            .expect("select writable folder");
-        let connector = selection
-            .config
-            .create_connector("local".into())
-            .expect("selected folder connector");
-        let storage = connector.connect().await.expect("open selected folder");
+            .expect("select read-only folder");
+        let mount = MountConfig {
+            name: "local".into(),
+            path: root.path().to_path_buf(),
+            read_only: true,
+            storage: selection.config,
+        };
+        let runtime = mount.runtime().expect("selected folder runtime");
+        let storage = runtime.connect().await.expect("open selected folder");
         let path = StoragePath::try_from(PathBuf::from("note.txt"))
             .expect("file path");
         let mut contents = Vec::new();
@@ -388,24 +387,10 @@ mod tests {
             .await
             .expect("read selected file");
         assert_eq!(contents, b"selected");
-        let mut write = storage
-            .start_write_file(path)
-            .await
-            .expect("open selected file for writing");
-        write
-            .write_all(b"edited")
-            .await
-            .expect("write selected file");
-        write.finish().await.expect("commit edit");
-        assert_eq!(
-            std::fs::read(root.path().join("projects/notes/note.txt"))
-                .expect("read edited file"),
-            b"edited"
-        );
-        assert_eq!(
-            std::fs::read(root.path().join("other.txt")).expect("read sibling"),
-            b"not selected"
-        );
+        assert!(matches!(
+            storage.start_write_file(path).await,
+            Err(StartWriteFileError::ReadOnly)
+        ));
         let mut entries = storage
             .read_dir(StoragePath::root())
             .await
@@ -421,6 +406,21 @@ mod tests {
             "note.txt"
         );
         assert!(entries.try_next().await.expect("end of listing").is_none());
+        let scoped_picker = mount.folder_picker().expect("scoped picker");
+        std::fs::create_dir(root.path().join("projects/notes/nested"))
+            .expect("create nested folder");
+        scoped_picker
+            .select("nested", false)
+            .await
+            .expect("select a folder within the mounted root");
+        assert!(matches!(
+            scoped_picker.create(None, "forbidden").await,
+            Err(AuthorizationError::PermissionDenied)
+        ));
+        assert!(matches!(
+            scoped_picker.select("nested", true).await,
+            Err(AuthorizationError::PermissionDenied)
+        ));
     }
 
     #[tokio::test]

@@ -1,10 +1,10 @@
 use super::{
     Attempt, Continuation, OneDriveConnector, cancel_attempt, classify_basic,
-    install,
+    files_scope, install,
 };
 use crate::domain::{
-    AuthorizationAttempt, AuthorizationError, RedirectAuthorization,
-    RedirectAuthorizationFlow,
+    AccessMode, AuthorizationAttempt, AuthorizationError,
+    RedirectAuthorization, RedirectAuthorizationFlow,
 };
 use futures::{FutureExt, future::LocalBoxFuture};
 use oauth2::{
@@ -21,6 +21,7 @@ impl OneDriveConnector {
     pub async fn begin_redirect(
         &self,
         redirect_uri: &str,
+        mode: AccessMode,
     ) -> Result<RedirectAuthorization, AuthorizationError> {
         let redirect = url::Url::parse(redirect_uri)
             .map_err(|_| AuthorizationError::Setup)?;
@@ -57,12 +58,13 @@ impl OneDriveConnector {
         let (url, correlation) = oauth
             .authorize_url(CsrfToken::new_random)
             .set_pkce_challenge(challenge)
-            .add_scope(Scope::new("Files.ReadWrite".into()))
+            .add_scope(files_scope(mode))
             .add_scope(Scope::new("offline_access".into()))
             .url();
         let now = self.0.runtime.now();
         let record = Continuation {
             identity: self.0.identity.clone(),
+            read_only: mode == AccessMode::Read,
             binding: self.0.binding.clone(),
             generation: state.config.credential_generation,
             redirect: redirect.to_string(),
@@ -92,6 +94,7 @@ impl OneDriveConnector {
     pub fn resume_redirect(
         &self,
         continuation: &str,
+        mode: AccessMode,
     ) -> Result<AuthorizationAttempt, AuthorizationError> {
         if continuation.len() > MAX_CONTINUATION_BYTES {
             return Err(AuthorizationError::InvalidCallback);
@@ -106,6 +109,7 @@ impl OneDriveConnector {
             return Err(AuthorizationError::Setup);
         }
         if record.identity != self.0.identity
+            || record.read_only != (mode == AccessMode::Read)
             || record.binding != self.0.binding
             || record.generation != state.config.credential_generation
             || record.state.is_empty()
@@ -239,15 +243,17 @@ fn callback_outcome(
 impl RedirectAuthorizationFlow for OneDriveConnector {
     async fn begin_redirect(
         &self,
-        redirect: &str,
+        redirect_uri: &str,
+        mode: AccessMode,
     ) -> Result<RedirectAuthorization, AuthorizationError> {
-        self.begin_redirect(redirect).await
+        self.begin_redirect(redirect_uri, mode).await
     }
     fn resume_redirect(
         &self,
-        record: &str,
+        continuation: &str,
+        mode: AccessMode,
     ) -> Result<AuthorizationAttempt, AuthorizationError> {
-        self.resume_redirect(record)
+        self.resume_redirect(continuation, mode)
     }
     fn claim_redirect(
         &self,
@@ -263,7 +269,10 @@ impl RedirectAuthorizationFlow for OneDriveConnector {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{AuthorizationError, OneDriveConnector};
-    use crate::domain::{Authorization, RedirectAuthorization};
+    use crate::domain::{
+        AccessMode::{Read, ReadWrite},
+        Authorization, RedirectAuthorization,
+    };
     use crate::storages::onedrive::test_utils::{
         FakeOAuthRuntime, config, connector, credential_field, snapshot, token,
         with_runtime,
@@ -311,7 +320,7 @@ mod tests {
         let begin = first
             .redirect()
             .expect("redirect capability")
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("begin");
         let url = url::Url::parse(&begin.authorization_url).expect("URL");
@@ -330,7 +339,7 @@ mod tests {
         assert!(!format!("{begin:?}").contains(&verifier));
         let resumed = create();
         let flow = resumed.redirect().expect("redirect capability");
-        flow.resume_redirect(&begin.continuation)
+        flow.resume_redirect(&begin.continuation, ReadWrite)
             .expect("resume after page navigation");
         let callback = callback(&begin);
         assert_eq!(
@@ -363,7 +372,7 @@ mod tests {
         assert_eq!(update["binding"]["client_id"], "host-client");
         assert_eq!(fields.generation, 6);
         assert_eq!(
-            flow.resume_redirect(&begin.continuation),
+            flow.resume_redirect(&begin.continuation, ReadWrite),
             Err(AuthorizationError::InvalidCallback)
         );
         assert_eq!(fake.requests().len(), 1);
@@ -375,12 +384,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn redirect_resume_rejects_a_different_access_mode() {
+        let fake = FakeOAuthRuntime::new(1000);
+        let owner = connector(&fake);
+        let flow = owner.redirect().expect("redirect capability");
+
+        for (mode, other_mode) in [(Read, ReadWrite), (ReadWrite, Read)] {
+            let begin = flow
+                .begin_redirect("https://app.example/callback", mode)
+                .await
+                .expect("begin");
+            let resumed = connector(&fake);
+            let resumed = resumed.redirect().expect("redirect capability");
+            assert_eq!(
+                resumed.resume_redirect(&begin.continuation, other_mode),
+                Err(AuthorizationError::InvalidCallback)
+            );
+            resumed
+                .resume_redirect(&begin.continuation, mode)
+                .expect("resume with the original access mode");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn redirect_completion_replaces_grant_after_concurrent_renewal() {
         let fake = FakeOAuthRuntime::new(1000);
         let owner = connector(&fake);
         let flow = owner.redirect().expect("redirect capability");
         let begin = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("begin");
         let callback = callback(&begin);
@@ -422,7 +454,7 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.redirect().expect("redirect capability");
         let begin = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("begin");
         let copy =
@@ -431,7 +463,7 @@ mod tests {
         assert_eq!(
             copy.redirect()
                 .expect("redirect capability")
-                .resume_redirect(&begin.continuation),
+                .resume_redirect(&begin.continuation, ReadWrite),
             Err(AuthorizationError::InvalidCallback)
         );
         owner.cancel(begin.attempt);
@@ -440,15 +472,15 @@ mod tests {
             Some(AuthorizationError::InvalidCallback)
         );
         assert_eq!(
-            flow.resume_redirect(&begin.continuation),
+            flow.resume_redirect(&begin.continuation, ReadWrite),
             Err(AuthorizationError::InvalidCallback)
         );
         let old = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("begin");
         let latest = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("supersede");
         assert_eq!(
@@ -465,7 +497,7 @@ mod tests {
             new_page
                 .redirect()
                 .expect("redirect capability")
-                .resume_redirect(&latest.continuation),
+                .resume_redirect(&latest.continuation, ReadWrite),
             Err(AuthorizationError::Expired)
         );
         assert!(fake.requests().is_empty());
@@ -477,7 +509,7 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.redirect().expect("redirect capability");
         let begin = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("begin");
         let denial = callback(&begin)
@@ -499,7 +531,7 @@ mod tests {
             let owner = connector(&fake);
             let flow = owner.redirect().expect("redirect capability");
             let begin = flow
-                .begin_redirect("https://app.example/callback")
+                .begin_redirect("https://app.example/callback", ReadWrite)
                 .await
                 .expect("begin");
             let mut completion =
@@ -537,7 +569,7 @@ mod tests {
         let owner = connector(&fake);
         let flow = owner.redirect().expect("redirect capability");
         let begin = flow
-            .begin_redirect("https://app.example/callback")
+            .begin_redirect("https://app.example/callback", ReadWrite)
             .await
             .expect("begin");
         let completion = flow.claim_redirect(&callback(&begin)).expect("claim");

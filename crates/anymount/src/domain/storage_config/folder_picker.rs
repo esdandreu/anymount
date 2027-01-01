@@ -1,5 +1,5 @@
 use super::StorageConfig;
-use crate::domain::{Authorization, AuthorizationError};
+use crate::domain::{AccessMode, Authorization, AuthorizationError};
 use async_trait::async_trait;
 use serde::Serialize;
 
@@ -48,6 +48,51 @@ pub trait FolderPicker {
     ) -> Result<FolderSelection, AuthorizationError>;
 }
 
+impl dyn FolderPicker {
+    /// Blocks creation and writable selection in read-only mode.
+    pub fn restrict_access(self: Box<Self>, mode: AccessMode) -> Box<Self> {
+        match mode {
+            AccessMode::Read => Box::new(ReadOnlyPicker(self)),
+            AccessMode::ReadWrite => self,
+        }
+    }
+}
+
+struct ReadOnlyPicker(Box<dyn FolderPicker>);
+
+#[async_trait(?Send)]
+impl FolderPicker for ReadOnlyPicker {
+    fn authorization(&self) -> Option<&dyn Authorization> {
+        self.0.authorization()
+    }
+
+    async fn list(
+        &self,
+        parent: Option<&str>,
+    ) -> Result<Vec<StorageFolder>, AuthorizationError> {
+        self.0.list(parent).await
+    }
+
+    async fn create(
+        &self,
+        _parent: Option<&str>,
+        _name: &str,
+    ) -> Result<StorageFolder, AuthorizationError> {
+        Err(AuthorizationError::PermissionDenied)
+    }
+
+    async fn select(
+        &self,
+        folder_id: &str,
+        writable: bool,
+    ) -> Result<FolderSelection, AuthorizationError> {
+        if writable {
+            return Err(AuthorizationError::PermissionDenied);
+        }
+        self.0.select(folder_id, false).await
+    }
+}
+
 /// Identifies a folder offered by a storage picker.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct StorageFolder {
@@ -57,7 +102,7 @@ pub struct StorageFolder {
     pub name: String,
 }
 
-/// Mount settings and any persistent permission created by a folder picker.
+/// Provider settings and any persistent permission created by a folder picker.
 #[derive(Serialize)]
 pub struct FolderSelection {
     pub config: Box<dyn StorageConfig>,

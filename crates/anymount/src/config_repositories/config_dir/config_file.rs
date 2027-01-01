@@ -49,6 +49,7 @@ impl ConfigFile {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: content.path,
+                read_only: content.read_only,
                 storage: content.storage,
             },
             driver: content.driver,
@@ -59,6 +60,8 @@ impl ConfigFile {
 #[derive(serde::Deserialize)]
 struct ConfigFileContent {
     path: PathBuf,
+    #[serde(default)]
+    read_only: bool,
     storage: Box<dyn StorageConfig>,
     driver: Option<Box<dyn DriverConfig>>,
 }

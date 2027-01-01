@@ -4,7 +4,7 @@ use super::{
 };
 
 use crate::domain::{
-    AuthorizationError, ConnectStorageError, DirEntry, DirStream,
+    AccessMode, AuthorizationError, ConnectStorageError, DirEntry, DirStream,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
     StartWriteFileError, StorageAccess, StorageAccessError, StoragePath,
     WriteFileError, WriteFileSession,
@@ -397,13 +397,17 @@ fn js_message(error: &JsValue) -> String {
 impl StorageAccess for FileSystem {
     async fn check(
         &self,
+        mode: AccessMode,
         request_permission: bool,
     ) -> Result<bool, StorageAccessError> {
         let options = Object::new();
         Reflect::set(
             &options,
             &JsValue::from_str("mode"),
-            &JsValue::from_str("readwrite"),
+            &JsValue::from_str(match mode {
+                AccessMode::Read => "read",
+                AccessMode::ReadWrite => "readwrite",
+            }),
         )
         .map_err(connect_permission_error)?;
         let mut permission =
@@ -444,8 +448,10 @@ impl StorageAccess for FileSystem {
 mod tests {
     use super::{LocalFileSystem, LocalStorage, connect_local};
     use crate::domain::{
-        AuthorizationError, ReadFileAtError, Storage, StoragePath,
+        AccessMode, AuthorizationError, ReadFileAtError, StartWriteFileError,
+        Storage, StoragePath,
     };
+    use crate::drivers::adapters::{JsFolderPicker, JsStorageConnector};
     use crate::test_utils::{
         mock_directory_handle_store,
         mocks::{FakeBrowserDirectoryHandle, FakeWriter},
@@ -495,9 +501,26 @@ mod tests {
             Some(0.0)
         );
         let access = storage.access().expect("access");
-        assert!(!access.check(false).await.expect("check permission"));
-        assert!(access.check(true).await.expect("request permission"));
-        assert!(missing.access().expect("access").check(true).await.is_err());
+        assert!(
+            !access
+                .check(AccessMode::Read, false)
+                .await
+                .expect("check permission")
+        );
+        assert!(
+            access
+                .check(AccessMode::Read, true)
+                .await
+                .expect("request permission")
+        );
+        assert!(
+            missing
+                .access()
+                .expect("access")
+                .check(AccessMode::Read, true)
+                .await
+                .is_err()
+        );
         let mut writer = FakeWriter::new();
         storage
             .read_file_at(
@@ -518,7 +541,7 @@ mod tests {
             missing
                 .access()
                 .expect("access")
-                .check(false)
+                .check(AccessMode::Read, false)
                 .await
                 .is_err()
         );
@@ -526,18 +549,18 @@ mod tests {
             .expect("revoke permission");
         assert!(
             !access
-                .check(false)
+                .check(AccessMode::Read, false)
                 .await
                 .expect("revoked while resolving child")
         );
-        assert!(access.check(true).await.is_err());
+        assert!(access.check(AccessMode::Read, true).await.is_err());
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore IndexedDB");
     }
 
     #[wasm_bindgen_test]
-    async fn browser_mounts_scope_after_write_permission() {
+    async fn browser_mounts_scope_and_enforces_read_only() {
         let (restore, handles) = mock_directory_handle_store();
         let scoped: JsValue = FakeBrowserDirectoryHandle::default().into();
         let root = Function::new_with_args(
@@ -560,12 +583,16 @@ mod tests {
                     return child;
                 }
             });
+            const grants = new Set(['read']);
             return Object.assign(branch('child', branch('a', branch('b', scoped))), {
+                revokeRead() { grants.delete('read'); },
                 async queryPermission({ mode }) {
-                    return mode === 'readwrite' ? 'prompt' : 'denied';
+                    return grants.has(mode) ? 'granted' : 'prompt';
                 },
                 async requestPermission({ mode }) {
-                    return mode === 'readwrite' ? 'granted' : 'denied';
+                    this.requestedMode = mode;
+                    grants.add(mode);
+                    return 'granted';
                 }
             });
             "#,
@@ -574,19 +601,112 @@ mod tests {
         .expect("parent handle");
         handles.set(&"/workspace".into(), &root);
         let scope = StoragePath::try_from(PathBuf::from("a/b")).expect("scope");
-        let writable = connect_local("/workspace/child", scope)
+        let picker = JsFolderPicker::new(
+            r#"{"type":"local","path":"/workspace/child"}"#,
+            "workspace".into(),
+            false,
+        )
+        .expect("folder picker");
+        let saved = picker
+            .select("a/b", false)
             .await
-            .expect("connect writable");
-        let access = writable.access().expect("access");
-        assert!(!access.check(false).await.expect("write permission"));
-        assert!(access.check(true).await.expect("request write permission"));
+            .expect("select read-only folder");
+        let saved: serde_json::Value =
+            serde_json::from_str(&saved).expect("saved selection");
+        assert!(saved["config"].get("read_only").is_none());
+        let read_only = saved["read_only"].as_bool().expect("mount setting");
+        let config = saved["config"].to_string();
+        let readonly =
+            JsStorageConnector::new(&config, "workspace".into(), read_only)
+                .expect("saved connector")
+                .connect()
+                .await
+                .expect("connect read-only");
+        let access = readonly.access().expect("access");
+        assert!(
+            access
+                .check(AccessMode::ReadWrite, false)
+                .await
+                .expect("read permission")
+        );
+        super::call(&root, "revokeRead", &js_sys::Array::new())
+            .expect("revoke read");
+        assert!(
+            !access
+                .check(AccessMode::ReadWrite, false)
+                .await
+                .expect("check revoked read")
+        );
+        assert!(
+            access
+                .check(AccessMode::ReadWrite, true)
+                .await
+                .expect("request read permission")
+        );
+        assert_eq!(
+            Reflect::get(&root, &"requestedMode".into())
+                .expect("requested mode")
+                .as_string()
+                .as_deref(),
+            Some("read")
+        );
+        assert!(
+            access
+                .check(AccessMode::ReadWrite, false)
+                .await
+                .expect("restored read permission")
+        );
         let file = StoragePath::try_from(PathBuf::from("file")).expect("path");
         let mut writer = FakeWriter::new();
-        writable
+        readonly
             .read_file_at(file.clone(), &mut writer, 1..3)
             .await
             .expect("read within scope");
         assert_eq!(writer.bytes, [1, 2]);
+        assert!(matches!(
+            readonly.start_write_file(file.clone()).await,
+            Err(StartWriteFileError::ReadOnly)
+        ));
+        let created =
+            StoragePath::try_from(PathBuf::from("created")).expect("path");
+        let picker =
+            JsFolderPicker::new(&config, "workspace".into(), read_only)
+                .expect("scoped picker");
+        let denied = picker
+            .create("created", None)
+            .await
+            .expect_err("read-only picker");
+        assert_eq!(
+            Reflect::get(&denied, &"name".into())
+                .expect("error name")
+                .as_string()
+                .as_deref(),
+            Some("PermissionDeniedError")
+        );
+
+        let writable = connect_local("/workspace/child", scope)
+            .await
+            .expect("connect writable");
+        let access = writable.access().expect("access");
+        assert!(
+            !access
+                .check(AccessMode::ReadWrite, false)
+                .await
+                .expect("write permission")
+        );
+        assert!(
+            access
+                .check(AccessMode::ReadWrite, true)
+                .await
+                .expect("request write permission")
+        );
+        assert_eq!(
+            Reflect::get(&root, &"requestedMode".into())
+                .expect("requested mode")
+                .as_string()
+                .as_deref(),
+            Some("readwrite")
+        );
         let mut session = writable
             .start_write_file(file.clone())
             .await
@@ -594,13 +714,11 @@ mod tests {
         session.write_all(b"scoped").await.expect("write");
         session.finish().await.expect("commit");
         let mut writer = FakeWriter::new();
-        writable
+        readonly
             .read_file_at(file.clone(), &mut writer, 0..6)
             .await
             .expect("read committed data");
         assert_eq!(writer.bytes, b"scoped");
-        let created =
-            StoragePath::try_from(PathBuf::from("created")).expect("path");
         writable
             .file_system
             .create_directory(created.clone())

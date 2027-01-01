@@ -123,9 +123,10 @@ function createWorkspace(record) {
   if (!kind) throw new Error("This build does not include that storage kind.");
   return new NoteWorkspace(
     driver,
-    () => new JsStorageConnector(JSON.stringify(record.config), record.id),
+    () => new JsStorageConnector(JSON.stringify(record.config), record.id, record.read_only ?? false),
     record.id,
     kind,
+    record.read_only,
   );
 }
 
@@ -149,7 +150,7 @@ async function closeFolderSetup({ discard = true } = {}) {
 async function browse(path) {
   const setup = pendingFolder;
   try {
-    setup.picker ??= new JsFolderPicker(JSON.stringify(setup.config), setup.id);
+    setup.picker ??= new JsFolderPicker(JSON.stringify(setup.config), setup.id, false);
     const children = JSON.parse(await setup.picker.list(path.at(-1)?.id));
     setup.path = path;
     folderPath.textContent = [setup.rootName, ...path.map(({ name }) => name)].join(" / ");
@@ -268,8 +269,8 @@ selectFolder.addEventListener("click", () => {
     let record;
     let note;
     try {
-      const { config } = JSON.parse(await picker.select(path.at(-1).id, true));
-      record = { id, name, config };
+      const { config, read_only } = JSON.parse(await picker.select(path.at(-1).id, true));
+      record = { id, name, config, read_only };
       note = createWorkspace(record);
       status.textContent = "Opening workspace…";
       await note.mount();
@@ -299,7 +300,7 @@ rebind.addEventListener("click", () => {
     await bindWorkspace(save_directory_handle, {
       source: record.config[directory.key],
       directory: record.config.directory,
-    });
+    }, globalThis, record.read_only);
     workspaces.delete(record.id);
     await activate(record);
   });

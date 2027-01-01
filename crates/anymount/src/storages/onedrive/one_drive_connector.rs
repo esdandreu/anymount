@@ -8,7 +8,7 @@ use super::{
     one_drive_storage,
 };
 use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
+    AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CredentialEdit, CredentialUpdate,
     DeviceAuthorizationFlow, RedirectAuthorizationFlow, Storage,
     StorageConnector,
@@ -51,6 +51,7 @@ type OAuthClient = oauth2::Client<
 #[derive(Serialize, Deserialize)]
 struct Continuation {
     identity: String,
+    read_only: bool,
     binding: GrantBinding,
     generation: u64,
     redirect: String,
@@ -432,6 +433,16 @@ impl OneDriveConnector {
             ],
         })
     }
+}
+
+fn files_scope(mode: AccessMode) -> oauth2::Scope {
+    oauth2::Scope::new(
+        match mode {
+            AccessMode::Read => "Files.Read",
+            AccessMode::ReadWrite => "Files.ReadWrite",
+        }
+        .into(),
+    )
 }
 
 fn cancel_attempt(state: &mut State) {
