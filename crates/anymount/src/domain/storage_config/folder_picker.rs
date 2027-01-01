@@ -1,8 +1,6 @@
+use super::{FolderSelection, StorageFolder};
+use crate::domain::{Authorization, AuthorizationError};
 use async_trait::async_trait;
-
-use super::{
-    Authorization, AuthorizationError, FolderSelection, StorageFolder,
-};
 
 /// Prepares storage settings rooted at a selected folder.
 ///
