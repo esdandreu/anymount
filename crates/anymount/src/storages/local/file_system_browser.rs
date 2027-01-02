@@ -446,12 +446,12 @@ impl StorageAccess for FileSystem {
 
 #[cfg(test)]
 mod tests {
-    use super::{LocalFileSystem, LocalStorage, connect_local};
+    use super::{LocalFileSystem, LocalStorage, call, connect_local};
     use crate::domain::{
         AccessMode, AuthorizationError, ReadFileAtError, StartWriteFileError,
-        Storage, StoragePath,
+        Storage, StorageConfig, StoragePath,
     };
-    use crate::drivers::adapters::{JsFolderPicker, JsStorageConnector};
+    use crate::storages::WriteProtectedStorage;
     use crate::test_utils::{
         mock_directory_handle_store,
         mocks::{FakeBrowserDirectoryHandle, FakeWriter},
@@ -601,27 +601,28 @@ mod tests {
         .expect("parent handle");
         handles.set(&"/workspace".into(), &root);
         let scope = StoragePath::try_from(PathBuf::from("a/b")).expect("scope");
-        let picker = JsFolderPicker::new(
+        let config: Box<dyn StorageConfig> = serde_json::from_str(
             r#"{"type":"local","path":"/workspace/child"}"#,
-            "workspace".into(),
-            false,
         )
-        .expect("folder picker");
-        let saved = picker
+        .expect("local config");
+        let picker = config
+            .create_folder_picker("workspace".into())
+            .expect("folder picker");
+        let selection = picker
             .select("a/b", false)
             .await
             .expect("select read-only folder");
-        let saved: serde_json::Value =
-            serde_json::from_str(&saved).expect("saved selection");
-        assert!(saved["config"].get("read_only").is_none());
-        let read_only = saved["read_only"].as_bool().expect("mount setting");
-        let config = saved["config"].to_string();
-        let readonly =
-            JsStorageConnector::new(&config, "workspace".into(), read_only)
-                .expect("saved connector")
-                .connect()
-                .await
-                .expect("connect read-only");
+        let saved =
+            serde_json::to_value(selection.config).expect("save scoped config");
+        assert!(saved.get("read_only").is_none());
+        let config: Box<dyn StorageConfig> =
+            serde_json::from_value(saved).expect("restore scoped config");
+        let connector = config
+            .create_connector("workspace".into())
+            .expect("scoped connector");
+        let readonly = WriteProtectedStorage::new(
+            connector.connect().await.expect("connect scoped storage"),
+        );
         let access = readonly.access().expect("access");
         assert!(
             access
@@ -629,8 +630,7 @@ mod tests {
                 .await
                 .expect("read permission")
         );
-        super::call(&root, "revokeRead", &js_sys::Array::new())
-            .expect("revoke read");
+        call(&root, "revokeRead", &js_sys::Array::new()).expect("revoke read");
         assert!(
             !access
                 .check(AccessMode::ReadWrite, false)
@@ -669,20 +669,14 @@ mod tests {
         ));
         let created =
             StoragePath::try_from(PathBuf::from("created")).expect("path");
-        let picker =
-            JsFolderPicker::new(&config, "workspace".into(), read_only)
-                .expect("scoped picker");
-        let denied = picker
-            .create("created", None)
-            .await
-            .expect_err("read-only picker");
-        assert_eq!(
-            Reflect::get(&denied, &"name".into())
-                .expect("error name")
-                .as_string()
-                .as_deref(),
-            Some("PermissionDeniedError")
-        );
+        let picker = config
+            .create_folder_picker("workspace".into())
+            .expect("scoped picker")
+            .restrict_access(AccessMode::Read);
+        assert!(matches!(
+            picker.create(None, "created").await,
+            Err(AuthorizationError::PermissionDenied)
+        ));
 
         let writable = connect_local("/workspace/child", scope)
             .await

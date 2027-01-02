@@ -13,7 +13,7 @@ use crate::domain::{
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
     StorageAccessError, StoragePath, UnregisterMountError, WriteFileSession,
 };
-use crate::storages::ReadOnlyStorage;
+use crate::mount::restrict_storage;
 use async_trait::async_trait;
 use futures::{StreamExt, io::AsyncWrite};
 use serde::{Deserialize, Serialize};
@@ -184,7 +184,7 @@ impl Driver for BrowserDriver {
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
         let connector = mount.storage.create_connector(mount.name.clone())?;
-        let storage = ReadOnlyStorage::restrict_access(
+        let storage = restrict_storage(
             connector.connect().await?,
             AccessMode::new(mount.read_only),
         );
@@ -274,8 +274,8 @@ impl Mount for BrowserMount {
 mod tests {
     use super::{BrowserMount, BrowserWorkspace};
     use crate::domain::{
-        ConnectStorageError, DirEntry, Mount, MountConfig, MountError, Storage,
-        StorageConfig,
+        AccessMode, ConnectStorageError, DirEntry, Mount, MountConfig,
+        MountError, Storage, StorageConfig,
     };
     use crate::drivers::{
         adapters::JsStorageConnector,
@@ -294,7 +294,10 @@ mod tests {
     }
 
     fn connector(storage: &FakeStorage) -> JsStorageConnector {
-        JsStorageConnector::from_test_connector(Box::new(storage.clone()))
+        JsStorageConnector::from_test_connector(
+            Box::new(storage.clone()),
+            AccessMode::ReadWrite,
+        )
     }
 
     fn entry(name: &str, is_directory: bool) -> Box<dyn DirEntry> {

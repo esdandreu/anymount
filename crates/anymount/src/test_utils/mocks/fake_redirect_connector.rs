@@ -15,6 +15,7 @@ const KIND: &str = "test-redirect";
 pub struct FakeRedirectConnector {
     storage: FakeStorage,
     sequence: Rc<Cell<u64>>,
+    requested_mode: Rc<Cell<Option<AccessMode>>>,
     active: Cell<Option<AuthorizationAttempt>>,
     signed_in: Cell<bool>,
     update: AtomicWaker,
@@ -25,10 +26,15 @@ impl FakeRedirectConnector {
         Self {
             storage: self.storage.clone(),
             sequence: self.sequence.clone(),
+            requested_mode: self.requested_mode.clone(),
             active: Cell::new(None),
             signed_in: Cell::new(false),
             update: AtomicWaker::new(),
         }
+    }
+
+    pub fn requested_mode(&self) -> Option<AccessMode> {
+        self.requested_mode.get()
     }
 }
 
@@ -95,8 +101,9 @@ impl RedirectAuthorizationFlow for FakeRedirectConnector {
     async fn begin_redirect(
         &self,
         redirect_uri: &str,
-        _mode: AccessMode,
+        mode: AccessMode,
     ) -> Result<RedirectAuthorization, AuthorizationError> {
+        self.requested_mode.set(Some(mode));
         let id = self.sequence.get() + 1;
         self.sequence.set(id);
         let attempt = AuthorizationAttempt::new(id);

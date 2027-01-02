@@ -1,7 +1,7 @@
 mod local;
 mod onedrive;
-mod read_only_storage;
+mod write_protected_storage;
 
 pub use local::LocalStorage;
 pub use onedrive::OneDriveStorage;
-pub use read_only_storage::ReadOnlyStorage;
+pub use write_protected_storage::WriteProtectedStorage;

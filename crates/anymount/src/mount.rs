@@ -1,5 +1,19 @@
-use crate::domain::{Config, Mount, MountError as DomainMountError};
+use crate::domain::{
+    AccessMode, Config, Mount, MountError as DomainMountError, Storage,
+};
 use crate::drivers::{NoDefaultDriver, init_driver};
+use crate::storages::WriteProtectedStorage;
+
+/// Applies the requested access restriction to mounted storage.
+pub fn restrict_storage(
+    storage: Box<dyn Storage>,
+    mode: AccessMode,
+) -> Box<dyn Storage> {
+    match mode {
+        AccessMode::Read => Box::new(WriteProtectedStorage::new(storage)),
+        AccessMode::ReadWrite => storage,
+    }
+}
 
 /// Creates a connector and mounts the selected configuration.
 ///

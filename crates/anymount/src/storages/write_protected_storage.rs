@@ -7,29 +7,24 @@ use futures::io::AsyncWrite;
 use std::{fmt, ops::Range};
 
 /// Restricts another storage to read access.
-pub struct ReadOnlyStorage(Box<dyn Storage>);
+pub struct WriteProtectedStorage(Box<dyn Storage>);
 
-impl ReadOnlyStorage {
-    /// Wraps storage in read-only mode and passes writable storage through.
-    pub fn restrict_access(
-        storage: Box<dyn Storage>,
-        mode: AccessMode,
-    ) -> Box<dyn Storage> {
-        match mode {
-            AccessMode::Read => Box::new(Self(storage)),
-            AccessMode::ReadWrite => storage,
-        }
+impl WriteProtectedStorage {
+    /// Wraps storage without allowing writes.
+    pub fn new(storage: Box<dyn Storage>) -> Self {
+        Self(storage)
     }
 }
 
-impl fmt::Debug for ReadOnlyStorage {
+impl fmt::Debug for WriteProtectedStorage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReadOnlyStorage").finish_non_exhaustive()
+        f.debug_struct("WriteProtectedStorage")
+            .finish_non_exhaustive()
     }
 }
 
 #[async_trait(?Send)]
-impl Storage for ReadOnlyStorage {
+impl Storage for WriteProtectedStorage {
     fn access(&self) -> Option<&dyn StorageAccess> {
         self.0.access().map(|_| self as &dyn StorageAccess)
     }
@@ -59,7 +54,7 @@ impl Storage for ReadOnlyStorage {
 }
 
 #[async_trait(?Send)]
-impl StorageAccess for ReadOnlyStorage {
+impl StorageAccess for WriteProtectedStorage {
     async fn check(
         &self,
         _mode: AccessMode,

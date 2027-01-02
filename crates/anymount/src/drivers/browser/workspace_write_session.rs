@@ -145,7 +145,7 @@ mod tests {
     use super::super::{BrowserDriverApi, BrowserWorkspace};
     use super::*;
     use crate::{
-        domain::{StartWriteFileError, Storage, StoragePath},
+        domain::{AccessMode, StartWriteFileError, Storage, StoragePath},
         drivers::adapters::JsStorageConnector,
         test_utils::mocks::FakeStorage,
     };
@@ -376,9 +376,10 @@ mod tests {
     async fn text_helper_preserves_start_error_names_and_messages() {
         for (error, name, message) in start_errors() {
             let storage = FakeStorage::default();
-            let connector = JsStorageConnector::from_test_connector(Box::new(
-                storage.clone(),
-            ));
+            let connector = JsStorageConnector::from_test_connector(
+                Box::new(storage.clone()),
+                AccessMode::ReadWrite,
+            );
             let api = BrowserDriverApi::new();
             assert!(
                 api.restore_workspace(
@@ -416,9 +417,10 @@ mod tests {
      {
         for fails_on_write in [true, false] {
             let storage = FakeStorage::default();
-            let connector = JsStorageConnector::from_test_connector(Box::new(
-                storage.clone(),
-            ));
+            let connector = JsStorageConnector::from_test_connector(
+                Box::new(storage.clone()),
+                AccessMode::ReadWrite,
+            );
             let api = BrowserDriverApi::new();
             assert!(
                 api.restore_workspace(

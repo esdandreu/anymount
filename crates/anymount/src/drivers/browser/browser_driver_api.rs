@@ -265,6 +265,7 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::AccessMode;
     use crate::test_utils::mocks::{FakeRedirectConnector, FakeStorage};
     use js_sys::{Array, Function, Reflect};
     use wasm_bindgen::JsCast;
@@ -274,8 +275,10 @@ mod tests {
     async fn saved_handle_queries_without_prompting_until_requested() {
         let storage = FakeStorage::default();
         storage.0.permission.set(Some(false));
-        let connector =
-            JsStorageConnector::from_test_connector(Box::new(storage.clone()));
+        let connector = JsStorageConnector::from_test_connector(
+            Box::new(storage.clone()),
+            AccessMode::ReadWrite,
+        );
         let api = BrowserDriverApi::new();
         let name = "workspace".to_owned();
 
@@ -356,9 +359,10 @@ mod tests {
         let navigate = |url: &str| set(&location, "href", &url.into());
         let provider = FakeRedirectConnector::default();
         let fresh = || {
-            JsStorageConnector::from_test_connector(Box::new(
-                provider.new_session(),
-            ))
+            JsStorageConnector::from_test_connector(
+                Box::new(provider.new_session()),
+                AccessMode::ReadWrite,
+            )
         };
         let page = fresh();
         let api = BrowserDriverApi::new();
@@ -489,27 +493,16 @@ mod tests {
             "signed in"
         );
 
-        for (read_only, expected_scope) in [
-            (true, "Files.Read offline_access"),
-            (false, "Files.ReadWrite offline_access"),
-        ] {
-            let connector = JsStorageConnector::new(
-                r#"{"type":"onedrive","client_id":"test-app"}"#,
-                format!("consent-{read_only}"),
-                read_only,
-            )
-            .expect("OneDrive mount");
-            let url = connector
+        for mode in [AccessMode::Read, AccessMode::ReadWrite] {
+            let connector = JsStorageConnector::from_test_connector(
+                Box::new(provider.new_session()),
+                mode,
+            );
+            connector
                 .begin_redirect(redirect)
                 .await
-                .expect("begin OneDrive consent");
-            let url = url::Url::parse(&url).expect("consent URL");
-            let scope = url
-                .query_pairs()
-                .find(|(key, _)| key == "scope")
-                .expect("consent scope")
-                .1;
-            assert_eq!(scope, expected_scope);
+                .expect("begin provider consent");
+            assert_eq!(provider.requested_mode(), Some(mode));
         }
 
         restore
