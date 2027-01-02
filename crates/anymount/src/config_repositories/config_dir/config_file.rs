@@ -51,7 +51,7 @@ impl ConfigFile {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: content.path,
-                access_mode: AccessMode::new(content.read_only),
+                access_mode: content.access_mode,
                 storage: content.storage,
             },
             driver: content.driver,
@@ -62,10 +62,14 @@ impl ConfigFile {
 #[derive(serde::Deserialize)]
 struct ConfigFileContent {
     path: PathBuf,
-    #[serde(default)]
-    read_only: bool,
+    #[serde(default = "default_access_mode")]
+    access_mode: AccessMode,
     storage: Box<dyn StorageConfig>,
     driver: Option<Box<dyn DriverConfig>>,
+}
+
+fn default_access_mode() -> AccessMode {
+    AccessMode::ReadWrite
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -614,7 +614,7 @@ mod tests {
             .expect("select read-only folder");
         let saved =
             serde_json::to_value(selection.config).expect("save scoped config");
-        assert!(saved.get("read_only").is_none());
+        assert!(saved.get("access_mode").is_none());
         let config: Box<dyn StorageConfig> =
             serde_json::from_value(saved).expect("restore scoped config");
         let connector = config

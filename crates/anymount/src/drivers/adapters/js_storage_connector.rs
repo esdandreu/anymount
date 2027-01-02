@@ -8,6 +8,7 @@ use crate::domain::{
 use crate::mount::restrict_storage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
+use serde::{Deserialize, de::value::StrDeserializer};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -61,6 +62,8 @@ impl JsStorageConnector {
 
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
+    /// Pass `"read"` or `"read_write"` separately from the provider JSON.
+    ///
     /// # Errors
     ///
     /// Returns `SetupError` for missing or invalid input.
@@ -68,8 +71,9 @@ impl JsStorageConnector {
     pub fn new(
         config_json: &str,
         identity: String,
-        read_only: bool,
+        access_mode: &str,
     ) -> Result<Self, JsValue> {
+        let mode = parse_access_mode(access_mode)?;
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
@@ -79,7 +83,7 @@ impl JsStorageConnector {
             .map_err(connector_setup_error)?;
         Ok(Self {
             connector,
-            mode: AccessMode::new(read_only),
+            mode,
             redirect,
         })
     }
@@ -212,18 +216,19 @@ impl fmt::Debug for JsFolderPicker {
 impl JsFolderPicker {
     /// Creates a folder picker from tagged storage JSON and a stable identity.
     ///
-    /// Pass the source mount's read-only setting separately from the provider JSON.
+    /// Pass `"read"` or `"read_write"` separately from the provider JSON.
     ///
     /// # Errors
     ///
     /// Returns `NotSupportedError` if the config has no folder picker, or
-    /// `SetupError` if the config or identity is invalid.
+    /// `SetupError` if the config, identity, or access mode is invalid.
     #[wasm_bindgen(constructor)]
     pub fn new(
         config_json: &str,
         identity: String,
-        read_only: bool,
+        access_mode: &str,
     ) -> Result<Self, JsValue> {
+        let mode = parse_access_mode(access_mode)?;
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
@@ -238,7 +243,6 @@ impl JsFolderPicker {
                 }
             },
         )?;
-        let mode = AccessMode::new(read_only);
         Ok(Self {
             picker: ReadOnlyPicker::restrict(picker, mode),
             mode,
@@ -319,27 +323,28 @@ impl JsFolderPicker {
         encode_picker_result(&folder)
     }
 
-    /// Returns JSON with tagged storage `config`, the mount's `read_only`
-    /// setting, and `permission_id` if selection created a persistent grant.
+    /// Returns a folder selection as JSON.
     ///
-    /// Pass `true` for read and write access, or `false` for read-only access.
+    /// Pass `"read"` or `"read_write"`. The result contains tagged storage
+    /// `config`, the selected `access_mode`, and any `permission_id`.
     ///
     /// # Errors
     ///
-    /// Returns an error if selection or JSON encoding fails.
+    /// Returns an error if the mode is invalid or selection or encoding fails.
     pub async fn select(
         &self,
         folder_id: &str,
-        writable: bool,
+        access_mode: &str,
     ) -> Result<String, JsValue> {
+        let access_mode = parse_access_mode(access_mode)?;
         let selection = self
             .picker
-            .select(folder_id, writable)
+            .select(folder_id, access_mode == AccessMode::ReadWrite)
             .await
             .map_err(authorization_error)?;
         encode_picker_result(&JsFolderSelection {
             selection,
-            read_only: !writable,
+            access_mode,
         })
     }
 }
@@ -348,7 +353,14 @@ impl JsFolderPicker {
 struct JsFolderSelection {
     #[serde(flatten)]
     selection: FolderSelection,
-    read_only: bool,
+    access_mode: AccessMode,
+}
+
+fn parse_access_mode(mode: &str) -> Result<AccessMode, JsValue> {
+    AccessMode::deserialize(StrDeserializer::<serde::de::value::Error>::new(
+        mode,
+    ))
+    .map_err(|_| authorization_error(AuthorizationError::Setup))
 }
 
 struct RedirectSession {

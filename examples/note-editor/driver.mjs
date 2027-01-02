@@ -15,8 +15,9 @@ export async function selectParentDirectory(host = globalThis, options = { mode:
   return host.showDirectoryPicker(options);
 }
 
-export async function bindWorkspace(saveDirectoryHandle, selection, host = globalThis, readOnly = false) {
-  const options = { mode: readOnly ? "read" : "readwrite" };
+export async function bindWorkspace(saveDirectoryHandle, selection, host = globalThis, accessMode = "read_write") {
+  if (accessMode !== "read" && accessMode !== "read_write") throw new TypeError("Invalid access mode.");
+  const options = { mode: accessMode === "read" ? "read" : "readwrite" };
   const parentHandle = await selectParentDirectory(host, options);
   if ((await parentHandle.queryPermission(options)) !== "granted") {
     throw new Error("Workspace permission is needed.");
@@ -30,16 +31,16 @@ export class NoteWorkspace {
   #mounted = false;
   #canSave = false;
 
-  constructor(driver, connectorFor, id, kind, readOnly = false) {
+  constructor(driver, connectorFor, id, kind, accessMode = "read_write") {
     this.driver = driver;
     this.connectorFor = connectorFor;
     this.id = id;
     this.kind = kind;
-    this.readOnly = readOnly;
+    this.accessMode = accessMode;
   }
 
   get canSave() {
-    return !this.readOnly && this.#canSave;
+    return this.accessMode === "read_write" && this.#canSave;
   }
 
   recoveryFor(error) {
@@ -76,7 +77,7 @@ export class NoteWorkspace {
   }
 
   async save(text) {
-    if (this.readOnly) throw new DOMException("This workspace is read-only.", "NotAllowedError");
+    if (this.accessMode !== "read_write") throw new DOMException("This workspace is read-only.", "NotAllowedError");
     if (!this.#canSave) throw new Error("Load the note before saving.");
     try {
       await this.driver.write_text(this.id, NOTE_FILE, text);

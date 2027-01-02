@@ -311,11 +311,11 @@ storage:
     }
 
     #[test]
-    fn reads_read_only_from_mount_settings_not_storage_settings() {
+    fn reads_access_mode_from_mount_settings_not_storage_settings() {
         let dir = TempDir::new().expect("create temp dir");
-        let settings = serde_json::json!({
+        let mut settings = serde_json::json!({
             "path": "/mnt/test",
-            "read_only": true,
+            "access_mode": "read",
             "storage": { "type": "local", "path": dir.path() }
         });
         let file = dir.path().join("demo.json");
@@ -324,13 +324,26 @@ storage:
         let mount = config_dir.find("demo").expect("saved config").mount;
         assert_eq!(mount.access_mode, AccessMode::Read);
 
-        let mut misplaced = settings;
-        misplaced
+        for invalid in [
+            serde_json::json!("write"),
+            true.into(),
+            serde_json::Value::Null,
+        ] {
+            settings["access_mode"] = invalid;
+            std::fs::write(&file, settings.to_string())
+                .expect("write invalid mode");
+            assert!(matches!(
+                config_dir.find("demo"),
+                Err(ConfigLookupError::Invalid)
+            ));
+        }
+
+        settings
             .as_object_mut()
             .expect("settings")
-            .remove("read_only");
-        misplaced["storage"]["read_only"] = true.into();
-        std::fs::write(file, misplaced.to_string())
+            .remove("access_mode");
+        settings["storage"]["access_mode"] = "read".into();
+        std::fs::write(file, settings.to_string())
             .expect("write misplaced setting");
         assert!(matches!(
             config_dir.find("demo"),

@@ -44,7 +44,8 @@ test("setup and rebind prompt once and request the saved mount's access mode", a
   assert.equal(prompts, 1);
   selected = replacement;
   expectedMode = "read";
-  await bindWorkspace(save, { source, directory }, host, true);
+  await bindWorkspace(save, { source, directory }, host, "read");
+  await assert.rejects(bindWorkspace(save, { source }, host, "write"), /Invalid access mode/);
   assert.equal(prompts, 2);
   assert.deepEqual(writes, [
     { parentHandle: parent, source },
@@ -144,7 +145,7 @@ test("a read-only workspace loads its note without enabling saves", async () => 
     async read_text() { return "private note"; },
     async write_text() { assert.fail("read-only workspace attempted a write"); },
   };
-  const note = new NoteWorkspace(driver, () => ({}), "read-only", { fields: [] }, true);
+  const note = new NoteWorkspace(driver, () => ({}), "read-only", { fields: [] }, "read");
   assert.equal((await note.load()).text, "private note");
   assert.equal(note.canSave, false);
   await assert.rejects(() => note.save("edited"), { name: "NotAllowedError" });

@@ -11,8 +11,8 @@ use super::{
     },
 };
 use crate::domain::{
-    AccessMode, ConfigUpdate, ConfigUpdateError, CredentialEdit,
-    CredentialUpdate, DriverUpdate, StorageUpdate,
+    ConfigUpdate, ConfigUpdateError, CredentialEdit, CredentialUpdate,
+    DriverUpdate, StorageUpdate,
 };
 
 impl ConfigFile {
@@ -240,11 +240,7 @@ impl<'json> ConfigNode<'_, 'json> {
             self.replace("path", path)?;
         }
         if let Some(mode) = mount.access_mode {
-            let read_only = match mode {
-                AccessMode::Read => true,
-                AccessMode::ReadWrite => false,
-            };
-            self.replace("read_only", read_only)?;
+            self.replace("access_mode", mode)?;
         }
         match driver {
             Some(DriverUpdate::Set(driver)) => {
@@ -436,7 +432,9 @@ impl<'json> ConfigNode<'_, 'json> {
 mod tests {
     use super::super::tests::renewed_config;
     use super::*;
-    use crate::{ConfigRepository, config_repositories::ConfigDir};
+    use crate::{
+        ConfigRepository, config_repositories::ConfigDir, domain::AccessMode,
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -867,7 +865,7 @@ driver:
 
             let actual = read_document();
             assert!(actual.get("driver").is_none());
-            assert_eq!(actual["read_only"], true);
+            assert_eq!(actual["access_mode"], "read");
             assert_eq!(actual["storage"], serde_json::json!({"type": "empty"}));
             assert_eq!(actual["label"], "retained");
 
@@ -877,7 +875,7 @@ driver:
                 .update("demo", update)
                 .await
                 .expect("allow writes");
-            assert_eq!(read_document()["read_only"], false);
+            assert_eq!(read_document()["access_mode"], "read_write");
             assert_eq!(
                 repository
                     .find("demo")
