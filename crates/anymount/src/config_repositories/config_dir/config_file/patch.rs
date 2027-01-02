@@ -11,8 +11,8 @@ use super::{
     },
 };
 use crate::domain::{
-    ConfigUpdate, ConfigUpdateError, CredentialEdit, CredentialUpdate,
-    DriverUpdate, StorageUpdate,
+    AccessMode, ConfigUpdate, ConfigUpdateError, CredentialEdit,
+    CredentialUpdate, DriverUpdate, StorageUpdate,
 };
 
 impl ConfigFile {
@@ -239,7 +239,11 @@ impl<'json> ConfigNode<'_, 'json> {
         if let Some(path) = mount.path {
             self.replace("path", path)?;
         }
-        if let Some(read_only) = mount.read_only {
+        if let Some(mode) = mount.access_mode {
+            let read_only = match mode {
+                AccessMode::Read => true,
+                AccessMode::ReadWrite => false,
+            };
             self.replace("read_only", read_only)?;
         }
         match driver {
@@ -819,7 +823,7 @@ driver:
             std::fs::write(&path, original).expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
             let mut update = ConfigUpdate::default();
-            update.mount.read_only = Some(true);
+            update.mount.access_mode = Some(AccessMode::Read);
             update.mount.storage =
                 Some(StorageUpdate::Replace(Box::new(EmptyStorageConfig)));
             update.driver = Some(DriverUpdate::Set(Box::new(NoOpDriverConfig)));
@@ -832,7 +836,7 @@ driver:
                 repository.find("demo").expect("read replaced settings");
             assert_eq!(config.mount.name, "demo");
             assert_eq!(config.mount.path, std::path::Path::new("/mnt/demo"));
-            assert!(config.mount.read_only);
+            assert_eq!(config.mount.access_mode, AccessMode::Read);
             assert_eq!(config.mount.storage.kind(), "empty");
             assert_eq!(
                 config.driver.expect("configured driver").kind(),
@@ -868,17 +872,19 @@ driver:
             assert_eq!(actual["label"], "retained");
 
             let mut update = ConfigUpdate::default();
-            update.mount.read_only = Some(false);
+            update.mount.access_mode = Some(AccessMode::ReadWrite);
             repository
                 .update("demo", update)
                 .await
                 .expect("allow writes");
-            assert!(
-                !repository
+            assert_eq!(read_document()["read_only"], false);
+            assert_eq!(
+                repository
                     .find("demo")
                     .expect("read settings")
                     .mount
-                    .read_only
+                    .access_mode,
+                AccessMode::ReadWrite,
             );
         }
     }

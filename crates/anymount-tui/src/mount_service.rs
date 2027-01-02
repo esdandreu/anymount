@@ -118,7 +118,7 @@ mod tests {
     use anymount::{
         Config, ConfigLookupError, ConfigRepository, MountError,
         domain::{
-            ConnectStorageError, Mount, MountConfig,
+            AccessMode, ConnectStorageError, Mount, MountConfig,
             MountError as DriverMountError,
         },
     };
@@ -145,7 +145,7 @@ mod tests {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: path.into(),
-                read_only: false,
+                access_mode: AccessMode::ReadWrite,
                 storage: serde_json::from_str(
                     r#"{"type":"onedrive","root":"/","client_id":"test-client"}"#,
                 )

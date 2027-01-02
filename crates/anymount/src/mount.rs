@@ -29,10 +29,7 @@ impl MountConfig {
             .storage
             .clone()
             .create_folder_picker(self.name.clone())?;
-        Ok(ReadOnlyPicker::restrict(
-            picker,
-            AccessMode::new(self.read_only),
-        ))
+        Ok(ReadOnlyPicker::restrict(picker, self.access_mode))
     }
 }
 
@@ -62,7 +59,7 @@ mod tests {
     use super::mount;
     use std::path::PathBuf;
 
-    use crate::domain::{AuthorizationError, Config, MountConfig};
+    use crate::domain::{AccessMode, AuthorizationError, Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
 
     #[tokio::test]
@@ -72,7 +69,7 @@ mod tests {
         let mount = MountConfig {
             name: "workspace".into(),
             path: "workspace".into(),
-            read_only: true,
+            access_mode: AccessMode::Read,
             storage: serde_json::from_value(serde_json::json!({
                 "type": "local",
                 "path": root.path(),
@@ -106,7 +103,7 @@ mod tests {
             mount: MountConfig {
                 name: "workspace".to_owned(),
                 path: PathBuf::from("workspace"),
-                read_only: false,
+                access_mode: AccessMode::ReadWrite,
                 storage: Box::new(EmptyStorageConfig),
             },
         };

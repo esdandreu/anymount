@@ -149,7 +149,7 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::config_file::ReadConfigError;
     use super::*;
-    use crate::domain::ConnectStorageError;
+    use crate::domain::{AccessMode, ConnectStorageError};
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -174,6 +174,7 @@ mod tests {
         assert_eq!(found.mount.name, "drive");
         assert_eq!(listed.mount.name, "drive");
         assert_eq!(listed.mount.path, Path::new("/mnt/drive"));
+        assert_eq!(listed.mount.access_mode, AccessMode::ReadWrite);
         assert_eq!(
             listed.driver.expect("listed driver settings").kind(),
             std::any::type_name::<NoOpDriverConfig>()
@@ -321,7 +322,7 @@ storage:
         std::fs::write(&file, settings.to_string()).expect("write config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mount = config_dir.find("demo").expect("saved config").mount;
-        assert!(mount.read_only);
+        assert_eq!(mount.access_mode, AccessMode::Read);
 
         let mut misplaced = settings;
         misplaced

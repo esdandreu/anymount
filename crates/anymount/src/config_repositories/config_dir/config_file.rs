@@ -4,7 +4,9 @@ mod patch;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::domain::{Config, DriverConfig, MountConfig, StorageConfig};
+use crate::domain::{
+    AccessMode, Config, DriverConfig, MountConfig, StorageConfig,
+};
 
 use super::config_format::ConfigFormat;
 use open_config_file::open_config_file;
@@ -49,7 +51,7 @@ impl ConfigFile {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: content.path,
-                read_only: content.read_only,
+                access_mode: AccessMode::new(content.read_only),
                 storage: content.storage,
             },
             driver: content.driver,
