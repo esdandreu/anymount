@@ -1,10 +1,14 @@
+use super::ReadOnlyPicker;
 use crate::domain::{
-    Authorization, AuthorizationAttempt, AuthorizationError,
-    ConnectStorageError, CreateFolderPickerError, FolderPicker, ReadDirError,
-    Storage, StorageConfig, StorageConnector, StorageKind, StoragePath,
+    AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
+    ConnectStorageError, CreateFolderPickerError, FolderPicker,
+    FolderSelection, ReadDirError, Storage, StorageConfig, StorageConnector,
+    StorageKind, StoragePath,
 };
+use crate::mount::restrict_storage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
+use serde::{Deserialize, de::value::StrDeserializer};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -16,6 +20,7 @@ use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 #[wasm_bindgen]
 pub struct JsStorageConnector {
     connector: Box<dyn StorageConnector>,
+    mode: AccessMode,
     redirect: RedirectSession,
 }
 
@@ -57,11 +62,18 @@ impl JsStorageConnector {
 
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
+    /// Pass `"read"` or `"read_write"` separately from the provider JSON.
+    ///
     /// # Errors
     ///
     /// Returns `SetupError` for missing or invalid input.
     #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+    pub fn new(
+        config_json: &str,
+        identity: String,
+        access_mode: &str,
+    ) -> Result<Self, JsValue> {
+        let mode = parse_access_mode(access_mode)?;
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
@@ -71,6 +83,7 @@ impl JsStorageConnector {
             .map_err(connector_setup_error)?;
         Ok(Self {
             connector,
+            mode,
             redirect,
         })
     }
@@ -121,7 +134,9 @@ impl JsStorageConnector {
             .connector
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.begin(authorization, redirect_uri).await
+        self.redirect
+            .begin(authorization, redirect_uri, self.mode)
+            .await
     }
 
     /// Completes the current page's redirect sign-in.
@@ -135,7 +150,7 @@ impl JsStorageConnector {
             .connector
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.complete(authorization).await
+        self.redirect.complete(authorization, self.mode).await
     }
 }
 
@@ -146,23 +161,31 @@ impl JsStorageConnector {
     ///
     /// Returns an error if sign-in or input is required, or connection fails.
     pub async fn connect(&self) -> Result<Box<dyn Storage>, JsValue> {
-        self.connector.connect().await.map_err(|error| match error {
-            ConnectStorageError::NotAuthenticated { .. } => {
-                authorization_error(AuthorizationError::SignInRequired)
-            }
-            ConnectStorageError::Failed { .. } => {
-                js_error("StorageConnectionError", &error.to_string())
-            }
-            ConnectStorageError::MissingInput { .. } => {
-                js_error("SetupError", &error.to_string())
-            }
-        })
+        self.connector
+            .connect()
+            .await
+            .map(|storage| restrict_storage(storage, self.mode))
+            .map_err(|error| match error {
+                ConnectStorageError::NotAuthenticated { .. } => {
+                    authorization_error(AuthorizationError::SignInRequired)
+                }
+                ConnectStorageError::Failed { .. } => {
+                    js_error("StorageConnectionError", &error.to_string())
+                }
+                ConnectStorageError::MissingInput { .. } => {
+                    js_error("SetupError", &error.to_string())
+                }
+            })
     }
 
     #[cfg(test)]
-    pub fn from_test_connector(connector: Box<dyn StorageConnector>) -> Self {
+    pub fn from_test_connector(
+        connector: Box<dyn StorageConnector>,
+        mode: AccessMode,
+    ) -> Self {
         Self {
             connector,
+            mode,
             redirect: RedirectSession::with_storage_key(JsValue::UNDEFINED),
         }
     }
@@ -179,6 +202,7 @@ struct DirectoryEntry {
 #[wasm_bindgen]
 pub struct JsFolderPicker {
     picker: Box<dyn FolderPicker>,
+    mode: AccessMode,
     redirect: RedirectSession,
 }
 
@@ -192,12 +216,19 @@ impl fmt::Debug for JsFolderPicker {
 impl JsFolderPicker {
     /// Creates a folder picker from tagged storage JSON and a stable identity.
     ///
+    /// Pass `"read"` or `"read_write"` separately from the provider JSON.
+    ///
     /// # Errors
     ///
     /// Returns `NotSupportedError` if the config has no folder picker, or
-    /// `SetupError` if the config or identity is invalid.
+    /// `SetupError` if the config, identity, or access mode is invalid.
     #[wasm_bindgen(constructor)]
-    pub fn new(config_json: &str, identity: String) -> Result<Self, JsValue> {
+    pub fn new(
+        config_json: &str,
+        identity: String,
+        access_mode: &str,
+    ) -> Result<Self, JsValue> {
+        let mode = parse_access_mode(access_mode)?;
         let config: Box<dyn StorageConfig> = serde_json::from_str(config_json)
             .map_err(|_| authorization_error(AuthorizationError::Setup))?;
         let redirect =
@@ -212,7 +243,11 @@ impl JsFolderPicker {
                 }
             },
         )?;
-        Ok(Self { picker, redirect })
+        Ok(Self {
+            picker: ReadOnlyPicker::restrict(picker, mode),
+            mode,
+            redirect,
+        })
     }
 
     /// Stores the setup continuation and returns the sign-in URL.
@@ -230,7 +265,9 @@ impl JsFolderPicker {
             .picker
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.begin(authorization, redirect_uri).await
+        self.redirect
+            .begin(authorization, redirect_uri, self.mode)
+            .await
     }
 
     /// Completes setup sign-in without opening storage.
@@ -244,7 +281,7 @@ impl JsFolderPicker {
             .picker
             .authorization()
             .ok_or_else(unsupported_redirect)?;
-        self.redirect.complete(authorization).await
+        self.redirect.complete(authorization, self.mode).await
     }
 
     /// Lists child folders as JSON records with opaque IDs and names.
@@ -286,26 +323,44 @@ impl JsFolderPicker {
         encode_picker_result(&folder)
     }
 
-    /// Returns JSON with the tagged mount `config` and `permission_id` if
-    /// selection created a persistent permission.
+    /// Returns a folder selection as JSON.
     ///
-    /// Pass `true` for read and write access, or `false` for read-only access.
+    /// Pass `"read"` or `"read_write"`. The result contains tagged storage
+    /// `config`, the selected `access_mode`, and any `permission_id`.
     ///
     /// # Errors
     ///
-    /// Returns an error if selection or JSON encoding fails.
+    /// Returns an error if the mode is invalid or selection or encoding fails.
     pub async fn select(
         &self,
         folder_id: &str,
-        writable: bool,
+        access_mode: &str,
     ) -> Result<String, JsValue> {
+        let access_mode = parse_access_mode(access_mode)?;
         let selection = self
             .picker
-            .select(folder_id, writable)
+            .select(folder_id, access_mode == AccessMode::ReadWrite)
             .await
             .map_err(authorization_error)?;
-        encode_picker_result(&selection)
+        encode_picker_result(&JsFolderSelection {
+            selection,
+            access_mode,
+        })
     }
+}
+
+#[derive(serde::Serialize)]
+struct JsFolderSelection {
+    #[serde(flatten)]
+    selection: FolderSelection,
+    access_mode: AccessMode,
+}
+
+fn parse_access_mode(mode: &str) -> Result<AccessMode, JsValue> {
+    AccessMode::deserialize(StrDeserializer::<serde::de::value::Error>::new(
+        mode,
+    ))
+    .map_err(|_| authorization_error(AuthorizationError::Setup))
 }
 
 struct RedirectSession {
@@ -336,6 +391,7 @@ impl RedirectSession {
         &self,
         authorization: &dyn Authorization,
         redirect_uri: &str,
+        mode: AccessMode,
     ) -> Result<String, JsValue> {
         let flow = authorization.redirect().ok_or_else(unsupported_redirect)?;
         validate_redirect_origin(redirect_uri)?;
@@ -349,7 +405,7 @@ impl RedirectSession {
         let sequence = self.redirect_sequence.get().wrapping_add(1);
         self.redirect_sequence.set(sequence);
         let redirect = flow
-            .begin_redirect(redirect_uri)
+            .begin_redirect(redirect_uri, mode)
             .await
             .map_err(authorization_error)?;
         let save_continuation = || {
@@ -379,6 +435,7 @@ impl RedirectSession {
     async fn complete(
         &self,
         authorization: &dyn Authorization,
+        mode: AccessMode,
     ) -> Result<(), JsValue> {
         let flow = authorization.redirect().ok_or_else(unsupported_redirect)?;
         let callback = location_href()?;
@@ -394,8 +451,9 @@ impl RedirectSession {
             if let Some((_, attempt)) = self.continuation.take() {
                 authorization.cancel(attempt);
             }
-            let attempt =
-                flow.resume_redirect(&record).map_err(authorization_error)?;
+            let attempt = flow
+                .resume_redirect(&record, mode)
+                .map_err(authorization_error)?;
             self.continuation.replace(Some((record.clone(), attempt)));
         }
         let exchange = flow

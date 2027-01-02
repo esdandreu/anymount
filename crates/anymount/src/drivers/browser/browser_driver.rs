@@ -8,11 +8,12 @@ pub use browser_driver_api::BrowserDriverApi;
 use workspace_write_session::WorkspaceWriteSession;
 
 use crate::domain::{
-    ConnectMountError, DefaultDriverConfig, DirStream, DisconnectMountError,
-    Driver, DriverConfig, Mount, MountConfig, MountError, ReadDirError,
-    ReadFileAtError, StartWriteFileError, Storage, StorageAccessError,
-    StoragePath, UnregisterMountError, WriteFileSession,
+    AccessMode, ConnectMountError, DefaultDriverConfig, DirStream,
+    DisconnectMountError, Driver, DriverConfig, Mount, MountConfig, MountError,
+    ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
+    StorageAccessError, StoragePath, UnregisterMountError, WriteFileSession,
 };
+use crate::mount::restrict_storage;
 use async_trait::async_trait;
 use futures::{StreamExt, io::AsyncWrite};
 use serde::{Deserialize, Serialize};
@@ -63,7 +64,11 @@ impl BrowserWorkspace {
     ) -> Result<bool, StorageAccessError> {
         self.connected.set(false);
         let connected = match self.storage.access() {
-            Some(access) => access.check(request_permission).await?,
+            Some(access) => {
+                access
+                    .check(AccessMode::ReadWrite, request_permission)
+                    .await?
+            }
             None => true,
         };
         self.connected.set(connected);
@@ -179,7 +184,8 @@ impl Driver for BrowserDriver {
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
         let connector = mount.storage.create_connector(mount.name.clone())?;
-        let storage = connector.connect().await?;
+        let storage =
+            restrict_storage(connector.connect().await?, mount.access_mode);
         let mount = BrowserMount::new(
             mount.name.clone(),
             mount.path.clone(),
@@ -266,8 +272,8 @@ impl Mount for BrowserMount {
 mod tests {
     use super::{BrowserMount, BrowserWorkspace};
     use crate::domain::{
-        ConnectStorageError, DirEntry, Mount, MountConfig, MountError, Storage,
-        StorageConfig,
+        AccessMode, ConnectStorageError, DirEntry, Mount, MountConfig,
+        MountError, Storage, StorageConfig,
     };
     use crate::drivers::{
         adapters::JsStorageConnector,
@@ -286,7 +292,10 @@ mod tests {
     }
 
     fn connector(storage: &FakeStorage) -> JsStorageConnector {
-        JsStorageConnector::from_test_connector(Box::new(storage.clone()))
+        JsStorageConnector::from_test_connector(
+            Box::new(storage.clone()),
+            AccessMode::ReadWrite,
+        )
     }
 
     fn entry(name: &str, is_directory: bool) -> Box<dyn DirEntry> {
@@ -363,6 +372,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "workspace".into(),
                 path: "workspace".into(),
+                access_mode: AccessMode::ReadWrite,
                 storage: rejecting,
             })
             .await;
@@ -394,6 +404,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "other".into(),
                 path: "other".into(),
+                access_mode: AccessMode::ReadWrite,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await
@@ -407,6 +418,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "second".into(),
                 path: "second".into(),
+                access_mode: AccessMode::ReadWrite,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await

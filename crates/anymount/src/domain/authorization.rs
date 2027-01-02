@@ -1,3 +1,4 @@
+use super::AccessMode;
 use async_trait::async_trait;
 use futures::future::LocalBoxFuture;
 use std::fmt;
@@ -50,6 +51,7 @@ pub trait Authorization {
 pub trait DeviceAuthorizationFlow {
     async fn begin_device(
         &self,
+        mode: AccessMode,
     ) -> Result<DeviceAuthorization, AuthorizationError>;
 
     /// Polls until completion; a stale attempt cannot install a grant.
@@ -62,15 +64,28 @@ pub trait DeviceAuthorizationFlow {
 /// OAuth redirect sign-in, when supported by the provider.
 #[async_trait(?Send)]
 pub trait RedirectAuthorizationFlow {
-    /// Starts PKCE navigation; retain its continuation before leaving the page.
+    /// Starts sign-in for the intended storage access.
+    ///
+    /// Retain the continuation before leaving the page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the provider cannot start authorization.
     async fn begin_redirect(
         &self,
         redirect_uri: &str,
+        mode: AccessMode,
     ) -> Result<RedirectAuthorization, AuthorizationError>;
 
+    /// Restores sign-in for the same access mode after navigation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid, expired, or mismatched continuation.
     fn resume_redirect(
         &self,
         continuation: &str,
+        mode: AccessMode,
     ) -> Result<AuthorizationAttempt, AuthorizationError>;
 
     /// Claims a matching callback once, without starting its exchange.

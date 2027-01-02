@@ -121,11 +121,13 @@ function addWorkspaceOption(record) {
 function createWorkspace(record) {
   const kind = kinds.get(record.config.type);
   if (!kind) throw new Error("This build does not include that storage kind.");
+  const { access_mode: accessMode = "read_write" } = record;
   return new NoteWorkspace(
     driver,
-    () => new JsStorageConnector(JSON.stringify(record.config), record.id),
+    () => new JsStorageConnector(JSON.stringify(record.config), record.id, accessMode),
     record.id,
     kind,
+    accessMode,
   );
 }
 
@@ -149,7 +151,7 @@ async function closeFolderSetup({ discard = true } = {}) {
 async function browse(path) {
   const setup = pendingFolder;
   try {
-    setup.picker ??= new JsFolderPicker(JSON.stringify(setup.config), setup.id);
+    setup.picker ??= new JsFolderPicker(JSON.stringify(setup.config), setup.id, "read_write");
     const children = JSON.parse(await setup.picker.list(path.at(-1)?.id));
     setup.path = path;
     folderPath.textContent = [setup.rootName, ...path.map(({ name }) => name)].join(" / ");
@@ -245,7 +247,7 @@ addForm.addEventListener("submit", (event) => {
       await browse([]);
       return;
     }
-    await addWorkspace({ id, name, config });
+    await addWorkspace({ id, name, config, access_mode: "read_write" });
   });
 });
 
@@ -268,8 +270,8 @@ selectFolder.addEventListener("click", () => {
     let record;
     let note;
     try {
-      const { config } = JSON.parse(await picker.select(path.at(-1).id, true));
-      record = { id, name, config };
+      const { config, access_mode } = JSON.parse(await picker.select(path.at(-1).id, "read_write"));
+      record = { id, name, config, access_mode };
       note = createWorkspace(record);
       status.textContent = "Opening workspace…";
       await note.mount();
@@ -299,7 +301,7 @@ rebind.addEventListener("click", () => {
     await bindWorkspace(save_directory_handle, {
       source: record.config[directory.key],
       directory: record.config.directory,
-    });
+    }, globalThis, record.access_mode);
     workspaces.delete(record.id);
     await activate(record);
   });

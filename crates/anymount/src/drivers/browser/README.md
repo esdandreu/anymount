@@ -28,14 +28,22 @@ To include a new provider, create a registration constant with
 kind from that same constant. Pass `None` for fields to omit the provider from
 discovery without disabling decoding, or `Some(&[])` if setup needs no inputs.
 
-Call `new JsStorageConnector(configJson, identity)` with tagged storage JSON
-and a stable configuration identity. Pass the connector to
+Call `new JsStorageConnector(configJson, identity, accessMode)` with tagged
+storage JSON, a stable configuration identity, and `"read"` or `"read_write"`.
+In saved mount files, set `access_mode` alongside `path` and `storage`.
+Omitting it in a mount file defaults to `read_write`. Pass the connector to
 `await driver.mount_workspace(name, path, connector)`.
-The driver opens it before registering the workspace.
+The driver opens it before registering the workspace. A read-only workspace
+rejects writes and requests only read access when checking permissions or
+starting sign-in. It can still use existing credentials with broader access.
+
+`new JsFolderPicker(configJson, identity, accessMode)` takes the same modes.
+`await picker.select(folderId, accessMode)` returns JSON with `config` and the
+selected `access_mode`. A picker opened in `"read"` cannot select `"read_write"`.
 
 For a provider that supports redirect sign-in, navigate to the URL returned by
 `await connector.beginRedirect(redirectUri)`. On the callback page, recreate
-the connector with the same configuration and identity.
+the connector with the same configuration, identity, and access mode.
 Call `await connector.completeRedirect()` to sign in, then mount the workspace
 using the same connector.
 Providers without redirect sign-in return `NotSupportedError`.

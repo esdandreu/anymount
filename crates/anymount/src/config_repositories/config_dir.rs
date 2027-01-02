@@ -149,7 +149,7 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::config_file::ReadConfigError;
     use super::*;
-    use crate::domain::ConnectStorageError;
+    use crate::domain::{AccessMode, ConnectStorageError};
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -174,6 +174,7 @@ mod tests {
         assert_eq!(found.mount.name, "drive");
         assert_eq!(listed.mount.name, "drive");
         assert_eq!(listed.mount.path, Path::new("/mnt/drive"));
+        assert_eq!(listed.mount.access_mode, AccessMode::ReadWrite);
         assert_eq!(
             listed.driver.expect("listed driver settings").kind(),
             std::any::type_name::<NoOpDriverConfig>()
@@ -307,6 +308,47 @@ storage:
             }
             Err(error) => panic!("unexpected connection error: {error}"),
         }
+    }
+
+    #[test]
+    fn reads_access_mode_from_mount_settings_not_storage_settings() {
+        let dir = TempDir::new().expect("create temp dir");
+        let mut settings = serde_json::json!({
+            "path": "/mnt/test",
+            "access_mode": "read",
+            "storage": { "type": "local", "path": dir.path() }
+        });
+        let file = dir.path().join("demo.json");
+        std::fs::write(&file, settings.to_string()).expect("write config");
+        let config_dir = ConfigDir::new(dir.path().to_path_buf());
+        let mount = config_dir.find("demo").expect("saved config").mount;
+        assert_eq!(mount.access_mode, AccessMode::Read);
+
+        for invalid in [
+            serde_json::json!("write"),
+            true.into(),
+            serde_json::Value::Null,
+        ] {
+            settings["access_mode"] = invalid;
+            std::fs::write(&file, settings.to_string())
+                .expect("write invalid mode");
+            assert!(matches!(
+                config_dir.find("demo"),
+                Err(ConfigLookupError::Invalid)
+            ));
+        }
+
+        settings
+            .as_object_mut()
+            .expect("settings")
+            .remove("access_mode");
+        settings["storage"]["access_mode"] = "read".into();
+        std::fs::write(file, settings.to_string())
+            .expect("write misplaced setting");
+        assert!(matches!(
+            config_dir.find("demo"),
+            Err(ConfigLookupError::Invalid)
+        ));
     }
 
     #[test]

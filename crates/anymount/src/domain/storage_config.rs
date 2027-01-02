@@ -17,7 +17,7 @@ pub trait StorageConfig:
 
     /// Creates a local connector for the host's stable record identity.
     ///
-    /// Drivers may clone these settings first. Keep live state in the connector.
+    /// Keep live provider state in the connector.
     ///
     /// # Errors
     ///

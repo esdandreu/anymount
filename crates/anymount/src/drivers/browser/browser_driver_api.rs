@@ -233,7 +233,8 @@ fn read_js_error(error: ReadFileAtError) -> JsValue {
 fn start_write_file_js_error(error: StartWriteFileError) -> JsValue {
     let name = match error {
         StartWriteFileError::NotFound => Some("NotFoundError"),
-        StartWriteFileError::PermissionDenied => Some("NotAllowedError"),
+        StartWriteFileError::PermissionDenied
+        | StartWriteFileError::ReadOnly => Some("NotAllowedError"),
         StartWriteFileError::Disconnected => Some("DisconnectedError"),
         _ => None,
     };
@@ -264,7 +265,14 @@ fn js_error(message: &str, name: Option<&str>) -> JsValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::mocks::{FakeRedirectConnector, FakeStorage};
+    use crate::domain::AccessMode;
+    use crate::drivers::adapters::JsFolderPicker;
+    use crate::test_utils::{
+        mock_directory_handle_store,
+        mocks::{
+            FakeBrowserDirectoryHandle, FakeRedirectConnector, FakeStorage,
+        },
+    };
     use js_sys::{Array, Function, Reflect};
     use wasm_bindgen::JsCast;
     use wasm_bindgen_test::wasm_bindgen_test;
@@ -273,8 +281,10 @@ mod tests {
     async fn saved_handle_queries_without_prompting_until_requested() {
         let storage = FakeStorage::default();
         storage.0.permission.set(Some(false));
-        let connector =
-            JsStorageConnector::from_test_connector(Box::new(storage.clone()));
+        let connector = JsStorageConnector::from_test_connector(
+            Box::new(storage.clone()),
+            AccessMode::ReadWrite,
+        );
         let api = BrowserDriverApi::new();
         let name = "workspace".to_owned();
 
@@ -355,9 +365,10 @@ mod tests {
         let navigate = |url: &str| set(&location, "href", &url.into());
         let provider = FakeRedirectConnector::default();
         let fresh = || {
-            JsStorageConnector::from_test_connector(Box::new(
-                provider.new_session(),
-            ))
+            JsStorageConnector::from_test_connector(
+                Box::new(provider.new_session()),
+                AccessMode::ReadWrite,
+            )
         };
         let page = fresh();
         let api = BrowserDriverApi::new();
@@ -488,9 +499,128 @@ mod tests {
             "signed in"
         );
 
+        for mode in [AccessMode::Read, AccessMode::ReadWrite] {
+            let connector = JsStorageConnector::from_test_connector(
+                Box::new(provider.new_session()),
+                mode,
+            );
+            connector
+                .begin_redirect(redirect)
+                .await
+                .expect("begin provider consent");
+            assert_eq!(provider.requested_mode(), Some(mode));
+        }
+
         restore
             .call0(&JsValue::UNDEFINED)
             .expect("restore browser globals");
+    }
+
+    #[wasm_bindgen_test]
+    async fn read_only_workspace_rejects_writes_without_disconnecting() {
+        let connector = JsStorageConnector::new(
+            r#"{"type":"test-memory","note":"original"}"#,
+            "read-only".into(),
+            "read",
+        )
+        .expect("writable provider with read-only mount policy");
+        let driver = BrowserDriverApi::new();
+        let name = || "read-only".to_owned();
+        let file = || "anymount-note.txt".to_owned();
+        driver
+            .mount_workspace(name(), name(), &connector)
+            .await
+            .expect("mount");
+        assert_eq!(
+            error_name(
+                driver
+                    .write_text(name(), file(), "altered".into())
+                    .await
+                    .expect_err("read-only mount")
+            ),
+            "NotAllowedError"
+        );
+        assert_eq!(
+            driver
+                .read_text(name(), file())
+                .await
+                .expect("still connected"),
+            "original"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn folder_selection_returns_requested_access_mode() {
+        let (restore, handles) = mock_directory_handle_store();
+        let root: JsValue = FakeBrowserDirectoryHandle::default().into();
+        Reflect::set(
+            &root,
+            &"getDirectoryHandle".into(),
+            &Function::new_no_args("return Promise.resolve(this);").into(),
+        )
+        .expect("expose child directory");
+        handles.set(&"/workspace".into(), &root);
+        let config = r#"{"type":"local","path":"/workspace/root"}"#;
+        let picker =
+            JsFolderPicker::new(config, "workspace".into(), "read_write")
+                .expect("folder picker");
+        for mode in ["read", "read_write"] {
+            let result =
+                picker.select("child", mode).await.expect("select folder");
+            let selection: serde_json::Value =
+                serde_json::from_str(&result).expect("selection JSON");
+            assert_eq!(selection["access_mode"], mode);
+            assert_eq!(selection["config"]["directory"], "child");
+            assert!(selection["config"].get("access_mode").is_none());
+        }
+        let picker = JsFolderPicker::new(config, "workspace".into(), "read")
+            .expect("read-only folder picker");
+        assert_eq!(
+            error_name(
+                picker
+                    .select("child", "read_write")
+                    .await
+                    .expect_err("cannot widen access")
+            ),
+            "PermissionDeniedError"
+        );
+        assert_eq!(
+            error_name(
+                picker
+                    .select("child", "write")
+                    .await
+                    .expect_err("invalid mode")
+            ),
+            "SetupError"
+        );
+        restore
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB");
+    }
+
+    #[wasm_bindgen_test]
+    fn rejects_invalid_browser_access_modes() {
+        let config = r#"{"type":"local","path":"/workspace"}"#;
+        for invalid in ["", "write"] {
+            assert_eq!(
+                error_name(
+                    JsStorageConnector::new(
+                        config,
+                        "workspace".into(),
+                        invalid
+                    )
+                    .expect_err("invalid connector mode")
+                ),
+                "SetupError"
+            );
+            assert_eq!(
+                error_name(
+                    JsFolderPicker::new(config, "workspace".into(), invalid)
+                        .expect_err("invalid picker mode")
+                ),
+                "SetupError"
+            );
+        }
     }
 
     #[wasm_bindgen_test]
@@ -526,7 +656,7 @@ mod tests {
         for identity in [String::new(), "a".repeat(257)] {
             assert_eq!(
                 error_name(
-                    JsStorageConnector::new(&config, identity)
+                    JsStorageConnector::new(&config, identity, "read_write")
                         .expect_err("invalid identity")
                 ),
                 "SetupError"
@@ -534,16 +664,14 @@ mod tests {
         }
         assert_eq!(
             error_name(
-                crate::drivers::adapters::JsFolderPicker::new(
-                    &config,
-                    "third".into(),
-                )
-                .expect_err("provider does not support folder picking")
+                JsFolderPicker::new(&config, "third".into(), "read_write")
+                    .expect_err("provider does not support folder picking")
             ),
             "NotSupportedError"
         );
-        let connector = JsStorageConnector::new(&config, "third".into())
-            .expect("construct discovered connector");
+        let connector =
+            JsStorageConnector::new(&config, "third".into(), "read_write")
+                .expect("construct discovered connector");
         assert_eq!(
             error_name(
                 connector

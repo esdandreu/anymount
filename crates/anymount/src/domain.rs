@@ -24,7 +24,7 @@ pub use mount::{
     ConnectMountError, DisconnectMountError, Mount, UnregisterMountError,
 };
 pub use storage::{
-    ConnectStorageError, DirStream, InvalidStoragePath,
+    AccessMode, ConnectStorageError, DirStream, InvalidStoragePath,
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConnector, StoragePath, WriteFileError, WriteFileSession,

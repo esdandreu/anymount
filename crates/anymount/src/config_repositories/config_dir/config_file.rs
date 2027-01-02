@@ -4,7 +4,9 @@ mod patch;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use crate::domain::{Config, DriverConfig, MountConfig, StorageConfig};
+use crate::domain::{
+    AccessMode, Config, DriverConfig, MountConfig, StorageConfig,
+};
 
 use super::config_format::ConfigFormat;
 use open_config_file::open_config_file;
@@ -49,6 +51,7 @@ impl ConfigFile {
             mount: MountConfig {
                 name: name.to_owned(),
                 path: content.path,
+                access_mode: content.access_mode,
                 storage: content.storage,
             },
             driver: content.driver,
@@ -59,8 +62,14 @@ impl ConfigFile {
 #[derive(serde::Deserialize)]
 struct ConfigFileContent {
     path: PathBuf,
+    #[serde(default = "default_access_mode")]
+    access_mode: AccessMode,
     storage: Box<dyn StorageConfig>,
     driver: Option<Box<dyn DriverConfig>>,
+}
+
+fn default_access_mode() -> AccessMode {
+    AccessMode::ReadWrite
 }
 
 #[derive(Debug, thiserror::Error)]

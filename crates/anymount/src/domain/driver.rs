@@ -61,6 +61,7 @@ pub enum MountError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::AccessMode;
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpMount};
 
     #[tokio::test]
@@ -87,6 +88,7 @@ mod tests {
             .mount(&MountConfig {
                 name: "test".into(),
                 path: "/tmp/test".into(),
+                access_mode: AccessMode::ReadWrite,
                 storage: Box::new(EmptyStorageConfig),
             })
             .await

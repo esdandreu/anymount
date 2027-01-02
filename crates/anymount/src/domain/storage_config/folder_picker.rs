@@ -57,7 +57,7 @@ pub struct StorageFolder {
     pub name: String,
 }
 
-/// Mount settings and any persistent permission created by a folder picker.
+/// Provider settings and any persistent permission created by a folder picker.
 #[derive(Serialize)]
 pub struct FolderSelection {
     pub config: Box<dyn StorageConfig>,

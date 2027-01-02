@@ -1,5 +1,36 @@
-use crate::domain::{Config, Mount, MountError as DomainMountError};
-use crate::drivers::{NoDefaultDriver, init_driver};
+use crate::domain::{
+    AccessMode, Config, CreateFolderPickerError, FolderPicker, Mount,
+    MountConfig, MountError as DomainMountError, Storage,
+};
+use crate::drivers::{NoDefaultDriver, adapters::ReadOnlyPicker, init_driver};
+use crate::storages::WriteProtectedStorage;
+
+pub fn restrict_storage(
+    storage: Box<dyn Storage>,
+    mode: AccessMode,
+) -> Box<dyn Storage> {
+    match mode {
+        AccessMode::Read => Box::new(WriteProtectedStorage::new(storage)),
+        AccessMode::ReadWrite => storage,
+    }
+}
+
+impl MountConfig {
+    /// Prepares a folder picker restricted by this mount's policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if picking is unsupported or setup fails.
+    pub fn folder_picker(
+        &self,
+    ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
+        let picker = self
+            .storage
+            .clone()
+            .create_folder_picker(self.name.clone())?;
+        Ok(ReadOnlyPicker::restrict(picker, self.access_mode))
+    }
+}
 
 /// Creates a connector and mounts the selected configuration.
 ///
@@ -27,8 +58,43 @@ mod tests {
     use super::mount;
     use std::path::PathBuf;
 
-    use crate::domain::{Config, MountConfig};
+    use crate::domain::{AccessMode, AuthorizationError, Config, MountConfig};
     use crate::test_utils::mocks::{EmptyStorageConfig, NoOpDriverConfig};
+
+    #[tokio::test]
+    async fn folder_picker_cannot_widen_read_only_mount_access() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        std::fs::create_dir(root.path().join("child")).expect("create child");
+        let mount = MountConfig {
+            name: "workspace".into(),
+            path: "workspace".into(),
+            access_mode: AccessMode::Read,
+            storage: serde_json::from_value(serde_json::json!({
+                "type": "local",
+                "path": root.path(),
+            }))
+            .expect("local config"),
+        };
+        let picker = mount.folder_picker().expect("read-only picker");
+
+        assert_eq!(
+            picker.list(None).await.expect("list folders")[0].id,
+            "child"
+        );
+        picker
+            .select("child", false)
+            .await
+            .expect("select read-only child");
+        assert!(matches!(
+            picker.select("child", true).await,
+            Err(AuthorizationError::PermissionDenied)
+        ));
+        assert!(matches!(
+            picker.create(None, "new").await,
+            Err(AuthorizationError::PermissionDenied)
+        ));
+    }
+
     #[tokio::test]
     async fn mounts_with_an_explicit_driver() {
         let config = Config {
@@ -36,6 +102,7 @@ mod tests {
             mount: MountConfig {
                 name: "workspace".to_owned(),
                 path: PathBuf::from("workspace"),
+                access_mode: AccessMode::ReadWrite,
                 storage: Box::new(EmptyStorageConfig),
             },
         };

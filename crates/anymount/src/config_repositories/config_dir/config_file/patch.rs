@@ -239,6 +239,9 @@ impl<'json> ConfigNode<'_, 'json> {
         if let Some(path) = mount.path {
             self.replace("path", path)?;
         }
+        if let Some(mode) = mount.access_mode {
+            self.replace("access_mode", mode)?;
+        }
         match driver {
             Some(DriverUpdate::Set(driver)) => {
                 self.replace("driver", driver)?
@@ -429,7 +432,9 @@ impl<'json> ConfigNode<'_, 'json> {
 mod tests {
     use super::super::tests::renewed_config;
     use super::*;
-    use crate::{ConfigRepository, config_repositories::ConfigDir};
+    use crate::{
+        ConfigRepository, config_repositories::ConfigDir, domain::AccessMode,
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -816,6 +821,7 @@ driver:
             std::fs::write(&path, original).expect("write config");
             let repository = ConfigDir::new(directory.path().to_path_buf());
             let mut update = ConfigUpdate::default();
+            update.mount.access_mode = Some(AccessMode::Read);
             update.mount.storage =
                 Some(StorageUpdate::Replace(Box::new(EmptyStorageConfig)));
             update.driver = Some(DriverUpdate::Set(Box::new(NoOpDriverConfig)));
@@ -828,6 +834,7 @@ driver:
                 repository.find("demo").expect("read replaced settings");
             assert_eq!(config.mount.name, "demo");
             assert_eq!(config.mount.path, std::path::Path::new("/mnt/demo"));
+            assert_eq!(config.mount.access_mode, AccessMode::Read);
             assert_eq!(config.mount.storage.kind(), "empty");
             assert_eq!(
                 config.driver.expect("configured driver").kind(),
@@ -858,8 +865,25 @@ driver:
 
             let actual = read_document();
             assert!(actual.get("driver").is_none());
+            assert_eq!(actual["access_mode"], "read");
             assert_eq!(actual["storage"], serde_json::json!({"type": "empty"}));
             assert_eq!(actual["label"], "retained");
+
+            let mut update = ConfigUpdate::default();
+            update.mount.access_mode = Some(AccessMode::ReadWrite);
+            repository
+                .update("demo", update)
+                .await
+                .expect("allow writes");
+            assert_eq!(read_document()["access_mode"], "read_write");
+            assert_eq!(
+                repository
+                    .find("demo")
+                    .expect("read settings")
+                    .mount
+                    .access_mode,
+                AccessMode::ReadWrite,
+            );
         }
     }
 

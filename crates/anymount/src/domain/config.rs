@@ -1,4 +1,4 @@
-use super::{DriverConfig, StorageConfig};
+use super::{AccessMode, DriverConfig, StorageConfig};
 use std::path::PathBuf;
 
 pub struct Config {
@@ -9,5 +9,6 @@ pub struct Config {
 pub struct MountConfig {
     pub name: String,
     pub path: PathBuf,
+    pub access_mode: AccessMode,
     pub storage: Box<dyn StorageConfig>,
 }
