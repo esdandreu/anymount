@@ -16,86 +16,92 @@ test("a folder picker is only available in a secure context with IndexedDB", asy
   }
 });
 
-test("selection uses the saved source and rebinds without picking another child", async () => {
-  const savedSource = "root:123e4567-e89b-42d3-a456-426614174000/notes";
-  const child = { name: "notes" };
+test("setup and rebind each prompt once, and rebind sends the saved folder path to storage", async () => {
+  const source = "root:123e4567-e89b-42d3-a456-426614174000";
+  const directory = "notes/2026";
   const queryPermission = async ({ mode }) => {
     assert.equal(mode, "readwrite");
     return "granted";
   };
-  const parent = {
-    resolve: async (handle) => handle === child ? ["notes"] : null,
-    queryPermission,
-  };
-  const replacement = { queryPermission };
-  const selections = [parent, child, replacement];
+  const parent = { name: "parent", queryPermission };
+  const replacement = { name: "replacement", queryPermission };
+  let selected = parent;
+  let prompts = 0;
   const host = {
     isSecureContext: true,
     indexedDB: {},
     async showDirectoryPicker({ mode }) {
       assert.equal(mode, "readwrite");
-      assert.ok(selections.length, "rebind should not open a second picker");
-      return selections.shift();
+      prompts++;
+      return selected;
     },
   };
-  const calls = [];
-  const save = async (selection) => {
-    calls.push(selection);
-    return selection.source ?? savedSource;
-  };
-  const source = await bindWorkspace(await selectParentDirectory(host), save, undefined, host);
-  assert.equal(source, savedSource);
-  assert.equal(await bindWorkspace(await selectParentDirectory(host), save, source, host), source);
-  assert.deepEqual(calls, [
-    { parentHandle: parent, childName: "notes" },
-    { parentHandle: replacement, source },
+  const writes = [];
+  const save = async (selection) => writes.push(selection);
+
+  assert.equal(await bindWorkspace(save, { source }, host), parent);
+  assert.equal(prompts, 1);
+  selected = replacement;
+  await bindWorkspace(save, { source, directory }, host);
+  assert.equal(prompts, 2);
+  assert.deepEqual(writes, [
+    { parentHandle: parent, source },
+    { parentHandle: replacement, source, directory },
   ]);
 });
 
-test("canceling, choosing a non-child, or losing permission leaves the binding unchanged", async () => {
-  const child = { name: "notes" };
-  let relative = ["notes"];
-  let permission = "granted";
-  let canceled = false;
-  const parent = {
-    resolve: async () => relative,
-    queryPermission: async () => permission,
-  };
+test("canceling or losing permission leaves the existing binding unchanged", async () => {
+  const source = "root:123e4567-e89b-42d3-a456-426614174000/notes";
+  const original = {};
+  let binding = original;
+  let canceled = true;
   const host = {
     isSecureContext: true,
     indexedDB: {},
     async showDirectoryPicker() {
       if (canceled) throw new DOMException("Canceled", "AbortError");
-      return child;
+      return { queryPermission: async () => "prompt" };
     },
   };
-  const source = "root:123e4567-e89b-42d3-a456-426614174000/notes";
-  const original = {};
-  const bindings = new Map([[source, original]]);
-  const save = async ({ source, parentHandle }) => bindings.set(source, parentHandle);
+  const save = async ({ parentHandle }) => { binding = parentHandle; };
 
-  canceled = true;
-  await assert.rejects(selectParentDirectory(host), { name: "AbortError" });
-  await assert.rejects(bindWorkspace(parent, save, undefined, host), { name: "AbortError" });
+  await assert.rejects(bindWorkspace(save, { source }, host), { name: "AbortError" });
   canceled = false;
-  for (const result of [null, [], ["nested", "notes"], ["different"]]) {
-    relative = result;
-    await assert.rejects(bindWorkspace(parent, save, undefined, host), /direct child/);
-  }
-  relative = ["notes"];
-  permission = "prompt";
-  await assert.rejects(bindWorkspace(parent, save, undefined, host), /permission is needed/);
-  await assert.rejects(bindWorkspace(parent, save, source, host), /permission is needed/);
-  assert.deepEqual([...bindings], [[source, original]]);
+  await assert.rejects(bindWorkspace(save, { source }, host), /permission is needed/);
+  assert.equal(binding, original);
 });
 
-test("a failed IndexedDB write does not return a source to save", async () => {
-  const parent = { resolve: async () => ["notes"], queryPermission: async () => "granted" };
-  const host = { showDirectoryPicker: async () => ({ name: "notes" }) };
-  await assert.rejects(
-    bindWorkspace(parent, async () => { throw new Error("registration failed"); }, undefined, host),
-    /registration failed/,
-  );
+test("a failed registration never returns a parent for folder browsing", async () => {
+  const host = {
+    isSecureContext: true,
+    indexedDB: {},
+    showDirectoryPicker: async () => ({ queryPermission: async () => "granted" }),
+  };
+  const save = async () => { throw new Error("registration failed"); };
+  const source = "root:123e4567-e89b-42d3-a456-426614174000";
+  await assert.rejects(bindWorkspace(save, { source }, host), /registration failed/);
+});
+
+test("a new workspace waits for a successful mount before loading its note", async () => {
+  let canMount = false;
+  let mounted;
+  const driver = {
+    async mount_workspace(id) {
+      if (!canMount) throw new Error("mount failed");
+      mounted = id;
+    },
+    async read_text(id) {
+      assert.equal(id, mounted);
+      return "existing note";
+    },
+  };
+  const note = new NoteWorkspace(driver, () => ({}), "new-workspace", { fields: [] });
+
+  await assert.rejects(() => note.mount(), /mount failed/);
+  assert.equal(note.canSave, false);
+  canMount = true;
+  await note.mount();
+  assert.deepEqual(await note.load(), { text: "existing note", missing: false });
 });
 
 test("a missing note can be created, but a failed load cannot overwrite a workspace", async () => {

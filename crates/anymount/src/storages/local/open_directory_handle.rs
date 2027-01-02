@@ -1,11 +1,14 @@
 use super::{
     file_system_browser::{call, resolve_child_directory},
-    parse_path,
+    folder_path, parse_path,
 };
+use crate::domain::StoragePath;
 use js_sys::{Array, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{IdbDatabase, IdbFactory, IdbTransactionMode};
+use web_sys::{
+    IdbDatabase, IdbFactory, IdbObjectStore, IdbRequest, IdbTransactionMode,
+};
 
 const DATABASE: &str = "anymount-browser";
 const STORE: &str = "directory-handles";
@@ -13,16 +16,16 @@ const STORE: &str = "directory-handles";
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(
-        typescript_type = "({ parentHandle: FileSystemDirectoryHandle } & ({ childName: string; source?: never } | { source: string; childName?: never }))"
+        typescript_type = "({ parentHandle: FileSystemDirectoryHandle } & ({ childName: string; source?: never; directory?: never } | { source: string; childName?: never; directory?: string }))"
     )]
     pub type DirectoryHandleOptions;
 }
 
 /// Saves a parent directory handle in IndexedDB and returns its local source.
 ///
-/// Supply `childName` to create a UUIDv4 source, or `source` to reuse an
-/// existing source. A named child must exist under `parentHandle` before a
-/// handle is saved or replaced.
+/// Supply `childName` to create a UUIDv4 child source, or `source` to save a
+/// handle for an explicit source. The source child and optional relative
+/// `directory` must exist beneath `parentHandle`.
 ///
 /// # Errors
 ///
@@ -41,6 +44,7 @@ pub async fn save_directory_handle(
     }
     let source = Reflect::get(options, &"source".into())?;
     let child_name = Reflect::get(options, &"childName".into())?;
+    let directory = Reflect::get(options, &"directory".into())?;
     let invalid_source = || {
         js_error(
             "SetupError",
@@ -49,7 +53,7 @@ pub async fn save_directory_handle(
     };
     let source = match (source.is_undefined(), child_name.is_undefined()) {
         (false, true) => source.as_string().ok_or_else(invalid_source)?,
-        (true, false) => {
+        (true, false) if directory.is_undefined() => {
             let child_name =
                 child_name.as_string().ok_or_else(invalid_source)?;
             let crypto = Reflect::get(&js_sys::global(), &"crypto".into())?;
@@ -65,6 +69,14 @@ pub async fn save_directory_handle(
     };
     let parsed = parse_path(&source)
         .ok_or_else(|| js_error("SetupError", "invalid local source path"))?;
+    let invalid_directory =
+        || js_error("SetupError", "invalid relative directory path");
+    let directory = if directory.is_undefined() {
+        StoragePath::root()
+    } else {
+        folder_path(&directory.as_string().ok_or_else(invalid_directory)?)
+            .map_err(|_| invalid_directory())?
+    };
     let parent_handle = Reflect::get(options, &"parentHandle".into())?;
     if !parent_handle.is_object()
         || Reflect::get(&parent_handle, &"kind".into())? != "directory"
@@ -73,9 +85,15 @@ pub async fn save_directory_handle(
     {
         return Err(js_error("SetupError", "expected a directory handle"));
     }
-    if let Some(child) = parsed.child_name {
-        let child_handle =
-            resolve_child_directory(&parent_handle, child).await?;
+    let mut child_handle = parent_handle.clone();
+    for child in parsed
+        .child_name
+        .map(std::ffi::OsStr::new)
+        .into_iter()
+        .chain(directory.as_path().iter())
+    {
+        let name = child.to_str().ok_or_else(invalid_directory)?;
+        child_handle = resolve_child_directory(&child_handle, name).await?;
         if !child_handle.is_object()
             || Reflect::get(&child_handle, &"kind".into())? != "directory"
         {
@@ -85,10 +103,9 @@ pub async fn save_directory_handle(
             ));
         }
     }
-    open_directory_handle(
-        &JsValue::from_str(parsed.root_key),
-        Some(parent_handle),
-    )
+    directory_handle_request(IdbTransactionMode::Readwrite, |store| {
+        store.put_with_key(&parent_handle, &JsValue::from_str(parsed.root_key))
+    })
     .await
     .map_err(|_| {
         js_error(
@@ -99,6 +116,33 @@ pub async fn save_directory_handle(
     Ok(source)
 }
 
+/// Removes a saved handle for a pending root-only UUID source.
+///
+/// # Errors
+///
+/// Returns an error for other source formats or on IndexedDB failure.
+#[wasm_bindgen]
+pub async fn forget_directory_handle(source: &str) -> Result<(), JsValue> {
+    let parsed = parse_path(source)
+        .filter(|parsed| {
+            source.starts_with("root:") && parsed.child_name.is_none()
+        })
+        .ok_or_else(|| {
+            js_error("SetupError", "expected a root-only UUID source")
+        })?;
+    directory_handle_request(IdbTransactionMode::Readwrite, |store| {
+        store.delete(&JsValue::from_str(parsed.root_key))
+    })
+    .await
+    .map_err(|_| {
+        js_error(
+            "DirectoryHandleStorageError",
+            "could not remove the directory handle from IndexedDB",
+        )
+    })?;
+    Ok(())
+}
+
 fn js_error(name: &str, message: &str) -> JsValue {
     let error = js_sys::Error::new(message);
     error.set_name(name);
@@ -107,7 +151,16 @@ fn js_error(name: &str, message: &str) -> JsValue {
 
 pub async fn open_directory_handle(
     identity: &JsValue,
-    selected: Option<JsValue>,
+) -> Result<JsValue, JsValue> {
+    directory_handle_request(IdbTransactionMode::Readonly, |store| {
+        store.get(identity)
+    })
+    .await
+}
+
+async fn directory_handle_request(
+    mode: IdbTransactionMode,
+    operation: impl FnOnce(IdbObjectStore) -> Result<IdbRequest, JsValue>,
 ) -> Result<JsValue, JsValue> {
     let factory = Reflect::get(&js_sys::global(), &"indexedDB".into())?;
     if !factory.is_object() {
@@ -142,27 +195,15 @@ pub async fn open_directory_handle(
     let database = request.result()?.unchecked_into::<IdbDatabase>();
 
     let result = async {
-        let mode = if selected.is_some() {
-            IdbTransactionMode::Readwrite
-        } else {
-            IdbTransactionMode::Readonly
-        };
         let transaction =
             database.transaction_with_str_and_mode(STORE, mode)?;
-        let store = transaction.object_store(STORE)?;
-        let request = match &selected {
-            Some(handle) => store.put_with_key(handle, identity)?,
-            None => store.get(identity)?,
-        };
+        let request = operation(transaction.object_store(STORE)?)?;
         JsFuture::from(Promise::new(&mut |resolve, reject| {
             transaction.set_oncomplete(Some(&resolve));
             transaction.set_onabort(Some(&reject));
         }))
         .await?;
-        match selected {
-            Some(handle) => Ok(handle),
-            None => request.result(),
-        }
+        request.result()
     }
     .await;
     database.close();
@@ -172,8 +213,8 @@ pub async fn open_directory_handle(
 #[cfg(test)]
 mod tests {
     use super::{
-        DirectoryHandleOptions, open_directory_handle, parse_path,
-        save_directory_handle,
+        DirectoryHandleOptions, forget_directory_handle, open_directory_handle,
+        parse_path, save_directory_handle,
     };
     use crate::test_utils::mock_directory_handle_store;
     use js_sys::{Error, Function, Object, Reflect};
@@ -209,6 +250,7 @@ mod tests {
             &[][..],
             &[("source", "/parent/notes"), ("childName", "notes")][..],
             &[("childName", "nested/notes")][..],
+            &[("childName", "notes"), ("directory", "nested")][..],
         ] {
             let error = save_directory_handle(&options(&parent, fields))
                 .await
@@ -249,6 +291,102 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn rebinding_checks_the_source_child_and_scope_before_replacing() {
+        let (restore, handles) = mock_directory_handle_store();
+        let make_handle = Function::new_with_args(
+            "depth",
+            r#"
+            const names = ['notes', 'nested', 'target'];
+            let child = { kind: 'directory' };
+            while (depth) {
+                const expected = names[--depth];
+                const next = child;
+                child = {
+                    kind: 'directory',
+                    async getDirectoryHandle(name) {
+                        if (name !== expected) throw new DOMException('missing', 'NotFoundError');
+                        return next;
+                    }
+                };
+            }
+            return child;
+            "#,
+        );
+        let handle = |depth: u32| {
+            make_handle
+                .call1(&JsValue::UNDEFINED, &depth.into())
+                .expect("directory handle")
+        };
+        let old_parent = handle(3);
+        let replacement = handle(3);
+        let incomplete = handle(2);
+        let root = "root:550e8400-e29b-41d4-a716-446655440000";
+        let legacy = "root:550e8400-e29b-41d4-a716-446655440000/notes";
+        let parent_key = parse_path(legacy).expect("legacy source").root_key;
+        save_directory_handle(&options(
+            &old_parent,
+            &[("source", legacy), ("directory", "nested/target")],
+        ))
+        .await
+        .expect("save legacy source with scope");
+        for (parent, directory) in [
+            (&replacement, "nested/../target"),
+            (&replacement, "nested//target"),
+            (&replacement, ""),
+            (&incomplete, "nested/target"),
+        ] {
+            assert!(
+                save_directory_handle(&options(
+                    parent,
+                    &[("source", legacy), ("directory", directory)],
+                ))
+                .await
+                .is_err()
+            );
+            assert_eq!(handles.get(&parent_key.into()), old_parent);
+        }
+        save_directory_handle(&options(
+            &replacement,
+            &[("source", legacy), ("directory", "nested/target")],
+        ))
+        .await
+        .expect("rebind scoped legacy source");
+        assert_eq!(handles.get(&parent_key.into()), replacement);
+        assert!(handles.get(&root.into()).is_undefined());
+        save_directory_handle(&options(&old_parent, &[("source", root)]))
+            .await
+            .expect("save root-only source");
+        assert!(
+            save_directory_handle(&options(
+                &incomplete,
+                &[("source", root), ("directory", "notes/nested/target")],
+            ))
+            .await
+            .is_err()
+        );
+        assert_eq!(handles.get(&root.into()), old_parent);
+        save_directory_handle(&options(
+            &replacement,
+            &[("source", root), ("directory", "notes/nested/target")],
+        ))
+        .await
+        .expect("rebind scoped root-only source");
+        assert_eq!(handles.get(&root.into()), replacement);
+
+        for source in [legacy, parent_key, "/"] {
+            assert!(forget_directory_handle(source).await.is_err());
+        }
+        forget_directory_handle(root)
+            .await
+            .expect("forget root-only source");
+        assert!(handles.get(&root.into()).is_undefined());
+        assert_eq!(handles.get(&parent_key.into()), replacement);
+        restore
+            .call0(&JsValue::UNDEFINED)
+            .expect("restore IndexedDB global");
+    }
+
+    #[wasm_bindgen_test]
     async fn saves_only_valid_handles_and_propagates_transaction_aborts() {
         let (restore, _) = mock_directory_handle_store();
         let directory = Function::new_no_args(
@@ -270,7 +408,7 @@ mod tests {
                 .expect_err("invalid replacement");
         assert_eq!(invalid.unchecked_into::<Error>().name(), "SetupError");
         assert_eq!(
-            open_directory_handle(&"/workspace".into(), None)
+            open_directory_handle(&"/workspace".into())
                 .await
                 .expect("read saved directory"),
             directory
@@ -287,7 +425,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            open_directory_handle(&"/workspace".into(), None)
+            open_directory_handle(&"/workspace".into())
                 .await
                 .expect("read unchanged directory"),
             directory
@@ -303,7 +441,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            open_directory_handle(&"/workspace".into(), None)
+            open_directory_handle(&"/workspace".into())
                 .await
                 .expect("read unchanged directory"),
             directory
@@ -319,7 +457,7 @@ mod tests {
             "DirectoryHandleStorageError"
         );
         assert!(
-            open_directory_handle(&"/aborted".into(), None)
+            open_directory_handle(&"/aborted".into())
                 .await
                 .expect("read aborted selection")
                 .is_undefined()

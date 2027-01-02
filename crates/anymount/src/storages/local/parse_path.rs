@@ -6,14 +6,20 @@ pub struct ParsedPath<'a> {
 
 pub fn parse_path(path: &str) -> Option<ParsedPath<'_>> {
     if let Some(root) = path.strip_prefix("root:") {
-        let (root_key, child_name) = root.split_once('/')?;
-        return (is_uuid_v4(root_key)
-            && valid_component(child_name)
-            && !child_name.contains(['/', '\\']))
-        .then_some(ParsedPath {
-            root_key,
-            child_name: Some(child_name),
-        });
+        return match root.split_once('/') {
+            Some((root_key, child_name)) => (is_uuid_v4(root_key)
+                && valid_component(child_name)
+                && !child_name.contains(['/', '\\']))
+            .then_some(ParsedPath {
+                root_key,
+                child_name: Some(child_name),
+            }),
+            // Keep root bindings separate from legacy parent bindings.
+            None => is_uuid_v4(root).then_some(ParsedPath {
+                root_key: path,
+                child_name: None,
+            }),
+        };
     }
 
     let (prefix_len, windows, root_components) = match path.as_bytes() {
@@ -80,6 +86,14 @@ mod tests {
     #[test]
     fn parses_portable_and_cross_platform_absolute_sources() {
         let id = "550e8400-e29b-41d4-a716-446655440000";
+        let root = format!("root:{id}");
+        assert_eq!(
+            parse_path(&root),
+            Some(ParsedPath {
+                root_key: &root,
+                child_name: None,
+            })
+        );
         assert_eq!(
             parse_path(&format!("root:{id}/notes")),
             Some(ParsedPath {
@@ -130,6 +144,8 @@ mod tests {
             r"\\server",
             r"\\?\C:\notes",
             r"C:\parent\name:stream",
+            "root:550e8400-e29b-41d4-c716-446655440000",
+            "root:550e8400-e29b-41d4-a716-446655440000/",
             "root:550e8400-e29b-11d4-a716-446655440000/notes",
             "root:550e8400-e29b-41d4-c716-446655440000/notes",
             "root:550e8400-e29b-41d4-a716-446655440000/..",

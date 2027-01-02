@@ -1,13 +1,14 @@
 import init, {
   BrowserDriverApi,
+  JsFolderPicker,
   JsStorageConnector,
+  forget_directory_handle,
   save_directory_handle,
 } from "./pkg/anymount_browser.js";
 import {
   NoteWorkspace,
   bindWorkspace,
   directoryField,
-  selectParentDirectory,
   supportsDirectory,
 } from "./driver.mjs";
 
@@ -15,11 +16,20 @@ const status = document.querySelector("#status");
 const workspace = document.querySelector("#workspace");
 const addForm = document.querySelector("#add-workspace");
 const addButton = addForm.querySelector('button[type="submit"]');
-const cancelFolderSetup = document.querySelector("#cancel-folder-setup");
 const addInputs = document.querySelector("#add-inputs");
 const kindInput = document.querySelector("#storage-kind");
 const nameInput = document.querySelector("#workspace-name");
 const fields = document.querySelector("#storage-fields");
+const folderPicker = document.querySelector("#folder-picker");
+const pickerInputs = document.querySelector("#folder-picker-inputs");
+const folderPath = document.querySelector("#folder-path");
+const folderList = document.querySelector("#folders");
+const emptyFolders = document.querySelector("#empty-folders");
+const newFolder = document.querySelector("#new-folder");
+const folderName = document.querySelector("#folder-name");
+const up = document.querySelector("#up");
+const selectFolder = document.querySelector("#select-folder");
+const cancelFolderSetup = document.querySelector("#cancel-folder-setup");
 const rebind = document.querySelector("#rebind");
 const reconnect = document.querySelector("#reconnect");
 const load = document.querySelector("#load");
@@ -39,21 +49,26 @@ let records;
 let active;
 let baseline = "";
 let recovery;
-let pendingParent;
+let pendingFolder;
 let busy = false;
 
 function render() {
-  workspace.disabled = busy || !records?.length;
+  const choosingFolder = Boolean(pendingFolder);
+  workspace.disabled = busy || choosingFolder || !records?.length;
   addInputs.disabled = busy || !kindInput.value;
-  addButton.textContent = pendingParent ? "Choose workspace directory"
-    : directoryField(kinds.get(kindInput.value)) ? "Choose parent directory"
+  nameInput.disabled = choosingFolder;
+  fields.hidden = choosingFolder;
+  addButton.hidden = choosingFolder;
+  addButton.textContent = directoryField(kinds.get(kindInput.value))
+    ? "Choose parent directory"
     : "Add workspace";
-  cancelFolderSetup.hidden = !pendingParent;
+  folderPicker.hidden = !choosingFolder;
+  pickerInputs.disabled = busy;
   rebind.hidden = !directoryField(active?.kind);
-  rebind.disabled = busy || !supportsDirectory();
+  rebind.disabled = busy || choosingFolder || !supportsDirectory();
   const reconnectLabel = recoveryLabels[recovery];
   reconnect.hidden = !reconnectLabel;
-  reconnect.disabled = busy;
+  reconnect.disabled = busy || choosingFolder;
   if (reconnectLabel) reconnect.textContent = reconnectLabel;
   load.disabled = busy || !active || !!recovery;
   save.disabled = busy || !active?.canSave || !!recovery;
@@ -86,7 +101,6 @@ function confirmDiscard() {
 }
 
 function renderFields() {
-  pendingParent = undefined;
   const kind = kinds.get(kindInput.value);
   const textFields = kind?.fields.filter(({ type }) => type === "text") ?? [];
   fields.replaceChildren(...textFields.map(({ key, label, required }) => {
@@ -102,6 +116,61 @@ function renderFields() {
 
 function addWorkspaceOption(record) {
   workspace.add(new Option(`${record.name} — ${record.config.type}`, record.id));
+}
+
+function createWorkspace(record) {
+  const kind = kinds.get(record.config.type);
+  if (!kind) throw new Error("This build does not include that storage kind.");
+  return new NoteWorkspace(
+    driver,
+    () => new JsStorageConnector(JSON.stringify(record.config), record.id),
+    record.id,
+    kind,
+  );
+}
+
+async function addWorkspace(record) {
+  records.push(record);
+  addWorkspaceOption(record);
+  nameInput.value = "";
+  await activate(record);
+}
+
+async function closeFolderSetup({ discard = true } = {}) {
+  const setup = pendingFolder;
+  if (!setup) return;
+  pendingFolder = undefined;
+  folderName.value = "";
+  folderList.replaceChildren();
+  setup.picker?.free();
+  if (discard) await forget_directory_handle(setup.source);
+}
+
+async function browse(path) {
+  const setup = pendingFolder;
+  try {
+    setup.picker ??= new JsFolderPicker(JSON.stringify(setup.config), setup.id);
+    const children = JSON.parse(await setup.picker.list(path.at(-1)?.id));
+    setup.path = path;
+    folderPath.textContent = [setup.rootName, ...path.map(({ name }) => name)].join(" / ");
+    up.disabled = selectFolder.disabled = path.length === 0;
+    emptyFolders.hidden = children.length > 0;
+    folderList.replaceChildren(...children.map((folder) => {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = folder.name;
+      button.addEventListener("click", () => run(() => browse([...setup.path, folder])));
+      row.append(button);
+      return row;
+    }));
+    status.textContent = path.length
+      ? "Choose this folder or browse deeper."
+      : "Open or create a folder for the workspace.";
+  } catch (error) {
+    await closeFolderSetup();
+    throw error;
+  }
 }
 
 async function loadNote(draft) {
@@ -125,16 +194,7 @@ async function activate(record, callback = false) {
   active = null;
   workspace.value = record.id;
   persist(record.id);
-  const kind = kinds.get(record.config.type);
-  if (!kind) throw new Error("This build does not include that storage kind.");
-  if (!workspaces.has(record.id)) {
-    workspaces.set(record.id, new NoteWorkspace(
-      driver,
-      () => new JsStorageConnector(JSON.stringify(record.config), record.id),
-      record.id,
-      kind,
-    ));
-  }
+  if (!workspaces.has(record.id)) workspaces.set(record.id, createWorkspace(record));
   active = workspaces.get(record.id);
   if (callback) {
     recovery = "sign-in";
@@ -144,19 +204,28 @@ async function activate(record, callback = false) {
   await loadNote();
 }
 
-kindInput.addEventListener("change", renderFields);
+kindInput.addEventListener("change", () => run(async () => {
+  renderFields();
+  if (pendingFolder) {
+    await closeFolderSetup();
+    status.textContent = "Folder selection canceled.";
+  }
+}));
 
-cancelFolderSetup.addEventListener("click", () => {
-  pendingParent = undefined;
-  render();
+cancelFolderSetup.addEventListener("click", async () => {
+  await run(async () => {
+    await closeFolderSetup();
+    status.textContent = "Folder selection canceled.";
+  });
   addButton.focus();
 });
 
 addForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (pendingFolder) return;
   const kind = kinds.get(kindInput.value);
   const directory = directoryField(kind);
-  if ((!directory || pendingParent) && !confirmDiscard()) return;
+  if (!directory && !confirmDiscard()) return;
   return run(async () => {
     const name = nameInput.value.trim();
     if (!name) throw new Error("Enter a workspace name.");
@@ -166,19 +235,51 @@ addForm.addEventListener("submit", (event) => {
       if (value) settings[input.name] = value;
       else if (input.required) throw new Error("Fill in all required storage fields.");
     }
+    const id = crypto.randomUUID();
+    const config = { ...settings, type: kind.kind };
     if (directory) {
-      if (!pendingParent) {
-        pendingParent = await selectParentDirectory();
-        return;
-      }
-      settings[directory.key] = await bindWorkspace(pendingParent, save_directory_handle);
-      pendingParent = undefined;
+      const source = `root:${crypto.randomUUID()}`;
+      const parentHandle = await bindWorkspace(save_directory_handle, { source });
+      config[directory.key] = source;
+      pendingFolder = { id, name, config, source, rootName: parentHandle.name };
+      await browse([]);
+      return;
     }
-    const record = { id: crypto.randomUUID(), name, config: { ...settings, type: kind.kind } };
-    records.push(record);
-    addWorkspaceOption(record);
-    nameInput.value = "";
-    await activate(record);
+    await addWorkspace({ id, name, config });
+  });
+});
+
+up.addEventListener("click", () => run(() => browse(pendingFolder.path.slice(0, -1))));
+
+newFolder.addEventListener("submit", (event) => {
+  event.preventDefault();
+  return run(async () => {
+    const { picker, path } = pendingFolder;
+    const folder = JSON.parse(await picker.create(folderName.value, path.at(-1)?.id));
+    folderName.value = "";
+    await browse([...path, folder]);
+  });
+});
+
+selectFolder.addEventListener("click", () => {
+  if (!confirmDiscard()) return;
+  return run(async () => {
+    const { id, name, picker, path } = pendingFolder;
+    let record;
+    let note;
+    try {
+      const { config } = JSON.parse(await picker.select(path.at(-1).id, true));
+      record = { id, name, config };
+      note = createWorkspace(record);
+      status.textContent = "Opening workspace…";
+      await note.mount();
+    } catch (error) {
+      await closeFolderSetup();
+      throw error;
+    }
+    await closeFolderSetup({ discard: false });
+    workspaces.set(id, note);
+    await addWorkspace(record);
   });
 });
 
@@ -195,8 +296,10 @@ rebind.addEventListener("click", () => {
   return run(async () => {
     const record = records.find(({ id }) => id === active.id);
     const directory = directoryField(active.kind);
-    const parentHandle = await selectParentDirectory();
-    await bindWorkspace(parentHandle, save_directory_handle, record.config[directory.key]);
+    await bindWorkspace(save_directory_handle, {
+      source: record.config[directory.key],
+      directory: record.config.directory,
+    });
     workspaces.delete(record.id);
     await activate(record);
   });

@@ -5,6 +5,7 @@ mod dir_entry;
 mod driver;
 mod mount;
 mod storage;
+mod storage_config;
 mod storage_kind;
 
 pub use authorization::{
@@ -12,7 +13,7 @@ pub use authorization::{
     CredentialUpdate, DeviceAuthorization, DeviceAuthorizationFlow,
     RedirectAuthorization, RedirectAuthorizationFlow,
 };
-pub use config::{Config, MountConfig, StorageConfig};
+pub use config::{Config, MountConfig};
 pub use config_repository::{
     ConfigLookupError, ConfigRepository, ConfigUpdate, ConfigUpdateError,
     DriverUpdate, MountConfigUpdate, StorageUpdate,
@@ -27,5 +28,9 @@ pub use storage::{
     MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageAccessError,
     StorageConnector, StoragePath, WriteFileError, WriteFileSession,
+};
+pub use storage_config::{
+    CreateFolderPickerError, FolderPicker, FolderSelection, StorageConfig,
+    StorageFolder,
 };
 pub use storage_kind::{StorageField, StorageKind};

@@ -2,6 +2,7 @@
 mod file_system_browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_system_native;
+mod folder_picker;
 #[cfg(target_arch = "wasm32")]
 mod open_directory_handle;
 mod parse_path;
@@ -21,18 +22,23 @@ use write_session_browser::WriteSession;
 use write_session_native::WriteSession;
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, DirStream, ReadDirError, ReadFileAtError,
+    AuthorizationError, ConnectStorageError, CreateFolderPickerError, DirEntry,
+    DirStream, FolderPicker, ReadDirError, ReadFileAtError,
     StartWriteFileError, Storage, StorageAccess, StorageConfig,
     StorageConnector, StorageField, StorageKind, StoragePath, WriteFileSession,
 };
 use futures::io::AsyncWrite;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct LocalStorageConfig {
     path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory: Option<String>,
 }
 
 impl LocalStorageConfig {
@@ -43,6 +49,32 @@ impl LocalStorageConfig {
             label: "Folder",
         }]),
     );
+
+    async fn open(&self) -> Result<LocalStorage, ConnectStorageError> {
+        let directory = self
+            .directory
+            .as_deref()
+            .map(folder_path)
+            .transpose()
+            .map_err(|error| ConnectStorageError::Failed {
+                kind: Self::KIND.kind(),
+                message: error.to_string(),
+            })?
+            .unwrap_or_else(StoragePath::root);
+        connect_local(&self.path, directory).await
+    }
+}
+
+fn folder_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
+}
+
+fn folder_path(value: &str) -> Result<StoragePath, AuthorizationError> {
+    if !value.split('/').all(folder_component) {
+        return Err(AuthorizationError::Setup);
+    }
+    StoragePath::try_from(PathBuf::from(value))
+        .map_err(|_| AuthorizationError::Setup)
 }
 
 inventory::submit! { LocalStorageConfig::KIND }
@@ -56,20 +88,29 @@ impl StorageConfig for LocalStorageConfig {
         &self,
         _identity: String,
     ) -> Result<Box<dyn StorageConnector>, ConnectStorageError> {
-        Ok(Box::new(LocalStorageConnector {
-            path: self.path.clone(),
-        }))
+        Ok(Box::new(LocalStorageConnector(self.clone())))
+    }
+
+    fn create_folder_picker(
+        self: Box<Self>,
+        _identity: String,
+    ) -> Result<Box<dyn FolderPicker>, CreateFolderPickerError> {
+        if parse_path(&self.path).is_none() {
+            return Err(AuthorizationError::Setup.into());
+        }
+        if let Some(directory) = &self.directory {
+            folder_path(directory)?;
+        }
+        Ok(self)
     }
 }
 
-struct LocalStorageConnector {
-    path: String,
-}
+struct LocalStorageConnector(LocalStorageConfig);
 
 #[async_trait::async_trait(?Send)]
 impl StorageConnector for LocalStorageConnector {
     async fn connect(&self) -> Result<Box<dyn Storage>, ConnectStorageError> {
-        connect_local(&self.path).await
+        Ok(Box::new(self.0.open().await?))
     }
 }
 
@@ -94,6 +135,11 @@ trait LocalFileSystem {
         &self,
         path: StoragePath,
     ) -> Result<Box<dyn WriteFileSession + '_>, StartWriteFileError>;
+
+    async fn create_directory(
+        &self,
+        path: StoragePath,
+    ) -> Result<(), AuthorizationError>;
 }
 
 struct LocalDirEntry {

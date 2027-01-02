@@ -8,9 +8,9 @@ use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
 use crate::domain::{
-    ConnectStorageError, DirEntry, DirStream, MAX_READ_FILE_AT_RANGE_SIZE,
-    ReadDirError, ReadFileAtError, StartWriteFileError, Storage, StoragePath,
-    WriteFileSession,
+    AuthorizationError, ConnectStorageError, DirEntry, DirStream,
+    MAX_READ_FILE_AT_RANGE_SIZE, ReadDirError, ReadFileAtError,
+    StartWriteFileError, StoragePath, WriteFileSession,
 };
 use futures::io::{AsyncWrite, AsyncWriteExt};
 
@@ -25,16 +25,28 @@ fn local_error(message: impl std::fmt::Display) -> ConnectStorageError {
 
 pub async fn connect_local(
     path: &str,
-) -> Result<Box<dyn Storage>, ConnectStorageError> {
+    directory: StoragePath,
+) -> Result<LocalStorage, ConnectStorageError> {
     let settings = dirs::config_local_dir()
         .map(|dir| dir.join("anymount").join("local").join("bindings.json"));
-    connect_with_settings(path, settings.as_deref())
+    let root = connect_with_settings(path, settings.as_deref())?;
+    let root = if directory.as_path().as_os_str().is_empty() {
+        root
+    } else {
+        root.open_dir(directory.as_path()).map_err(local_error)?
+    };
+    Ok(LocalStorage {
+        file_system: FileSystem {
+            root: Ok(std::sync::Arc::new(root)),
+            chunk_size: DEFAULT_LOCAL_CHUNK_SIZE,
+        },
+    })
 }
 
 fn connect_with_settings(
     path: &str,
     settings: Option<&Path>,
-) -> Result<Box<dyn Storage>, ConnectStorageError> {
+) -> Result<Dir, ConnectStorageError> {
     let parsed =
         parse_path(path).ok_or_else(|| local_error("invalid local source"))?;
     let binding = if let Some(settings) = settings {
@@ -83,12 +95,7 @@ fn connect_with_settings(
         }
         None => parent,
     };
-    Ok(Box::new(LocalStorage {
-        file_system: FileSystem {
-            root: Ok(std::sync::Arc::new(root)),
-            chunk_size: DEFAULT_LOCAL_CHUNK_SIZE,
-        },
-    }))
+    Ok(root)
 }
 
 #[derive(Clone)]
@@ -286,12 +293,36 @@ impl LocalFileSystem for FileSystem {
         .await?;
         Ok(Box::new(session))
     }
+
+    async fn create_directory(
+        &self,
+        path: StoragePath,
+    ) -> Result<(), AuthorizationError> {
+        let root = self
+            .root
+            .as_ref()
+            .map_err(root_io_error)
+            .map_err(picker_io_error)?
+            .clone();
+        tokio::task::spawn_blocking(move || root.create_dir(path.as_path()))
+            .await
+            .map_err(|_| AuthorizationError::Temporary)?
+            .map_err(picker_io_error)
+    }
+}
+
+fn picker_io_error(error: std::io::Error) -> AuthorizationError {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        AuthorizationError::PermissionDenied
+    } else {
+        AuthorizationError::Setup
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::StorageConfig;
+    use crate::domain::{Storage, StorageConfig};
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
     use tempfile::TempDir;
@@ -299,6 +330,127 @@ mod tests {
     fn storage_path(value: impl Into<PathBuf>) -> StoragePath {
         StoragePath::try_from(value.into())
             .expect("test storage path should be valid")
+    }
+
+    #[tokio::test]
+    async fn picker_creates_folders_and_mounts_only_the_selected_directory() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        std::fs::create_dir(root.path().join("projects"))
+            .expect("create projects");
+        std::fs::write(root.path().join("other.txt"), b"not selected")
+            .expect("write sibling");
+        let config: Box<dyn StorageConfig> =
+            serde_json::from_value(serde_json::json!({
+                "type": "local", "path": root.path(),
+            }))
+            .expect("local config");
+        let picker =
+            config.create_folder_picker("local".into()).expect("picker");
+        let folders = picker.list(None).await.expect("list root");
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "projects");
+        let folder = picker
+            .create(Some(&folders[0].id), "notes")
+            .await
+            .expect("create folder");
+        assert_eq!(
+            picker
+                .list(Some(&folders[0].id))
+                .await
+                .expect("list projects"),
+            [folder.clone()]
+        );
+        assert!(picker.create(Some(&folders[0].id), "notes").await.is_err());
+        std::fs::write(
+            root.path().join("projects/notes/note.txt"),
+            b"selected",
+        )
+        .expect("write selected file");
+
+        assert!(matches!(
+            picker.select(&folder.id, false).await,
+            Err(AuthorizationError::PermissionDenied)
+        ));
+        let selection = picker
+            .select(&folder.id, true)
+            .await
+            .expect("select writable folder");
+        let connector = selection
+            .config
+            .create_connector("local".into())
+            .expect("selected folder connector");
+        let storage = connector.connect().await.expect("open selected folder");
+        let path = StoragePath::try_from(PathBuf::from("note.txt"))
+            .expect("file path");
+        let mut contents = Vec::new();
+        storage
+            .read_file_at(path.clone(), &mut contents, 0..64)
+            .await
+            .expect("read selected file");
+        assert_eq!(contents, b"selected");
+        let mut write = storage
+            .start_write_file(path)
+            .await
+            .expect("open selected file for writing");
+        write
+            .write_all(b"edited")
+            .await
+            .expect("write selected file");
+        write.finish().await.expect("commit edit");
+        assert_eq!(
+            std::fs::read(root.path().join("projects/notes/note.txt"))
+                .expect("read edited file"),
+            b"edited"
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("other.txt")).expect("read sibling"),
+            b"not selected"
+        );
+        let mut entries = storage
+            .read_dir(StoragePath::root())
+            .await
+            .expect("list mounted root");
+        use futures::TryStreamExt;
+        assert_eq!(
+            entries
+                .try_next()
+                .await
+                .expect("read entry")
+                .expect("note")
+                .file_name(),
+            "note.txt"
+        );
+        assert!(entries.try_next().await.expect("end of listing").is_none());
+    }
+
+    #[tokio::test]
+    async fn picker_rejects_non_folder_and_traversal() {
+        let root = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(root.path().join("file"), b"not a folder")
+            .expect("write file");
+        let config: Box<dyn StorageConfig> =
+            serde_json::from_value(serde_json::json!({
+                "type": "local", "path": root.path(),
+            }))
+            .expect("local config");
+        let picker =
+            config.create_folder_picker("local".into()).expect("picker");
+        for id in [
+            "file",
+            "../outside",
+            "a/../outside",
+            "a\\..\\outside",
+            "/outside",
+        ] {
+            assert!(matches!(
+                picker.select(id, true).await,
+                Err(AuthorizationError::Setup)
+            ));
+        }
+        assert!(matches!(
+            picker.create(None, "../outside").await,
+            Err(AuthorizationError::Setup)
+        ));
     }
 
     #[test]
@@ -361,16 +513,9 @@ mod tests {
             .expect("json"),
         )
         .expect("write bindings");
-        let storage = connect_with_settings(&source, Some(&settings))
+        let root = connect_with_settings(&source, Some(&settings))
             .expect("connect bound child");
-        let entries = storage
-            .read_dir(StoragePath::root())
-            .await
-            .expect("read child");
-        let entries: Vec<_> = futures::TryStreamExt::try_collect(entries)
-            .await
-            .expect("entries");
-        assert!(entries.iter().any(|entry| entry.file_name() == "example"));
+        assert!(root.is_file("example"));
         assert!(
             connect_with_settings(
                 &format!("root:{id}/missing"),
