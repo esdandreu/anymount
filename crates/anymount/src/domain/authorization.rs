@@ -49,11 +49,6 @@ pub trait Authorization {
 /// OAuth device sign-in, when supported by the provider.
 #[async_trait(?Send)]
 pub trait DeviceAuthorizationFlow {
-    /// Requests sign-in for the intended storage access.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the provider cannot start authorization.
     async fn begin_device(
         &self,
         mode: AccessMode,

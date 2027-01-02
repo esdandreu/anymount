@@ -5,7 +5,6 @@ use crate::domain::{
 use crate::drivers::{NoDefaultDriver, adapters::ReadOnlyPicker, init_driver};
 use crate::storages::WriteProtectedStorage;
 
-/// Applies the requested access restriction to mounted storage.
 pub fn restrict_storage(
     storage: Box<dyn Storage>,
     mode: AccessMode,

@@ -61,8 +61,6 @@ impl JsStorageConnector {
 
     /// Creates a connector from tagged storage JSON and a stable record identity.
     ///
-    /// Pass the mount's read-only setting separately from the provider JSON.
-    ///
     /// # Errors
     ///
     /// Returns `SetupError` for missing or invalid input.

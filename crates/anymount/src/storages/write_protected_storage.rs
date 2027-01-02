@@ -6,11 +6,9 @@ use async_trait::async_trait;
 use futures::io::AsyncWrite;
 use std::{fmt, ops::Range};
 
-/// Restricts another storage to read access.
 pub struct WriteProtectedStorage(Box<dyn Storage>);
 
 impl WriteProtectedStorage {
-    /// Wraps storage without allowing writes.
     pub fn new(storage: Box<dyn Storage>) -> Self {
         Self(storage)
     }
