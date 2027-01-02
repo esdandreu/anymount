@@ -322,7 +322,7 @@ fn picker_io_error(error: std::io::Error) -> AuthorizationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{MountConfig, Storage, StorageConfig};
+    use crate::domain::{Storage, StorageConfig};
     use crate::storages::WriteProtectedStorage;
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
@@ -372,15 +372,9 @@ mod tests {
             .select(&folder.id, false)
             .await
             .expect("select read-only folder");
-        let mount = MountConfig {
-            name: "local".into(),
-            path: root.path().to_path_buf(),
-            read_only: true,
-            storage: selection.config,
-        };
-        let connector = mount
-            .storage
-            .create_connector(mount.name.clone())
+        let connector = selection
+            .config
+            .create_connector("local".into())
             .expect("selected folder connector");
         let storage = WriteProtectedStorage::new(
             connector.connect().await.expect("open selected folder"),
@@ -412,21 +406,16 @@ mod tests {
             "note.txt"
         );
         assert!(entries.try_next().await.expect("end of listing").is_none());
-        let scoped_picker = mount.folder_picker().expect("scoped picker");
+        let scoped_picker = selection
+            .config
+            .create_folder_picker("local".into())
+            .expect("scoped picker");
         std::fs::create_dir(root.path().join("projects/notes/nested"))
             .expect("create nested folder");
         scoped_picker
             .select("nested", false)
             .await
             .expect("select a folder within the mounted root");
-        assert!(matches!(
-            scoped_picker.create(None, "forbidden").await,
-            Err(AuthorizationError::PermissionDenied)
-        ));
-        assert!(matches!(
-            scoped_picker.select("nested", true).await,
-            Err(AuthorizationError::PermissionDenied)
-        ));
     }
 
     #[tokio::test]

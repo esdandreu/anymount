@@ -1,3 +1,4 @@
+use super::ReadOnlyPicker;
 use crate::domain::{
     AccessMode, Authorization, AuthorizationAttempt, AuthorizationError,
     ConnectStorageError, CreateFolderPickerError, FolderPicker,
@@ -241,7 +242,7 @@ impl JsFolderPicker {
         )?;
         let mode = AccessMode::new(read_only);
         Ok(Self {
-            picker: picker.restrict_access(mode),
+            picker: ReadOnlyPicker::restrict(picker, mode),
             mode,
             redirect,
         })

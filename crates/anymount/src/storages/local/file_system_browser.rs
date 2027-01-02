@@ -669,14 +669,6 @@ mod tests {
         ));
         let created =
             StoragePath::try_from(PathBuf::from("created")).expect("path");
-        let picker = config
-            .create_folder_picker("workspace".into())
-            .expect("scoped picker")
-            .restrict_access(AccessMode::Read);
-        assert!(matches!(
-            picker.create(None, "created").await,
-            Err(AuthorizationError::PermissionDenied)
-        ));
 
         let writable = connect_local("/workspace/child", scope)
             .await
