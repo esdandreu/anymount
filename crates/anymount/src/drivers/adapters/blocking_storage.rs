@@ -2,6 +2,7 @@ use crate::domain::{
     AccessMode, ConnectStorageError, DirEntry, MountConfig, MountError,
     ReadDirError, ReadFileAtError, Storage, StorageConnector, StoragePath,
 };
+use crate::storages::ReadOnlyStorage;
 use futures::{
     Sink, SinkExt, StreamExt, future::LocalBoxFuture, io::AsyncWrite,
     stream::FuturesUnordered,
@@ -248,7 +249,7 @@ impl BlockingStorage {
         Self::start(move || {
             Box::pin(async move {
                 let storage = open()?.connect().await?;
-                Ok(storage.restrict_access(mode))
+                Ok(ReadOnlyStorage::restrict_access(storage, mode))
             })
         })
     }

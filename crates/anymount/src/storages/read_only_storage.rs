@@ -1,22 +1,32 @@
-use super::{
+use crate::domain::{
     AccessMode, DirStream, ReadDirError, ReadFileAtError, StartWriteFileError,
     Storage, StorageAccess, StorageAccessError, StoragePath, WriteFileSession,
 };
 use async_trait::async_trait;
 use futures::io::AsyncWrite;
-use std::ops::Range;
+use std::{fmt, ops::Range};
 
-impl dyn Storage {
-    /// Caps permission checks and rejects writes in read-only mode.
-    pub fn restrict_access(self: Box<Self>, mode: AccessMode) -> Box<Self> {
+/// Restricts another storage to read access.
+pub struct ReadOnlyStorage(Box<dyn Storage>);
+
+impl ReadOnlyStorage {
+    /// Wraps storage in read-only mode and passes writable storage through.
+    pub fn restrict_access(
+        storage: Box<dyn Storage>,
+        mode: AccessMode,
+    ) -> Box<dyn Storage> {
         match mode {
-            AccessMode::Read => Box::new(ReadOnlyStorage(self)),
-            AccessMode::ReadWrite => self,
+            AccessMode::Read => Box::new(Self(storage)),
+            AccessMode::ReadWrite => storage,
         }
     }
 }
 
-struct ReadOnlyStorage(Box<dyn Storage>);
+impl fmt::Debug for ReadOnlyStorage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReadOnlyStorage").finish_non_exhaustive()
+    }
+}
 
 #[async_trait(?Send)]
 impl Storage for ReadOnlyStorage {

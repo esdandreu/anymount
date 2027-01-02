@@ -149,9 +149,7 @@ fn default_config_dir() -> PathBuf {
 mod tests {
     use super::config_file::ReadConfigError;
     use super::*;
-    use crate::domain::{
-        ConnectStorageError, StartWriteFileError, StoragePath,
-    };
+    use crate::domain::ConnectStorageError;
     use std::path::Path;
     use tempfile::TempDir;
     use tracing_test::traced_test;
@@ -181,7 +179,10 @@ mod tests {
             std::any::type_name::<NoOpDriverConfig>()
         );
         assert!(matches!(
-            listed.mount.connect_storage().await,
+            listed.mount.storage
+                .create_connector(listed.mount.name)
+                .expect("create connector")
+                .connect().await,
             Err(ConnectStorageError::Failed { message, .. }) if message == "listed settings"
         ));
     }
@@ -226,7 +227,13 @@ error_message = "toml test"
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount.connect_storage().await {
+        match mount
+            .storage
+            .create_connector(mount.name)
+            .expect("create connector")
+            .connect()
+            .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "toml test");
@@ -254,7 +261,13 @@ error_message = "toml test"
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount.connect_storage().await {
+        match mount
+            .storage
+            .create_connector(mount.name)
+            .expect("create connector")
+            .connect()
+            .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "json test");
@@ -281,7 +294,13 @@ storage:
         let listed = config_dir.list().next().expect("read config");
         assert_eq!(listed.mount.name, "demo");
         let mount = config_dir.find("demo").expect("read named config").mount;
-        match mount.connect_storage().await {
+        match mount
+            .storage
+            .create_connector(mount.name)
+            .expect("create connector")
+            .connect()
+            .await
+        {
             Ok(_) => panic!("should not connect"),
             Err(ConnectStorageError::Failed { message, .. }) => {
                 assert_eq!(message, "yaml test");
@@ -290,27 +309,19 @@ storage:
         }
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn read_only_mount_cannot_write_to_a_writable_local_folder() {
+    #[test]
+    fn reads_read_only_from_mount_settings_not_storage_settings() {
         let dir = TempDir::new().expect("create temp dir");
-        let root = dir.path().join("files");
-        std::fs::create_dir(&root).expect("create local folder");
         let settings = serde_json::json!({
             "path": "/mnt/test",
             "read_only": true,
-            "storage": { "type": "local", "path": root }
+            "storage": { "type": "local", "path": dir.path() }
         });
         let file = dir.path().join("demo.json");
         std::fs::write(&file, settings.to_string()).expect("write config");
         let config_dir = ConfigDir::new(dir.path().to_path_buf());
         let mount = config_dir.find("demo").expect("saved config").mount;
-        let storage = mount.connect_storage().await.expect("local storage");
-        let path =
-            StoragePath::try_from(PathBuf::from("new.txt")).expect("file path");
-        assert!(matches!(
-            storage.start_write_file(path).await,
-            Err(StartWriteFileError::ReadOnly)
-        ));
+        assert!(mount.read_only);
 
         let mut misplaced = settings;
         misplaced

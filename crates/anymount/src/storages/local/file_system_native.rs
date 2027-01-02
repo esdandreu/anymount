@@ -322,7 +322,8 @@ fn picker_io_error(error: std::io::Error) -> AuthorizationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{MountConfig, Storage, StorageConfig};
+    use crate::domain::{AccessMode, MountConfig, Storage, StorageConfig};
+    use crate::storages::ReadOnlyStorage;
     use crate::test_utils::mocks::FakeWriter;
     use crate::{read_dir, read_file_at};
     use tempfile::TempDir;
@@ -377,8 +378,14 @@ mod tests {
             read_only: true,
             storage: selection.config,
         };
-        let storage =
-            mount.connect_storage().await.expect("open selected folder");
+        let connector = mount
+            .storage
+            .create_connector(mount.name.clone())
+            .expect("selected folder connector");
+        let storage = ReadOnlyStorage::restrict_access(
+            connector.connect().await.expect("open selected folder"),
+            AccessMode::new(mount.read_only),
+        );
         let path = StoragePath::try_from(PathBuf::from("note.txt"))
             .expect("file path");
         let mut contents = Vec::new();

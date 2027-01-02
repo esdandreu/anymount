@@ -1,6 +1,5 @@
 mod access_mode;
 mod path;
-mod read_only_storage;
 mod write_file_session;
 
 pub use access_mode::AccessMode;

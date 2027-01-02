@@ -4,6 +4,7 @@ use crate::domain::{
     FolderSelection, ReadDirError, Storage, StorageConfig, StorageConnector,
     StorageKind, StoragePath,
 };
+use crate::storages::ReadOnlyStorage;
 use futures::StreamExt;
 use js_sys::{Function, Object, Reflect};
 use std::{
@@ -160,7 +161,7 @@ impl JsStorageConnector {
         self.connector
             .connect()
             .await
-            .map(|storage| storage.restrict_access(self.mode))
+            .map(|storage| ReadOnlyStorage::restrict_access(storage, self.mode))
             .map_err(|error| match error {
                 ConnectStorageError::NotAuthenticated { .. } => {
                     authorization_error(AuthorizationError::SignInRequired)

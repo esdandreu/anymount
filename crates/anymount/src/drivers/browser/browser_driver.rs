@@ -13,6 +13,7 @@ use crate::domain::{
     ReadDirError, ReadFileAtError, StartWriteFileError, Storage,
     StorageAccessError, StoragePath, UnregisterMountError, WriteFileSession,
 };
+use crate::storages::ReadOnlyStorage;
 use async_trait::async_trait;
 use futures::{StreamExt, io::AsyncWrite};
 use serde::{Deserialize, Serialize};
@@ -182,7 +183,11 @@ impl Driver for BrowserDriver {
         &self,
         mount: &MountConfig,
     ) -> Result<Box<dyn Mount>, MountError> {
-        let storage = mount.connect_storage().await?;
+        let connector = mount.storage.create_connector(mount.name.clone())?;
+        let storage = ReadOnlyStorage::restrict_access(
+            connector.connect().await?,
+            AccessMode::new(mount.read_only),
+        );
         let mount = BrowserMount::new(
             mount.name.clone(),
             mount.path.clone(),
